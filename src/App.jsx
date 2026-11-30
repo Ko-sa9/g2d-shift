@@ -10210,6 +10210,93 @@ ${messageText}`;
     return map;
   }, [daysArray, year, month, displayStaffList, shiftData, shiftDefs, categoryDefs, userInputs]);
 
+  // 各日の日付バッジ状態（重要警告: 施設・ME室の人数不足や3クール内リーダー・木クリリーダー等の必須スキル不足 → 赤バッジ、それ以外の施設未割当 → オレンジバッジ）
+  const dailyDateBadgeMap = useMemo(() => {
+    const map = {};
+    const closedRules = Array.isArray(adminSettings.clinicClosedDays) ? adminSettings.clinicClosedDays : [];
+    const targetGroups = dynamicSummaryGroups.filter(
+      g => g.items.length > 0 && (g.kind === 'facility' || g.kind === 'me')
+    );
+
+    daysArray.forEach(day => {
+      const unassignedCnt = dailyUnassignedWorkReqCountMap[day] || 0;
+      if (isSunday(year, month, day)) {
+        map[day] = {
+          criticalCount: 0,
+          unassignedCnt: 0,
+          badgeCount: 0,
+          severity: 'none',
+          criticalMessages: [],
+          tooltip: '',
+        };
+        return;
+      }
+
+      const dow = getDayOfWeek(year, month, day);
+      const isHol = isHoliday(year, month, day, closedRules);
+      const criticalMessages = [];
+
+      // 1. 各施設・ME室のシフト別 必要人数不足
+      targetGroups.forEach(group => {
+        group.items.forEach(code => {
+          const sDef = shiftDefs[code];
+          if (!sDef) return;
+          const normalTarget = targetCounts[code]?.[dow] || 0;
+          const target =
+            isMeShiftDef(code, shiftDefs, categoryDefs) && isHol
+              ? getHolidayMeTargetCount(code, shiftDefs, categoryDefs, normalTarget)
+              : normalTarget;
+          if (target <= 0) return;
+          const actual = dailyStats[day]?.[code] || 0;
+          if (actual < target) {
+            criticalMessages.push(`${group.name}「${sDef.label}」人数不足 (${actual}/${target}名)`);
+          }
+        });
+      });
+
+      // 2. 3クール内リーダー不在・木クリリーダー不在・その他必須スキル不足
+      const skillShortages = dailyFacilitySkillSummary[day]?.allShortages || [];
+      skillShortages.forEach(sk => {
+        criticalMessages.push(`${sk.catLabel} ${sk.skillLabel}不足 (${sk.actual}/${sk.target}名)`);
+      });
+
+      const criticalCount = criticalMessages.length;
+      const severity = criticalCount > 0 ? 'critical' : unassignedCnt > 0 ? 'warn' : 'none';
+      const badgeCount = criticalCount > 0 ? criticalCount : unassignedCnt;
+
+      const tooltipParts = [];
+      if (criticalCount > 0) {
+        tooltipParts.push(`【重要】人数不足・リーダー等不足 (${criticalCount}件):\n・${criticalMessages.join('\n・')}`);
+      }
+      if (unassignedCnt > 0) {
+        tooltipParts.push(`【未割当】施設未割当の出勤希望(委・日勤・3以外等): ${unassignedCnt}名`);
+      }
+
+      map[day] = {
+        criticalCount,
+        unassignedCnt,
+        badgeCount,
+        severity,
+        criticalMessages,
+        tooltip: tooltipParts.join('\n'),
+      };
+    });
+
+    return map;
+  }, [
+    daysArray,
+    year,
+    month,
+    adminSettings.clinicClosedDays,
+    dynamicSummaryGroups,
+    shiftDefs,
+    categoryDefs,
+    targetCounts,
+    dailyStats,
+    dailyFacilitySkillSummary,
+    dailyUnassignedWorkReqCountMap,
+  ]);
+
   const applyAuthenticatedUser = useCallback((user, { persist = true } = {}) => {
     if (!user) return;
     setAppUser(user);
@@ -12059,6 +12146,14 @@ ${messageText}`;
                                 <span className="px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 font-bold border border-pink-200">
                                   休み希望: {offReqCount}名
                                 </span>
+                                {appUser.role === 'admin' && (dailyDateBadgeMap[d]?.criticalCount || 0) > 0 && (
+                                  <span
+                                    className="px-2 py-0.5 rounded-full font-bold border bg-red-100 text-red-700 border-red-300"
+                                    title={dailyDateBadgeMap[d]?.tooltip || ''}
+                                  >
+                                    重要警告(人数/リーダー不足等): {dailyDateBadgeMap[d].criticalCount}件
+                                  </span>
+                                )}
                                 {appUser.role === 'admin' && (
                                   <span
                                     className={`px-2 py-0.5 rounded-full font-bold border ${
@@ -12080,7 +12175,9 @@ ${messageText}`;
                                 const dHol = isHoliday(year, month, dayNum, clinicClosedDays);
                                 const dDow = getDayOfWeek(year, month, dayNum);
                                 const isSelected = dayNum === d;
-                                const unassignedCnt = appUser.role === 'admin' ? (dailyUnassignedWorkReqCountMap[dayNum] || 0) : 0;
+                                const badgeInfo = appUser.role === 'admin' ? dailyDateBadgeMap[dayNum] : null;
+                                const badgeCount = badgeInfo?.badgeCount || 0;
+                                const isCritical = badgeInfo?.severity === 'critical';
                                 return (
                                   <button
                                     key={dayNum}
@@ -12096,8 +12193,8 @@ ${messageText}`;
                                             : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
                                     }`}
                                     title={
-                                      unassignedCnt > 0
-                                        ? `${month}/${dayNum}: 施設未割当の出勤希望(委・日勤・3以外等) ${unassignedCnt}名`
+                                      badgeInfo?.tooltip
+                                        ? `${month}/${dayNum}\n${badgeInfo.tooltip}`
                                         : `${month}/${dayNum}`
                                     }
                                   >
@@ -12105,13 +12202,19 @@ ${messageText}`;
                                     <div className="text-[9px] opacity-80 leading-tight">
                                       {['日', '月', '火', '水', '木', '金', '土'][dDow]}
                                     </div>
-                                    {unassignedCnt > 0 && (
+                                    {badgeCount > 0 && (
                                       <span
-                                        className={`absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full text-[9px] font-extrabold flex items-center justify-center ${
-                                          isSelected ? 'bg-amber-300 text-amber-950' : 'bg-amber-500 text-white'
+                                        className={`absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center ${
+                                          isCritical
+                                            ? isSelected
+                                              ? 'bg-red-500 text-white ring-1 ring-white'
+                                              : 'bg-red-500 text-white'
+                                            : isSelected
+                                              ? 'bg-amber-300 text-amber-950'
+                                              : 'bg-amber-500 text-white'
                                         }`}
                                       >
-                                        {unassignedCnt}
+                                        {badgeCount}
                                       </span>
                                     )}
                                   </button>
@@ -12474,7 +12577,9 @@ ${messageText}`;
                         const isSun = isSunday(year, month, day);
                         const isHol = isHoliday(year, month, day, clinicClosedDays);
                         const closedRule = getClinicClosedRuleMatch(year, month, day, clinicClosedDays);
-                        const unassignedWorkReqCnt = dailyUnassignedWorkReqCountMap[day] || 0;
+                        const badgeInfo = appUser.role === 'admin' ? dailyDateBadgeMap[day] : null;
+                        const badgeCount = badgeInfo?.badgeCount || 0;
+                        const isCritical = badgeInfo?.severity === 'critical';
                         let bgClass = getDayColor(year, month, day, clinicClosedDays); 
                         let headerBg = 'bg-gray-50';
                         if(isSun || isHol) headerBg = 'bg-red-50'; 
@@ -12488,18 +12593,22 @@ ${messageText}`;
                               setOverallSubViewMode('daily');
                             }}
                             title={
-                              (closedRule ? `${closedRule.label || '外来休診日'} / ` : '') +
-                              (unassignedWorkReqCnt > 0
-                                ? `施設未割当(委・日勤・3以外等) ${unassignedWorkReqCnt}名 — クリックで${month}/${day}の「施設別」表示へ`
+                              (closedRule ? `${closedRule.label || '外来休診日'}\n` : '') +
+                              (badgeInfo?.tooltip
+                                ? `${badgeInfo.tooltip}\n（クリックで${month}/${day}の「施設別」表示へ）`
                                 : `クリックで${month}/${day}の「施設別」表示を開く`)
                             }
                             className={`sticky top-0 z-20 border-b border-r min-w-[36px] px-0.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-inset hover:ring-indigo-400 transition relative ${headerBg} ${bgClass}`}
                           >
-                            {unassignedWorkReqCnt > 0 && (
+                            {badgeCount > 0 && (
                               <span
-                                className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-amber-500"
-                                title={`施設未割当の出勤希望(委・日勤・3以外等): ${unassignedWorkReqCnt}名`}
-                              />
+                                className={`absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center ${
+                                  isCritical ? 'bg-red-500 text-white' : 'bg-amber-500 text-white'
+                                }`}
+                                title={badgeInfo?.tooltip || ''}
+                              >
+                                {badgeCount}
+                              </span>
                             )}
                             <div className="text-xs font-bold leading-tight">{day}</div>
                             <div className="text-[11px] font-normal opacity-80 leading-tight">{['日','月','火','水','木','金','土'][getDayOfWeek(year, month, day)]}</div>
