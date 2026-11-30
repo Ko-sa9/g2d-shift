@@ -10262,9 +10262,12 @@ ${messageText}`;
 
       const criticalCount = criticalMessages.length;
       const severity = criticalCount > 0 ? 'critical' : unassignedCnt > 0 ? 'warn' : 'none';
-      const badgeCount = criticalCount > 0 ? criticalCount : unassignedCnt;
+      const badgeCount = criticalCount + unassignedCnt;
 
       const tooltipParts = [];
+      if (criticalCount > 0 && unassignedCnt > 0) {
+        tooltipParts.push(`合計 ${badgeCount}件（重要 ${criticalCount}件 ＋ 未割当 ${unassignedCnt}名）`);
+      }
       if (criticalCount > 0) {
         tooltipParts.push(`【重要】人数不足・リーダー等不足 (${criticalCount}件):\n・${criticalMessages.join('\n・')}`);
       }
