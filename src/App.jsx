@@ -10210,7 +10210,7 @@ ${messageText}`;
     return map;
   }, [daysArray, year, month, displayStaffList, shiftData, shiftDefs, categoryDefs, userInputs]);
 
-  // 各日の日付バッジ状態（重要警告: 施設・ME室の人数不足や3クール内リーダー・木クリリーダー等の必須スキル不足 → 赤バッジ、それ以外の施設未割当 → オレンジバッジ）
+  // 各日の日付バッジ状態（重要警告: 施設・ME室のシフト人数不足、役割(タスク)不足、3クール内リーダー・木クリリーダー等の必須スキル不足の不足人数を個別加算 → 赤バッジ、それ以外の施設未割当 → オレンジバッジ）
   const dailyDateBadgeMap = useMemo(() => {
     const map = {};
     const closedRules = Array.isArray(adminSettings.clinicClosedDays) ? adminSettings.clinicClosedDays : [];
@@ -10235,8 +10235,9 @@ ${messageText}`;
       const dow = getDayOfWeek(year, month, day);
       const isHol = isHoliday(year, month, day, closedRules);
       const criticalMessages = [];
+      let criticalCount = 0;
 
-      // 1. 各施設・ME室のシフト別 必要人数不足
+      // 1. 各施設・ME室のシフト別 必要人数不足（不足人数分を個別カウント）
       targetGroups.forEach(group => {
         group.items.forEach(code => {
           const sDef = shiftDefs[code];
@@ -10249,18 +10250,34 @@ ${messageText}`;
           if (target <= 0) return;
           const actual = dailyStats[day]?.[code] || 0;
           if (actual < target) {
-            criticalMessages.push(`${group.name}「${sDef.label}」人数不足 (${actual}/${target}名)`);
+            const diff = target - actual;
+            criticalCount += diff;
+            criticalMessages.push(`${group.name}「${sDef.label}」人数不足 (${actual}/${target}名 / +${diff})`);
           }
         });
       });
 
-      // 2. 3クール内リーダー不在・木クリリーダー不在・その他必須スキル不足
-      const skillShortages = dailyFacilitySkillSummary[day]?.allShortages || [];
-      skillShortages.forEach(sk => {
-        criticalMessages.push(`${sk.catLabel} ${sk.skillLabel}不足 (${sk.actual}/${sk.target}名)`);
+      // 2. 各施設の役割（タスク）必要人数不足（不足人数分を個別カウント）
+      targetGroups.forEach(group => {
+        if (group.kind !== 'facility') return;
+        const roleItems = dailyFacilityTaskSummary[day]?.itemsByCat?.[group.id] || [];
+        roleItems.forEach(rt => {
+          if (!rt.isMet && rt.target > rt.actual) {
+            const diff = rt.target - rt.actual;
+            criticalCount += diff;
+            criticalMessages.push(`${group.name} 役割「${rt.label}」不足 (${rt.actual}/${rt.target}名 / +${diff})`);
+          }
+        });
       });
 
-      const criticalCount = criticalMessages.length;
+      // 3. 3クール内リーダー不在・木クリリーダー不在・その他必須スキル不足（不足人数分を個別カウント）
+      const skillShortages = dailyFacilitySkillSummary[day]?.allShortages || [];
+      skillShortages.forEach(sk => {
+        const diff = Math.max(1, (sk.target || 1) - (sk.actual || 0));
+        criticalCount += diff;
+        criticalMessages.push(`${sk.catLabel} ${sk.skillLabel}不足 (${sk.actual}/${sk.target}名 / +${diff})`);
+      });
+
       const severity = criticalCount > 0 ? 'critical' : unassignedCnt > 0 ? 'warn' : 'none';
       const badgeCount = criticalCount + unassignedCnt;
 
@@ -10269,7 +10286,7 @@ ${messageText}`;
         tooltipParts.push(`合計 ${badgeCount}件（重要 ${criticalCount}件 ＋ 未割当 ${unassignedCnt}名）`);
       }
       if (criticalCount > 0) {
-        tooltipParts.push(`【重要】人数不足・リーダー等不足 (${criticalCount}件):\n・${criticalMessages.join('\n・')}`);
+        tooltipParts.push(`【重要】人数・役割・リーダー等不足 (${criticalCount}件):\n・${criticalMessages.join('\n・')}`);
       }
       if (unassignedCnt > 0) {
         tooltipParts.push(`【未割当】施設未割当の出勤希望(委・日勤・3以外等): ${unassignedCnt}名`);
@@ -10296,6 +10313,7 @@ ${messageText}`;
     categoryDefs,
     targetCounts,
     dailyStats,
+    dailyFacilityTaskSummary,
     dailyFacilitySkillSummary,
     dailyUnassignedWorkReqCountMap,
   ]);
@@ -12154,7 +12172,7 @@ ${messageText}`;
                                     className="px-2 py-0.5 rounded-full font-bold border bg-red-100 text-red-700 border-red-300"
                                     title={dailyDateBadgeMap[d]?.tooltip || ''}
                                   >
-                                    重要警告(人数/リーダー不足等): {dailyDateBadgeMap[d].criticalCount}件
+                                    重要警告(人数/役割/リーダー不足): {dailyDateBadgeMap[d].criticalCount}件
                                   </span>
                                 )}
                                 {appUser.role === 'admin' && (
