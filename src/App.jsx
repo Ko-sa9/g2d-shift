@@ -11798,6 +11798,9 @@ ${messageText}`;
                         (carry.trailingWorkStreak > 0 || carry.prevLastDayWasCool3)
                       );
                       const cool3Badge = getCool3BadgeInfo(staff);
+                      const usedCool3Count = staffShiftCodeCounts[staff.id]?.__COOL3_TOTAL__ || 0;
+                      const remCool3Count = cool3Badge ? Math.max(0, cool3Badge.max - usedCool3Count) : 0;
+                      const isCool3Over = cool3Badge ? usedCool3Count > cool3Badge.max : false;
                       const partContractBadge = getPartTimeWeeklyContractRange(staff);
 
                       return (
@@ -11837,10 +11840,14 @@ ${messageText}`;
                               )}
                               {appUser.role === 'admin' && cool3Badge && (
                                 <span
-                                  className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold leading-tight shrink-0"
-                                  title={cool3Badge.title}
+                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                    isCool3Over
+                                      ? 'bg-red-50 text-red-700 border-red-300'
+                                      : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  }`}
+                                  title={`3クール残/希望数: 残${remCool3Count}回（今月取得${usedCool3Count}回 / 希望:${cool3Badge.rangeText}）`}
                                 >
-                                  {cool3Badge.label}
+                                  {`3ｸｰﾙ:${remCool3Count}/${cool3Badge.rangeText}`}
                                 </span>
                               )}
                               {appUser.role === 'admin' && partContractBadge && (
@@ -13044,7 +13051,7 @@ ${messageText}`;
                               const shift = shiftDefs[code];
                               return (
                                 <tr key={code}>
-                                  <td className="sticky left-0 bg-white border-r border-b p-2 text-xs text-right text-gray-500"><span className={shift.text}>{shift.label}</span> ({shift.code})</td>
+                                  <td className="sticky left-0 bg-white border-r border-b p-2 text-xs text-right text-gray-500"><span className={shift.text}>{shift.label}</span></td>
                                   {daysArray.map(day => {
                                     const count = dailyStats[day][code] || 0;
                                     const target = getTargetCount(code, day);
@@ -13090,7 +13097,7 @@ ${messageText}`;
                               return (
                                 <tr key={`role_sum_${taskDef.code}`}>
                                   <td className="sticky left-0 bg-white border-r border-b p-2 text-xs text-right text-gray-500">
-                                    <span className={taskDef.text}>{taskDef.label}</span> ({taskDef.code})
+                                    <span className={taskDef.text}>{taskDef.label}</span>
                                   </td>
                                   {daysArray.map(day => {
                                     const count = dailyStats[day]?.[taskDef.code] || 0;
@@ -13282,15 +13289,15 @@ ${messageText}`;
                               ? 'bg-red-100 text-red-700 border-red-300'
                               : 'bg-indigo-50 text-indigo-900 border-indigo-200'
                           }`}
-                          title={`今月の3クール取得: ${usedCool3}回（下限${minCool3}〜上限${maxCool3}回）`}
+                          title={`今月の3クール取得: ${usedCool3}回（残/可能: ${remCool3}/${maxCool3}、下限${minCool3}〜上限${maxCool3}回）`}
                         >
-                          3クール(残/可能): {remCool3}/{maxCool3}
+                          3クール: {remCool3}/{maxCool3}
                         </span>
                         <span
                           className="px-1.5 py-0.5 rounded font-bold bg-emerald-50 text-emerald-900 border border-emerald-200"
-                          title="※有休管理機能は未実装のため仮表示（当月の年休取得数を反映）"
+                          title="※有休管理機能は未実装のため仮表示（当月の年休取得数を反映・残/可能）"
                         >
-                          有休(残/可能): {remPaidLeave}/{annualPaidLeaveMax}
+                          有休: {remPaidLeave}/{annualPaidLeaveMax}
                         </span>
                       </div>
                       <button
