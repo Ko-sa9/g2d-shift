@@ -12119,7 +12119,8 @@ ${messageText}`;
                       const remCool3Count = cool3Badge ? Math.max(0, cool3Badge.max - usedCool3Count) : 0;
                       const isCool3Over = cool3Badge ? usedCool3Count > cool3Badge.max : false;
                       const furikyuStat = staffFurikyuStats[staff.id] || { earned: 0, used: 0, rem: 0, isOver: false, tooltip: '' };
-                      const showFurikyuBadge = furikyuStat.earned > 0 || furikyuStat.used > 0;
+                      const isFurikyuTarget = staff.jobTitle !== 'パート' && staff.jobTitle !== '顧問';
+                      const showFurikyuBadge = isFurikyuTarget && (furikyuStat.earned > 0 || furikyuStat.used > 0);
                       const partContractBadge = getPartTimeWeeklyContractRange(staff);
 
                       return (
@@ -13643,6 +13644,7 @@ ${messageText}`;
                   isOver: false,
                   tooltip: '当月の祝日・休診日出勤および振休取得はありません',
                 };
+                const showPopupFurikyu = popupStaff.jobTitle !== 'パート' && popupStaff.jobTitle !== '顧問';
 
                 return (
                   <div className="mb-2.5 p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5 shrink-0">
@@ -13665,20 +13667,22 @@ ${messageText}`;
                         >
                           有休: {remPaidLeave}/{annualPaidLeaveMax}
                         </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded font-bold border ${
-                            popupFurikyu.isOver
-                              ? 'bg-red-100 text-red-700 border-red-300'
-                              : popupFurikyu.rem > 0
-                                ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                : popupFurikyu.earned > 0
-                                  ? 'bg-sky-50 text-sky-900 border-sky-200'
-                                  : 'bg-gray-100 text-gray-600 border-gray-200'
-                          }`}
-                          title={popupFurikyu.tooltip}
-                        >
-                          振休: {popupFurikyu.rem}/{popupFurikyu.earned}
-                        </span>
+                        {showPopupFurikyu && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold border ${
+                              popupFurikyu.isOver
+                                ? 'bg-red-100 text-red-700 border-red-300'
+                                : popupFurikyu.rem > 0
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : popupFurikyu.earned > 0
+                                    ? 'bg-sky-50 text-sky-900 border-sky-200'
+                                    : 'bg-gray-100 text-gray-600 border-gray-200'
+                            }`}
+                            title={popupFurikyu.tooltip}
+                          >
+                            振休: {popupFurikyu.rem}/{popupFurikyu.earned}
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
