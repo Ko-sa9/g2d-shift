@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import {
   X,
   Bell,
@@ -14,6 +14,7 @@ import {
   Trash2,
   PauseCircle,
   PlayCircle,
+  GripHorizontal,
 } from 'lucide-react';
 import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
 
@@ -209,14 +210,17 @@ export default function AnnualSundayBellModal({
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // ピッカー（セルクリックで日曜ボタン選択・fixed自動配置）
+  // ピッカー（セルクリックで日曜ボタン選択・fixed自動配置＆ドラッグ移動対応）
   const [pickerCell, setPickerCell] = useState(null); // { staffId, month, rect }
-  const [pickerPos, setPickerPos] = useState(null); // { top, left }
   const pickerPopoverRef = useRef(null);
-  // 逆引きピッカー（下部SUNDAYセルクリックで職員選択・fixed自動配置）
+  const pickerManualPosRef = useRef(null);
+  // 逆引きピッカー（下部SUNDAYセルクリックで職員選択・fixed自動配置＆ドラッグ移動対応）
   const [sundayQuickPicker, setSundayQuickPicker] = useState(null); // { month, day, rect }
-  const [sundayPickerPos, setSundayPickerPos] = useState(null); // { top, left }
   const sundayPopoverRef = useRef(null);
+  const sundayManualPosRef = useRef(null);
+  // ドラッグ移動共通制御
+  const popupDragCleanupRef = useRef(null);
+  const popupJustDraggedRef = useRef(false);
   // 交代（スワップ）モード
   const [swapMode, setSwapMode] = useState(false);
   const [swapSource, setSwapSource] = useState(null); // { staffId, month }
@@ -227,69 +231,187 @@ export default function AnnualSundayBellModal({
   const [rotBlockSize, setRotBlockSize] = useState(4);
   const [rotAutoShiftHint, setRotAutoShiftHint] = useState('');
 
-  // 日曜ピッカーの表示位置を画面内に自動調整（下の行でも日曜一覧や画面端に隠れないよう自動で上へ反転）
+  // 共通: 選択セルの右側へ表示し、右端なら左側へ自動反転＋縦方向も画面内へ収める位置計算
+  const positionPopoverBesideCell = useCallback((el, rect, manualPosRef) => {
+    if (!el || !rect) return;
+    const margin = 12;
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pw = el.offsetWidth || 224;
+    const ph = el.offsetHeight || 220;
+
+    if (manualPosRef.current) {
+      const clampedLeft = Math.max(margin, Math.min(manualPosRef.current.left, vw - pw - margin));
+      const clampedTop = Math.max(margin, Math.min(manualPosRef.current.top, vh - ph - margin));
+      manualPosRef.current = { left: clampedLeft, top: clampedTop };
+      el.style.left = `${Math.round(clampedLeft)}px`;
+      el.style.top = `${Math.round(clampedTop)}px`;
+      el.style.visibility = 'visible';
+      return;
+    }
+
+    // 横方向: 基本はセルの右側、右端にはみ出す場合はセルの左側へ自動反転
+    let left = rect.right + gap;
+    if (left + pw > vw - margin) {
+      const leftSide = rect.left - pw - gap;
+      if (leftSide >= margin) {
+        left = leftSide;
+      } else {
+        left = Math.max(margin, vw - pw - margin);
+      }
+    }
+    left = Math.max(margin, Math.min(left, vw - pw - margin));
+
+    // 縦方向: 基本はセル上端揃え、画面下端からはみ出す場合は下端に収まる高さまで上へスライド
+    let top = rect.top;
+    if (top + ph > vh - margin) {
+      top = vh - ph - margin;
+    }
+    top = Math.max(margin, top);
+
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+    el.style.visibility = 'visible';
+  }, []);
+
+  // 共通: GPU translate3d による1:1スムーズドラッグ移動ハンドラ（シフト表ポップアップと同様）
+  const startPopoverDrag = useCallback((e, popoverRef, manualPosRef) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target instanceof Element && e.target.closest('button')) return;
+    const popupEl = popoverRef.current;
+    if (!popupEl) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (popupDragCleanupRef.current) {
+      popupDragCleanupRef.current();
+    }
+
+    const handleEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      handleEl.setPointerCapture?.(pointerId);
+    } catch {
+      // ignore
+    }
+
+    const rect = popupEl.getBoundingClientRect();
+    const originLeft = rect.left;
+    const originTop = rect.top;
+    const pw = rect.width;
+    const ph = rect.height;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+    const minLeft = margin;
+    const maxLeft = Math.max(margin, vw - pw - margin);
+    const minTop = margin;
+    const maxTop = Math.max(margin, vh - ph - margin);
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let lastDx = 0;
+    let lastDy = 0;
+    let hasMoved = false;
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'grabbing';
+    popupEl.style.left = `${originLeft}px`;
+    popupEl.style.top = `${originTop}px`;
+    popupEl.style.willChange = 'transform';
+
+    const onPointerMove = (moveEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const rawDx = moveEvent.clientX - startX;
+      const rawDy = moveEvent.clientY - startY;
+      if (!hasMoved && Math.abs(rawDx) + Math.abs(rawDy) < 1) return;
+      hasMoved = true;
+
+      const targetLeft = Math.max(minLeft, Math.min(originLeft + rawDx, maxLeft));
+      const targetTop = Math.max(minTop, Math.min(originTop + rawDy, maxTop));
+      lastDx = targetLeft - originLeft;
+      lastDy = targetTop - originTop;
+      popupEl.style.transform = `translate3d(${lastDx}px, ${lastDy}px, 0)`;
+    };
+
+    const cleanup = (endEvent) => {
+      if (endEvent && endEvent.pointerId !== undefined && endEvent.pointerId !== pointerId) return;
+      try {
+        if (handleEl.hasPointerCapture?.(pointerId)) {
+          handleEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      handleEl.removeEventListener('lostpointercapture', cleanup);
+      if (popupDragCleanupRef.current === cleanup) {
+        popupDragCleanupRef.current = null;
+      }
+
+      popupEl.style.transform = '';
+      popupEl.style.willChange = '';
+      if (hasMoved) {
+        const finalLeft = originLeft + lastDx;
+        const finalTop = originTop + lastDy;
+        manualPosRef.current = { left: finalLeft, top: finalTop };
+        popupEl.style.left = `${Math.round(finalLeft)}px`;
+        popupEl.style.top = `${Math.round(finalTop)}px`;
+        popupJustDraggedRef.current = true;
+        setTimeout(() => {
+          popupJustDraggedRef.current = false;
+        }, 100);
+      }
+    };
+
+    popupDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+    handleEl.addEventListener('lostpointercapture', cleanup);
+  }, []);
+
+  // 日曜ピッカーの表示位置をセルの右横（端は左横）へ自動配置
   useLayoutEffect(() => {
     if (!pickerCell || !pickerCell.rect) {
-      setPickerPos(null);
+      pickerManualPosRef.current = null;
       return;
     }
-    const margin = 12;
-    const gap = 6;
-    const rect = pickerCell.rect;
-    const el = pickerPopoverRef.current;
-    const popW = el?.offsetWidth || 216;
-    const popH = el?.offsetHeight || 220;
+    const update = () => positionPopoverBesideCell(pickerPopoverRef.current, pickerCell.rect, pickerManualPosRef);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [pickerCell, assignments, positionPopoverBesideCell]);
 
-    let top = rect.bottom + gap;
-    if (top + popH > window.innerHeight - margin) {
-      const aboveTop = rect.top - popH - gap;
-      if (aboveTop >= margin) {
-        top = aboveTop;
-      } else {
-        top = Math.max(margin, window.innerHeight - popH - margin);
-      }
-    }
-    let left = rect.left;
-    if (left + popW > window.innerWidth - margin) {
-      left = Math.max(margin, rect.right - popW);
-    }
-    if (left + popW > window.innerWidth - margin) {
-      left = Math.max(margin, window.innerWidth - popW - margin);
-    }
-    setPickerPos({ top, left });
-  }, [pickerCell, assignments]);
-
-  // 下部SUNDAY逆引きピッカーの表示位置も画面内に自動調整
+  // 下部SUNDAY逆引きピッカーの表示位置もセルの右横（端は左横）へ自動配置
   useLayoutEffect(() => {
     if (!sundayQuickPicker || !sundayQuickPicker.rect) {
-      setSundayPickerPos(null);
+      sundayManualPosRef.current = null;
       return;
     }
-    const margin = 12;
-    const gap = 6;
-    const rect = sundayQuickPicker.rect;
-    const el = sundayPopoverRef.current;
-    const popW = el?.offsetWidth || 200;
-    const popH = el?.offsetHeight || 230;
+    const update = () =>
+      positionPopoverBesideCell(sundayPopoverRef.current, sundayQuickPicker.rect, sundayManualPosRef);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [sundayQuickPicker, positionPopoverBesideCell]);
 
-    let top = rect.top - popH - gap;
-    if (top < margin) {
-      const belowTop = rect.bottom + gap;
-      if (belowTop + popH <= window.innerHeight - margin) {
-        top = belowTop;
-      } else {
-        top = Math.max(margin, window.innerHeight - popH - margin);
+  // アンマウント時にドラッグリスナーを確実にクリーンアップ
+  useEffect(() => {
+    return () => {
+      if (popupDragCleanupRef.current) {
+        popupDragCleanupRef.current();
       }
-    }
-    let left = rect.left;
-    if (left + popW > window.innerWidth - margin) {
-      left = Math.max(margin, rect.right - popW);
-    }
-    if (left + popW > window.innerWidth - margin) {
-      left = Math.max(margin, window.innerWidth - popW - margin);
-    }
-    setSundayPickerPos({ top, left });
-  }, [sundayQuickPicker]);
+    };
+  }, []);
 
   // モーダルを開いたときに現在の表示年へ合わせる
   useEffect(() => {
@@ -779,6 +901,10 @@ export default function AnnualSundayBellModal({
       <div
         className="fixed inset-0 z-[120] print:hidden bg-black/50 flex items-center justify-center p-2 sm:p-4"
         onClick={() => {
+          if (popupJustDraggedRef.current) {
+            popupJustDraggedRef.current = false;
+            return;
+          }
           setPickerCell(null);
           setSundayQuickPicker(null);
           onClose();
@@ -788,6 +914,10 @@ export default function AnnualSundayBellModal({
           className="bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden border border-gray-200"
           onClick={(e) => {
             e.stopPropagation();
+            if (popupJustDraggedRef.current) {
+              popupJustDraggedRef.current = false;
+              return;
+            }
             setPickerCell(null);
             setSundayQuickPicker(null);
           }}
@@ -1019,13 +1149,7 @@ export default function AnnualSundayBellModal({
           )}
 
           {/* メイン表エリア */}
-          <div
-            className="flex-1 overflow-auto p-3 sm:p-4 bg-white"
-            onScroll={() => {
-              if (pickerCell) setPickerCell(null);
-              if (sundayQuickPicker) setSundayQuickPicker(null);
-            }}
-          >
+          <div className="flex-1 overflow-auto p-3 sm:p-4 bg-white">
             {isLoading ? (
               <div className="flex items-center justify-center py-20 text-gray-500 gap-2">
                 <Loader2 size={20} className="animate-spin text-orange-500" />
@@ -1147,6 +1271,7 @@ export default function AnnualSundayBellModal({
                                       return;
                                     }
                                     setSundayQuickPicker(null);
+                                    pickerManualPosRef.current = null;
                                     if (isPickerOpen) {
                                       setPickerCell(null);
                                     } else {
@@ -1261,6 +1386,7 @@ export default function AnnualSundayBellModal({
                                   e.stopPropagation();
                                   if (!isEditable) return;
                                   setPickerCell(null);
+                                  sundayManualPosRef.current = null;
                                   if (isQuickOpen) {
                                     setSundayQuickPicker(null);
                                   } else {
@@ -1317,7 +1443,7 @@ export default function AnnualSundayBellModal({
         </div>
       </div>
 
-      {/* 案①：日曜ボタン選択ピッカー（fixed＋画面内自動配置で日曜一覧や画面端に隠れない） */}
+      {/* 案①：日曜ボタン選択ピッカー（セルの右側表示・右端は左側へ自動反転・ドラッグで自由移動） */}
       {isEditable && pickerCell && (() => {
         const targetStaff = eligibleStaffList.find((s) => s.id === pickerCell.staffId);
         if (!targetStaff) return null;
@@ -1328,18 +1454,26 @@ export default function AnnualSundayBellModal({
             ref={pickerPopoverRef}
             onClick={(e) => e.stopPropagation()}
             style={{
-              top: pickerPos ? `${pickerPos.top}px` : `${pickerCell.rect.bottom + 6}px`,
-              left: pickerPos ? `${pickerPos.left}px` : `${pickerCell.rect.left}px`,
-              visibility: pickerPos ? 'visible' : 'hidden',
+              top: `${pickerCell.rect.top}px`,
+              left: `${pickerCell.rect.right + 6}px`,
+              visibility: 'hidden',
             }}
             className="fixed z-[160] print:hidden w-56 bg-white rounded-lg shadow-2xl border border-orange-300 p-2.5 text-left"
           >
-            <div className="flex items-center justify-between mb-1.5 pb-1 border-b border-gray-100">
-              <span className="text-[11px] font-extrabold text-gray-800">
-                {getShortStaffName(targetStaff.name)} / {m}月の日曜
+            <div
+              onPointerDown={(e) => startPopoverDrag(e, pickerPopoverRef, pickerManualPosRef)}
+              title="ドラッグして自由に移動できます"
+              className="flex items-center justify-between gap-1 mb-1.5 pb-1.5 border-b border-gray-100 cursor-grab active:cursor-grabbing select-none touch-none"
+            >
+              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-gray-800">
+                <GripHorizontal size={13} className="text-orange-400 shrink-0" />
+                <span>
+                  {getShortStaffName(targetStaff.name)} / {m}月の日曜
+                </span>
               </span>
               <button
                 type="button"
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => setPickerCell(null)}
                 className="text-gray-400 hover:text-gray-600 p-0.5 rounded"
               >
@@ -1391,7 +1525,7 @@ export default function AnnualSundayBellModal({
         );
       })()}
 
-      {/* 案④：下部SUNDAY逆引き担当者ピッカー（fixed＋画面内自動配置） */}
+      {/* 案④：下部SUNDAY逆引き担当者ピッカー（セルの右側表示・右端は左側へ自動反転・ドラッグで自由移動） */}
       {isEditable && sundayQuickPicker && (() => {
         const m = sundayQuickPicker.month;
         const sunDay = sundayQuickPicker.day;
@@ -1401,25 +1535,31 @@ export default function AnnualSundayBellModal({
             ref={sundayPopoverRef}
             onClick={(e) => e.stopPropagation()}
             style={{
-              top: sundayPickerPos ? `${sundayPickerPos.top}px` : `${sundayQuickPicker.rect.top}px`,
-              left: sundayPickerPos ? `${sundayPickerPos.left}px` : `${sundayQuickPicker.rect.left}px`,
-              visibility: sundayPickerPos ? 'visible' : 'hidden',
+              top: `${sundayQuickPicker.rect.top}px`,
+              left: `${sundayQuickPicker.rect.right + 6}px`,
+              visibility: 'hidden',
             }}
-            className="fixed z-[160] print:hidden w-52 max-h-64 overflow-y-auto bg-white rounded-lg shadow-2xl border border-orange-300 p-2 text-left"
+            className="fixed z-[160] print:hidden w-52 max-h-64 flex flex-col bg-white rounded-lg shadow-2xl border border-orange-300 p-2 text-left"
           >
-            <div className="flex items-center justify-between mb-1 pb-1 border-b border-gray-100 sticky top-0 bg-white">
-              <span className="text-[11px] font-extrabold text-gray-800">
-                {m}/{sunDay}（日）の担当
+            <div
+              onPointerDown={(e) => startPopoverDrag(e, sundayPopoverRef, sundayManualPosRef)}
+              title="ドラッグして自由に移動できます"
+              className="flex items-center justify-between gap-1 mb-1 pb-1 border-b border-gray-100 shrink-0 cursor-grab active:cursor-grabbing select-none touch-none"
+            >
+              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-gray-800">
+                <GripHorizontal size={13} className="text-orange-400 shrink-0" />
+                <span>{m}/{sunDay}（日）の担当</span>
               </span>
               <button
                 type="button"
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => setSundayQuickPicker(null)}
                 className="text-gray-400 hover:text-gray-600 p-0.5 rounded"
               >
                 <X size={12} />
               </button>
             </div>
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 overflow-y-auto">
               {activeRotationStaffList.map((st) => {
                 const isAssigned = assignees.some((a) => a.id === st.id);
                 return (
