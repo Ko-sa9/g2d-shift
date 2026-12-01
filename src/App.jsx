@@ -2214,9 +2214,7 @@ export default function WorkScheduleApp() {
   const [currentView, setCurrentView] = useState('all'); 
   const [overallSubViewMode, setOverallSubViewMode] = useState('monthly'); // 'monthly' | 'daily'
   const [selectedDailyViewDay, setSelectedDailyViewDay] = useState(() => new Date().getDate());
-  const [personalTodayScrollNonce, setPersonalTodayScrollNonce] = useState(0);
-  const todayPersonalCellRef = useRef(null);
-  const selectedDailyDayButtonRef = useRef(null);
+  const dailyMeRowRef = useRef(null);
   const [adminCountDisplayMode, setAdminCountDisplayMode] = useState('slot'); // 'slot' (<シフト表示別>) | 'facility' (<施設別>)
 
 // 設定モーダル内のタブ管理
@@ -10347,7 +10345,6 @@ ${messageText}`;
     navigateToYearMonth(now.getFullYear(), now.getMonth() + 1, now.getDate());
     setViewMode('personal');
     setCurrentView('all');
-    setPersonalTodayScrollNonce(n => n + 1);
   };
 
   const openDailyFacilityView = (targetDay = null, forceTodayMonth = false) => {
@@ -10384,7 +10381,6 @@ ${messageText}`;
       setMonth(now.getMonth() + 1);
       setSelectedDailyViewDay(now.getDate());
       setViewMode('personal');
-      setPersonalTodayScrollNonce(n => n + 1);
     }
     if (persist) {
       writeSavedAuthSession(user, adminSettings);
@@ -10416,28 +10412,15 @@ ${messageText}`;
     navigateToYearMonth(ny, nm);
   };
 
-  // 個人カレンダーを開いた際、当月表示中なら当日セルを画面中央付近へスムーズにスクロール
+  // 施設別ビューで職員本人の行（「自分」）へ自動スクロール
   useEffect(() => {
-    if (appUser?.role === 'staff' && viewMode === 'personal') {
-      const now = new Date();
-      if (year === now.getFullYear() && month === now.getMonth() + 1) {
-        const timer = setTimeout(() => {
-          todayPersonalCellRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-        }, 80);
-        return () => clearTimeout(timer);
-      }
-    }
-  }, [appUser?.role, viewMode, year, month, personalTodayScrollNonce]);
-
-  // 施設別ビューを開いた際、選択中の日付（当日など）をクイック日付バー内の中央付近へスクロール
-  useEffect(() => {
-    if (overallSubViewMode === 'daily' && (appUser?.role === 'admin' || viewMode === 'all')) {
+    if (appUser?.role === 'staff' && viewMode === 'all' && overallSubViewMode === 'daily') {
       const timer = setTimeout(() => {
-        selectedDailyDayButtonRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      }, 60);
+        dailyMeRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }, 80);
       return () => clearTimeout(timer);
     }
-  }, [appUser?.role, viewMode, overallSubViewMode, selectedDailyViewDay, year, month]);
+  }, [appUser?.role, appUser?.id, viewMode, overallSubViewMode, selectedDailyViewDay, year, month, loadedScheduleId]);
 
   const printStaffList = useMemo(() => {
     const team = TEAMS.find(t => t.id === printTeamFilter);
@@ -11628,17 +11611,7 @@ ${messageText}`;
           <div className="w-full max-w-full p-2 sm:p-4">
               <div className="bg-white rounded-lg shadow max-w-lg mx-auto overflow-hidden border">
                 <div className="bg-gray-50 px-3 sm:px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-bold text-gray-700 flex items-center gap-1.5 text-sm sm:text-base"><User size={17}/> {appUser.name}さんの勤務表</h3>
-                    <button
-                      type="button"
-                      onClick={openPersonalCalendarToday}
-                      className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition"
-                      title={`今日（${todayY}/${todayM}/${todayD}）へ移動`}
-                    >
-                      今日
-                    </button>
-                  </div>
+                  <h3 className="font-bold text-gray-700 flex items-center gap-1.5 text-sm sm:text-base"><User size={17}/> {appUser.name}さんの勤務表</h3>
                   <div className="flex items-center gap-2 sm:gap-3 text-xs text-gray-500">
                     <div>木クリ: <span className="font-bold text-yellow-700 text-sm">{staffKikuriStats[appUser.id] || 0}回</span></div>
                     <div>残業合計: <span className="font-bold text-red-600 text-sm">{staffOvertimeStats[appUser.id] || 0}h</span></div>
@@ -11716,7 +11689,6 @@ ${messageText}`;
                     return (
                       <div
                         key={idx}
-                        ref={isToday ? todayPersonalCellRef : null}
                         onClick={(e) => {
                           if (cell.currentMonth && isAfterDeadlineForCurrentMonth) {
                             e.stopPropagation();
@@ -11744,7 +11716,7 @@ ${messageText}`;
                                 openDailyFacilityView(day, false);
                               }}
                               title={`${closedRule ? `${closedRule.label || '外来休診日'} / ` : ''}${cellMonth}/${cellDay}の「施設別」表示を開く`}
-                              className="inline-flex items-center gap-0.5 rounded hover:bg-indigo-100/80 transition cursor-pointer"
+                              className="inline-flex items-center rounded hover:bg-indigo-100/80 transition cursor-pointer"
                             >
                               <span
                                 className={`text-[10px] font-bold leading-none ${
@@ -11755,9 +11727,6 @@ ${messageText}`;
                               >
                                 {cellDay}
                               </span>
-                              {isToday && (
-                                <span className="text-[8px] font-extrabold text-blue-700 leading-none">今日</span>
-                              )}
                             </button>
                           ) : (
                             <div
@@ -11916,7 +11885,6 @@ ${messageText}`;
                     const todayM = todayNow.getMonth() + 1;
                     const todayD = todayNow.getDate();
                     const d = Math.max(1, Math.min(daysInMonth, selectedDailyViewDay || 1));
-                    const isSelectedToday = year === todayY && month === todayM && d === todayD;
                     const dow = getDayOfWeek(year, month, d);
                     const dowLabel = ['日', '月', '火', '水', '木', '金', '土'][dow];
                     const isSun = isSunday(year, month, d);
@@ -12071,6 +12039,7 @@ ${messageText}`;
                       return (
                         <div
                           key={staff.id}
+                          ref={isMeRow ? dailyMeRowRef : null}
                           className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border transition min-w-0 ${
                             isMeRow
                               ? 'border-blue-300 bg-blue-50/40'
@@ -12301,11 +12270,6 @@ ${messageText}`;
                                   >
                                     {year}年{month}月{d}日（{dowLabel}）
                                   </span>
-                                  {isSelectedToday && (
-                                    <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] sm:text-xs font-bold">
-                                      今日
-                                    </span>
-                                  )}
                                   {(isSun || isHol) && (
                                     <span className="px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] sm:text-xs font-bold">
                                       {closedRule ? closedRule.label || '外来休診日' : isSun ? '日曜休診' : '祝日'}
@@ -12320,16 +12284,6 @@ ${messageText}`;
                                 >
                                   <ChevronRight size={16} />
                                 </button>
-                                {!isSelectedToday && (
-                                  <button
-                                    type="button"
-                                    onClick={() => navigateToYearMonth(todayY, todayM, todayD)}
-                                    className="px-2 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold transition"
-                                    title={`今日（${todayY}/${todayM}/${todayD}）を表示`}
-                                  >
-                                    今日へ
-                                  </button>
-                                )}
                               </div>
 
                               <div className="flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs">
@@ -12375,7 +12329,6 @@ ${messageText}`;
                                 return (
                                   <button
                                     key={dayNum}
-                                    ref={isSelected ? selectedDailyDayButtonRef : null}
                                     type="button"
                                     onClick={() => setSelectedDailyViewDay(dayNum)}
                                     className={`relative min-w-[32px] py-1 px-1 rounded-md border text-center transition shrink-0 ${
@@ -12391,15 +12344,10 @@ ${messageText}`;
                                     }`}
                                     title={
                                       badgeInfo?.tooltip
-                                        ? `${month}/${dayNum}${isDayToday ? '（今日）' : ''}\n${badgeInfo.tooltip}`
-                                        : `${month}/${dayNum}${isDayToday ? '（今日）' : ''}`
+                                        ? `${month}/${dayNum}\n${badgeInfo.tooltip}`
+                                        : `${month}/${dayNum}`
                                     }
                                   >
-                                    {isDayToday && !isSelected && (
-                                      <span className="absolute -top-1 left-1/2 -translate-x-1/2 px-1 rounded-full bg-blue-600 text-white text-[7px] font-extrabold leading-tight">
-                                        今日
-                                      </span>
-                                    )}
                                     <div className="text-[11px] font-bold leading-none">{dayNum}</div>
                                     <div className="text-[9px] opacity-80 leading-tight">
                                       {['日', '月', '火', '水', '木', '金', '土'][dDow]}
