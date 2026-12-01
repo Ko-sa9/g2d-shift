@@ -703,6 +703,20 @@ const isAnnualPaidLeaveShiftDef = (def, categoryDefs = {}) => {
   return false;
 };
 
+// 振休（振替休日・代休）に該当するシフト定義かどうかを判定
+const isFurikyuShiftDef = (def, categoryDefs = {}) => {
+  if (!def) return false;
+  if (getEffectiveShiftType(def, categoryDefs) !== 'shift') return false;
+  const lbl = String(def.label || '').trim();
+  if (lbl.includes('振休') || lbl.includes('代休') || lbl === '振' || lbl === '代') {
+    return true;
+  }
+  if (def.code === 'H' && getCategoryKindById(def.category, categoryDefs) === 'off') {
+    return true;
+  }
+  return false;
+};
+
 const isLeaderHighlightTargetFacility = (cat) => {
   if (!cat || resolveCategoryKind(cat) !== 'facility') return false;
   const id = String(cat.id || '').trim();
@@ -9966,6 +9980,48 @@ ${messageText}`;
     return Array.isArray(adminSettings.clinicClosedDays) ? adminSettings.clinicClosedDays : [];
   }, [adminSettings.clinicClosedDays]);
 
+  // 各職員の当月における祝日・休診日（年末年始等）出勤による振休発生数と振休取得数・残数を集計
+  const staffFurikyuStats = useMemo(() => {
+    const result = {};
+    staffList.forEach(staff => {
+      const workedHolidayDays = [];
+      const usedFurikyuDays = [];
+      daysArray.forEach(day => {
+        if (isSunday(year, month, day)) return;
+        const code = shiftData[staff.id]?.[day];
+        const def = code ? shiftDefs[code] : null;
+        if (!def || getEffectiveShiftType(def, categoryDefs) !== 'shift') return;
+        const isHolOrClosed = isHoliday(year, month, day, clinicClosedDays);
+        if (isHolOrClosed && !isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) {
+          workedHolidayDays.push(day);
+        }
+        if (isFurikyuShiftDef(def, categoryDefs)) {
+          usedFurikyuDays.push(day);
+        }
+      });
+      const earned = workedHolidayDays.length;
+      const used = usedFurikyuDays.length;
+      const rem = Math.max(0, earned - used);
+      const isOver = used > earned;
+      const workedStr = workedHolidayDays.map(d => `${month}/${d}`).join(', ');
+      const usedStr = usedFurikyuDays.map(d => `${month}/${d}`).join(', ');
+      const tooltip =
+        earned === 0 && used === 0
+          ? '当月の祝日・休診日出勤および振休取得はありません'
+          : `祝日・休診日出勤: ${earned}回${workedStr ? `（${workedStr}）` : ''} / 振休取得: ${used}回${usedStr ? `（${usedStr}）` : ''} / 残: ${rem}回${isOver ? `（${used - earned}回超過）` : ''}`;
+      result[staff.id] = {
+        earned,
+        used,
+        rem,
+        isOver,
+        workedHolidayDays,
+        usedFurikyuDays,
+        tooltip,
+      };
+    });
+    return result;
+  }, [staffList, daysArray, year, month, shiftData, shiftDefs, categoryDefs, clinicClosedDays]);
+
   const hasKoushutsuShiftDef = useMemo(() => {
     return Object.values(shiftDefs).some(s => isKoushutsuShiftDef(s, categoryDefs));
   }, [shiftDefs, categoryDefs]);
@@ -11544,12 +11600,6 @@ ${messageText}`;
            )}
            {appUser.role === 'staff' && (
              <div className="flex bg-gray-100 rounded-lg p-1 border shrink-0 items-center gap-0 sm:gap-1">
-               <button onClick={openPersonalCalendarToday} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='personal' ? 'bg-white shadow text-blue-600 font-bold':'text-gray-500 hover:bg-gray-200'}`}>個人</button>
-               <button onClick={() => openDailyFacilityView(null, false)} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='all' && overallSubViewMode==='daily' ? 'bg-indigo-600 shadow text-white font-bold':'text-gray-500 hover:bg-gray-200'}`}>施設別</button>
-               <button onClick={() => { setViewMode('all'); setOverallSubViewMode('monthly'); }} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='all' && overallSubViewMode==='monthly' ? 'bg-white shadow text-blue-600 font-bold':'text-gray-500 hover:bg-gray-200'}`}>全体</button>
-               
-               <div className="w-px h-5 bg-gray-300 mx-1"></div>
-
                <button 
                  onClick={(e) => { e.stopPropagation(); setShowPasswordChangeModal(true); }} 
                  className="flex items-center justify-center p-1.5 sm:px-3 sm:py-1.5 hover:bg-gray-200 text-gray-600 rounded-md transition shrink-0"
@@ -11624,8 +11674,8 @@ ${messageText}`;
                       onClick={openPersonalCalendarToday}
                       className="px-2.5 py-1 rounded-md text-xs font-bold bg-white text-blue-700 shadow-xs flex items-center gap-1"
                     >
-                      <CalendarIcon size={13} />
-                      <span>個人カレンダー</span>
+                      <User size={13} />
+                      <span>個人</span>
                     </button>
                     <button
                       type="button"
@@ -11634,6 +11684,14 @@ ${messageText}`;
                     >
                       <Users size={13} />
                       <span>施設別</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setViewMode('all'); setOverallSubViewMode('monthly'); }}
+                      className="px-2.5 py-1 rounded-md text-xs font-bold text-gray-600 hover:text-blue-700 hover:bg-white/70 transition flex items-center gap-1"
+                    >
+                      <CalendarIcon size={13} />
+                      <span>全体</span>
                     </button>
                   </div>
                   <span className="text-[10px] sm:text-[11px] text-gray-500">
@@ -11824,40 +11882,69 @@ ${messageText}`;
                   <div className="bg-white rounded-lg shadow-xs border border-gray-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5">
-                        {appUser.role === 'staff' && (
-                          <button
-                            type="button"
-                            onClick={openPersonalCalendarToday}
-                            className="px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 text-gray-600 hover:text-blue-700 hover:bg-white/70"
-                          >
-                            <User size={13} />
-                            <span>個人カレンダー</span>
-                          </button>
+                        {appUser.role === 'staff' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={openPersonalCalendarToday}
+                              className="px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 text-gray-600 hover:text-blue-700 hover:bg-white/70"
+                            >
+                              <User size={13} />
+                              <span>個人</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOverallSubViewMode('daily')}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                overallSubViewMode === 'daily'
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <Users size={13} />
+                              <span>施設別</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOverallSubViewMode('monthly')}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                overallSubViewMode === 'monthly'
+                                  ? 'bg-white text-blue-700 shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <CalendarIcon size={13} />
+                              <span>全体</span>
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setOverallSubViewMode('monthly')}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                overallSubViewMode === 'monthly'
+                                  ? 'bg-white text-blue-700 shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <CalendarIcon size={13} />
+                              <span>月間全体表</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOverallSubViewMode('daily')}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                overallSubViewMode === 'daily'
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <Users size={13} />
+                              <span>施設別</span>
+                            </button>
+                          </>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setOverallSubViewMode('monthly')}
-                          className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
-                            overallSubViewMode === 'monthly'
-                              ? 'bg-white text-blue-700 shadow-xs'
-                              : 'text-gray-600 hover:text-gray-800'
-                          }`}
-                        >
-                          <CalendarIcon size={13} />
-                          <span>月間全体表</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setOverallSubViewMode('daily')}
-                          className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
-                            overallSubViewMode === 'daily'
-                              ? 'bg-indigo-600 text-white shadow-xs'
-                              : 'text-gray-600 hover:text-gray-800'
-                          }`}
-                        >
-                          <Users size={13} />
-                          <span>施設別</span>
-                        </button>
                       </div>
                       {overallSubViewMode === 'monthly' && (
                         <span className="text-[11px] text-gray-400 hidden sm:inline">
@@ -12031,6 +12118,8 @@ ${messageText}`;
                       const usedCool3Count = staffShiftCodeCounts[staff.id]?.__COOL3_TOTAL__ || 0;
                       const remCool3Count = cool3Badge ? Math.max(0, cool3Badge.max - usedCool3Count) : 0;
                       const isCool3Over = cool3Badge ? usedCool3Count > cool3Badge.max : false;
+                      const furikyuStat = staffFurikyuStats[staff.id] || { earned: 0, used: 0, rem: 0, isOver: false, tooltip: '' };
+                      const showFurikyuBadge = furikyuStat.earned > 0 || furikyuStat.used > 0;
                       const partContractBadge = getPartTimeWeeklyContractRange(staff);
 
                       return (
@@ -12079,6 +12168,20 @@ ${messageText}`;
                                   title={`3クール残/希望数: 残${remCool3Count}回（今月取得${usedCool3Count}回 / 希望:${cool3Badge.rangeText}）`}
                                 >
                                   {`3ｸｰﾙ:${remCool3Count}/${cool3Badge.rangeText}`}
+                                </span>
+                              )}
+                              {appUser.role === 'admin' && showFurikyuBadge && (
+                                <span
+                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                    furikyuStat.isOver
+                                      ? 'bg-red-50 text-red-700 border-red-300'
+                                      : furikyuStat.rem > 0
+                                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                        : 'bg-sky-50 text-sky-700 border-sky-200'
+                                  }`}
+                                  title={furikyuStat.tooltip}
+                                >
+                                  {`振休:${furikyuStat.rem}/${furikyuStat.earned}`}
                                 </span>
                               )}
                               {appUser.role === 'admin' && partContractBadge && (
@@ -13533,10 +13636,17 @@ ${messageText}`;
 
                 const annualPaidLeaveMax = Number(popupStaff.annualPaidLeaveDays ?? 20);
                 const remPaidLeave = Math.max(0, annualPaidLeaveMax - usedPaidLeaveInMonth);
+                const popupFurikyu = staffFurikyuStats[popupStaff.id] || {
+                  earned: 0,
+                  used: 0,
+                  rem: 0,
+                  isOver: false,
+                  tooltip: '当月の祝日・休診日出勤および振休取得はありません',
+                };
 
                 return (
                   <div className="mb-2.5 p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5 shrink-0">
-                    {/* ミニ集計バー（3クール 残数/可能数 ＆ 年間有休 残数/可能数）＋ 1ヶ月全体トグル */}
+                    {/* ミニ集計バー（3クール・有休・振休の残/回数）＋ 1ヶ月全体トグル */}
                     <div className="flex items-center justify-between gap-1 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
                         <span
@@ -13554,6 +13664,20 @@ ${messageText}`;
                           title="※有休管理機能は未実装のため仮表示（当月の年休取得数を反映・残/可能）"
                         >
                           有休: {remPaidLeave}/{annualPaidLeaveMax}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-bold border ${
+                            popupFurikyu.isOver
+                              ? 'bg-red-100 text-red-700 border-red-300'
+                              : popupFurikyu.rem > 0
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : popupFurikyu.earned > 0
+                                  ? 'bg-sky-50 text-sky-900 border-sky-200'
+                                  : 'bg-gray-100 text-gray-600 border-gray-200'
+                          }`}
+                          title={popupFurikyu.tooltip}
+                        >
+                          振休: {popupFurikyu.rem}/{popupFurikyu.earned}
                         </span>
                       </div>
                       <button
