@@ -2213,7 +2213,10 @@ export default function WorkScheduleApp() {
   const [viewMode, setViewMode] = useState('personal'); 
   const [currentView, setCurrentView] = useState('all'); 
   const [overallSubViewMode, setOverallSubViewMode] = useState('monthly'); // 'monthly' | 'daily'
-  const [selectedDailyViewDay, setSelectedDailyViewDay] = useState(1);
+  const [selectedDailyViewDay, setSelectedDailyViewDay] = useState(() => new Date().getDate());
+  const [personalTodayScrollNonce, setPersonalTodayScrollNonce] = useState(0);
+  const todayPersonalCellRef = useRef(null);
+  const selectedDailyDayButtonRef = useRef(null);
   const [adminCountDisplayMode, setAdminCountDisplayMode] = useState('slot'); // 'slot' (<シフト表示別>) | 'facility' (<施設別>)
 
 // 設定モーダル内のタブ管理
@@ -10318,6 +10321,49 @@ ${messageText}`;
     dailyUnassignedWorkReqCountMap,
   ]);
 
+  const navigateToYearMonth = (ny, nm, targetDay = null) => {
+    const now = new Date();
+    const isRealCurrentMonth = ny === now.getFullYear() && nm === now.getMonth() + 1;
+    const nextDay = targetDay !== null ? targetDay : (isRealCurrentMonth ? now.getDate() : 1);
+    setSelectedDailyViewDay(nextDay);
+    if (ny === year && nm === month) return;
+    // 次月・前月へ移動した瞬間に当月データが表示/誤保存されないよう即座にクリア
+    updateLoadedScheduleId(null);
+    setActivePopup(null);
+    setShiftData({});
+    setTaskData({});
+    setBellData({});
+    setLeaderData({});
+    setUserInputs({});
+    setPrevMonthShiftData({});
+    setChangeLogs([]);
+    setChangeRequests([]);
+    setMonth(nm);
+    setYear(ny);
+  };
+
+  const openPersonalCalendarToday = () => {
+    const now = new Date();
+    navigateToYearMonth(now.getFullYear(), now.getMonth() + 1, now.getDate());
+    setViewMode('personal');
+    setCurrentView('all');
+    setPersonalTodayScrollNonce(n => n + 1);
+  };
+
+  const openDailyFacilityView = (targetDay = null, forceTodayMonth = false) => {
+    const now = new Date();
+    if (forceTodayMonth) {
+      navigateToYearMonth(now.getFullYear(), now.getMonth() + 1, targetDay ?? now.getDate());
+    } else if (targetDay !== null) {
+      setSelectedDailyViewDay(targetDay);
+    } else if (year === now.getFullYear() && month === now.getMonth() + 1) {
+      setSelectedDailyViewDay(now.getDate());
+    }
+    setCurrentView('all');
+    setViewMode('all');
+    setOverallSubViewMode('daily');
+  };
+
   const applyAuthenticatedUser = useCallback((user, { persist = true } = {}) => {
     if (!user) return;
     setAppUser(user);
@@ -10333,7 +10379,12 @@ ${messageText}`;
       }
     }
     if (user.role === 'staff') {
+      const now = new Date();
+      setYear(now.getFullYear());
+      setMonth(now.getMonth() + 1);
+      setSelectedDailyViewDay(now.getDate());
       setViewMode('personal');
+      setPersonalTodayScrollNonce(n => n + 1);
     }
     if (persist) {
       writeSavedAuthSession(user, adminSettings);
@@ -10341,10 +10392,14 @@ ${messageText}`;
   }, [adminSettings]);
 
   const handleLogout = () => {
+    const now = new Date();
     writeSavedAuthSession(null);
     setAppUser(null);
     setCurrentView('all');
     setViewMode('personal');
+    setYear(now.getFullYear());
+    setMonth(now.getMonth() + 1);
+    setSelectedDailyViewDay(now.getDate());
     setActivePopup(null);
   };
 
@@ -10358,20 +10413,31 @@ ${messageText}`;
       nm = 1;
       ny += 1;
     }
-    // 次月・前月へ移動した瞬間に当月データが表示/誤保存されないよう即座にクリア
-    updateLoadedScheduleId(null);
-    setActivePopup(null);
-    setShiftData({});
-    setTaskData({});
-    setBellData({});
-    setLeaderData({});
-    setUserInputs({});
-    setPrevMonthShiftData({});
-    setChangeLogs([]);
-    setChangeRequests([]);
-    setMonth(nm);
-    setYear(ny);
+    navigateToYearMonth(ny, nm);
   };
+
+  // 個人カレンダーを開いた際、当月表示中なら当日セルを画面中央付近へスムーズにスクロール
+  useEffect(() => {
+    if (appUser?.role === 'staff' && viewMode === 'personal') {
+      const now = new Date();
+      if (year === now.getFullYear() && month === now.getMonth() + 1) {
+        const timer = setTimeout(() => {
+          todayPersonalCellRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        }, 80);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [appUser?.role, viewMode, year, month, personalTodayScrollNonce]);
+
+  // 施設別ビューを開いた際、選択中の日付（当日など）をクイック日付バー内の中央付近へスクロール
+  useEffect(() => {
+    if (overallSubViewMode === 'daily' && (appUser?.role === 'admin' || viewMode === 'all')) {
+      const timer = setTimeout(() => {
+        selectedDailyDayButtonRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [appUser?.role, viewMode, overallSubViewMode, selectedDailyViewDay, year, month]);
 
   const printStaffList = useMemo(() => {
     const team = TEAMS.find(t => t.id === printTeamFilter);
@@ -11495,8 +11561,9 @@ ${messageText}`;
            )}
            {appUser.role === 'staff' && (
              <div className="flex bg-gray-100 rounded-lg p-1 border shrink-0 items-center gap-0 sm:gap-1">
-               <button onClick={() => { setViewMode('personal'); setCurrentView('all'); }} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='personal' ? 'bg-white shadow text-blue-600 font-bold':'text-gray-500 hover:bg-gray-200'}`}>個人</button>
-               <button onClick={() => setViewMode('all')} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='all' ? 'bg-white shadow text-blue-600 font-bold':'text-gray-500 hover:bg-gray-200'}`}>全体</button>
+               <button onClick={openPersonalCalendarToday} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='personal' ? 'bg-white shadow text-blue-600 font-bold':'text-gray-500 hover:bg-gray-200'}`}>個人</button>
+               <button onClick={() => openDailyFacilityView(null, false)} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='all' && overallSubViewMode==='daily' ? 'bg-indigo-600 shadow text-white font-bold':'text-gray-500 hover:bg-gray-200'}`}>施設別</button>
+               <button onClick={() => { setViewMode('all'); setOverallSubViewMode('monthly'); }} className={`px-2 sm:px-3 py-1.5 text-xs rounded-md transition ${viewMode==='all' && overallSubViewMode==='monthly' ? 'bg-white shadow text-blue-600 font-bold':'text-gray-500 hover:bg-gray-200'}`}>全体</button>
                
                <div className="w-px h-5 bg-gray-300 mx-1"></div>
 
@@ -11551,16 +11618,54 @@ ${messageText}`;
 
       {/* 以下、メインコンテンツと各モーダル */}
       <div className="flex flex-col flex-1 overflow-hidden relative">
-        {viewMode === 'personal' && appUser.role === 'staff' ? (
+        {viewMode === 'personal' && appUser.role === 'staff' ? (() => {
+          const todayNow = new Date();
+          const todayY = todayNow.getFullYear();
+          const todayM = todayNow.getMonth() + 1;
+          const todayD = todayNow.getDate();
+          return (
         <main className="flex-1 overflow-auto bg-gray-100 relative">
           <div className="w-full max-w-full p-2 sm:p-4">
               <div className="bg-white rounded-lg shadow max-w-lg mx-auto overflow-hidden border">
-                <div className="bg-gray-50 px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-bold text-gray-700 flex items-center gap-2"><User size={18}/> {appUser.name}さんの勤務表</h3>
-                  <div className="flex items-center gap-3 text-xs text-gray-500">
+                <div className="bg-gray-50 px-3 sm:px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-bold text-gray-700 flex items-center gap-1.5 text-sm sm:text-base"><User size={17}/> {appUser.name}さんの勤務表</h3>
+                    <button
+                      type="button"
+                      onClick={openPersonalCalendarToday}
+                      className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition"
+                      title={`今日（${todayY}/${todayM}/${todayD}）へ移動`}
+                    >
+                      今日
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 sm:gap-3 text-xs text-gray-500">
                     <div>木クリ: <span className="font-bold text-yellow-700 text-sm">{staffKikuriStats[appUser.id] || 0}回</span></div>
                     <div>残業合計: <span className="font-bold text-red-600 text-sm">{staffOvertimeStats[appUser.id] || 0}h</span></div>
                   </div>
+                </div>
+                <div className="px-3 sm:px-4 py-1.5 bg-slate-50/70 border-b flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={openPersonalCalendarToday}
+                      className="px-2.5 py-1 rounded-md text-xs font-bold bg-white text-blue-700 shadow-xs flex items-center gap-1"
+                    >
+                      <CalendarIcon size={13} />
+                      <span>個人カレンダー</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openDailyFacilityView(year === todayY && month === todayM ? todayD : null, false)}
+                      className="px-2.5 py-1 rounded-md text-xs font-bold text-gray-600 hover:text-indigo-700 hover:bg-white/70 transition flex items-center gap-1"
+                    >
+                      <Users size={13} />
+                      <span>施設別</span>
+                    </button>
+                  </div>
+                  <span className="text-[10px] sm:text-[11px] text-gray-500">
+                    ※日付数字をタップするとその日の「施設別」が開きます
+                  </span>
                 </div>
                 <div className="px-4 py-1.5 bg-white border-b flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-gray-500">
                   <span>※日付横の「休○」は現在の休み希望人数（パート除く）</span>
@@ -11591,6 +11696,7 @@ ${messageText}`;
                     const cellYear = cell.date.getFullYear();
                     const cellMonth = cell.date.getMonth() + 1;
                     const cellDay = cell.date.getDate();
+                    const isToday = cell.currentMonth && cellYear === todayY && cellMonth === todayM && cellDay === todayD;
                     const isSun = cell.date.getDay() === 0;
                     const isSat = cell.date.getDay() === 6;
                     const isHol = isHoliday(cellYear, cellMonth, cellDay, clinicClosedDays);
@@ -11603,12 +11709,14 @@ ${messageText}`;
                     const isOffAlert = hasAlertThreshold && offCount >= alertThreshold;
                     let bg = 'bg-white';
                     if (!cell.currentMonth) bg = 'bg-gray-50';
+                    else if (isToday) bg = 'bg-blue-50/90';
                     else if (isSun) bg = 'bg-red-50';
                     else if (isSat) bg = 'bg-blue-50';
 
                     return (
                       <div
                         key={idx}
+                        ref={isToday ? todayPersonalCellRef : null}
                         onClick={(e) => {
                           if (cell.currentMonth && isAfterDeadlineForCurrentMonth) {
                             e.stopPropagation();
@@ -11616,16 +11724,49 @@ ${messageText}`;
                           }
                         }}
                         className={`${bg} min-h-[5rem] p-1 flex flex-col relative ${
+                          isToday ? 'ring-2 ring-inset ring-blue-500 z-10' : ''
+                        } ${
                           cell.currentMonth && isAfterDeadlineForCurrentMonth ? 'cursor-pointer' : ''
                         }`}
                       >
-                        <div className={`flex items-center justify-between gap-0.5 -mx-1 -mt-1 px-1 pt-1 pb-0.5 mb-0.5 min-h-[21px] border-b ${!isSun && isHol && cell.currentMonth ? 'bg-red-50 border-red-100' : 'border-transparent'}`}>
-                          <div
-                            title={closedRule ? (closedRule.label || '外来休診日') : undefined}
-                            className={`text-[10px] font-bold leading-none ${isSun || isHol ? 'text-red-500' : isSat ? 'text-blue-500' : 'text-gray-700'} ${!cell.currentMonth && 'opacity-30'}`}
-                          >
-                            {cellDay}
-                          </div>
+                        <div className={`flex items-center justify-between gap-0.5 -mx-1 -mt-1 px-1 pt-1 pb-0.5 mb-0.5 min-h-[21px] border-b ${
+                          isToday
+                            ? 'bg-blue-100/80 border-blue-200'
+                            : !isSun && isHol && cell.currentMonth
+                              ? 'bg-red-50 border-red-100'
+                              : 'border-transparent'
+                        }`}>
+                          {cell.currentMonth ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDailyFacilityView(day, false);
+                              }}
+                              title={`${closedRule ? `${closedRule.label || '外来休診日'} / ` : ''}${cellMonth}/${cellDay}の「施設別」表示を開く`}
+                              className="inline-flex items-center gap-0.5 rounded hover:bg-indigo-100/80 transition cursor-pointer"
+                            >
+                              <span
+                                className={`text-[10px] font-bold leading-none ${
+                                  isToday
+                                    ? 'px-1.5 py-0.5 rounded-full bg-blue-600 text-white'
+                                    : `px-0.5 ${isSun || isHol ? 'text-red-500' : isSat ? 'text-blue-500' : 'text-gray-700'}`
+                                }`}
+                              >
+                                {cellDay}
+                              </span>
+                              {isToday && (
+                                <span className="text-[8px] font-extrabold text-blue-700 leading-none">今日</span>
+                              )}
+                            </button>
+                          ) : (
+                            <div
+                              title={closedRule ? (closedRule.label || '外来休診日') : undefined}
+                              className={`text-[10px] font-bold leading-none ${isSun || isHol ? 'text-red-500' : isSat ? 'text-blue-500' : 'text-gray-700'} opacity-30`}
+                            >
+                              {cellDay}
+                            </div>
+                          )}
                           {cell.currentMonth && !isSun && offCount > 0 && (
                             <span
                               className={`text-[9px] sm:text-[10px] leading-none px-1 py-0.5 rounded-full font-bold whitespace-nowrap border ${
@@ -11709,13 +11850,24 @@ ${messageText}`;
               </div>
               </div>
             </main>
-            ) : (
+          );
+        })() : (
               <>
                 {/* #2: 月間全体表 ⇔ 施設別 の切替バーを上部固定 */}
                 <div className="shrink-0 bg-gray-100 px-2 sm:px-4 pt-2 pb-1.5 z-30 border-b border-gray-200/70">
                   <div className="bg-white rounded-lg shadow-xs border border-gray-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5">
+                        {appUser.role === 'staff' && (
+                          <button
+                            type="button"
+                            onClick={openPersonalCalendarToday}
+                            className="px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 text-gray-600 hover:text-blue-700 hover:bg-white/70"
+                          >
+                            <User size={13} />
+                            <span>個人カレンダー</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setOverallSubViewMode('monthly')}
@@ -11759,7 +11911,12 @@ ${messageText}`;
 
                 {overallSubViewMode === 'daily' ? (
                   (() => {
+                    const todayNow = new Date();
+                    const todayY = todayNow.getFullYear();
+                    const todayM = todayNow.getMonth() + 1;
+                    const todayD = todayNow.getDate();
                     const d = Math.max(1, Math.min(daysInMonth, selectedDailyViewDay || 1));
+                    const isSelectedToday = year === todayY && month === todayM && d === todayD;
                     const dow = getDayOfWeek(year, month, d);
                     const dowLabel = ['日', '月', '火', '水', '木', '金', '土'][dow];
                     const isSun = isSunday(year, month, d);
@@ -12144,6 +12301,11 @@ ${messageText}`;
                                   >
                                     {year}年{month}月{d}日（{dowLabel}）
                                   </span>
+                                  {isSelectedToday && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] sm:text-xs font-bold">
+                                      今日
+                                    </span>
+                                  )}
                                   {(isSun || isHol) && (
                                     <span className="px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] sm:text-xs font-bold">
                                       {closedRule ? closedRule.label || '外来休診日' : isSun ? '日曜休診' : '祝日'}
@@ -12158,6 +12320,16 @@ ${messageText}`;
                                 >
                                   <ChevronRight size={16} />
                                 </button>
+                                {!isSelectedToday && (
+                                  <button
+                                    type="button"
+                                    onClick={() => navigateToYearMonth(todayY, todayM, todayD)}
+                                    className="px-2 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold transition"
+                                    title={`今日（${todayY}/${todayM}/${todayD}）を表示`}
+                                  >
+                                    今日へ
+                                  </button>
+                                )}
                               </div>
 
                               <div className="flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs">
@@ -12196,29 +12368,38 @@ ${messageText}`;
                                 const dHol = isHoliday(year, month, dayNum, clinicClosedDays);
                                 const dDow = getDayOfWeek(year, month, dayNum);
                                 const isSelected = dayNum === d;
+                                const isDayToday = year === todayY && month === todayM && dayNum === todayD;
                                 const badgeInfo = appUser.role === 'admin' ? dailyDateBadgeMap[dayNum] : null;
                                 const badgeCount = badgeInfo?.badgeCount || 0;
                                 const isCritical = badgeInfo?.severity === 'critical';
                                 return (
                                   <button
                                     key={dayNum}
+                                    ref={isSelected ? selectedDailyDayButtonRef : null}
                                     type="button"
                                     onClick={() => setSelectedDailyViewDay(dayNum)}
                                     className={`relative min-w-[32px] py-1 px-1 rounded-md border text-center transition shrink-0 ${
                                       isSelected
                                         ? 'bg-indigo-600 text-white border-indigo-700 font-bold shadow-xs'
-                                        : dSun || dHol
-                                          ? 'bg-red-50/70 text-red-600 border-red-200 hover:bg-red-100'
-                                          : dDow === 6
-                                            ? 'bg-blue-50/70 text-blue-600 border-blue-200 hover:bg-blue-100'
-                                            : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                                        : isDayToday
+                                          ? 'bg-blue-100 text-blue-800 border-blue-400 ring-1 ring-blue-400 font-bold hover:bg-blue-200'
+                                          : dSun || dHol
+                                            ? 'bg-red-50/70 text-red-600 border-red-200 hover:bg-red-100'
+                                            : dDow === 6
+                                              ? 'bg-blue-50/70 text-blue-600 border-blue-200 hover:bg-blue-100'
+                                              : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
                                     }`}
                                     title={
                                       badgeInfo?.tooltip
-                                        ? `${month}/${dayNum}\n${badgeInfo.tooltip}`
-                                        : `${month}/${dayNum}`
+                                        ? `${month}/${dayNum}${isDayToday ? '（今日）' : ''}\n${badgeInfo.tooltip}`
+                                        : `${month}/${dayNum}${isDayToday ? '（今日）' : ''}`
                                     }
                                   >
+                                    {isDayToday && !isSelected && (
+                                      <span className="absolute -top-1 left-1/2 -translate-x-1/2 px-1 rounded-full bg-blue-600 text-white text-[7px] font-extrabold leading-tight">
+                                        今日
+                                      </span>
+                                    )}
                                     <div className="text-[11px] font-bold leading-none">{dayNum}</div>
                                     <div className="text-[9px] opacity-80 leading-tight">
                                       {['日', '月', '火', '水', '木', '金', '土'][dDow]}
