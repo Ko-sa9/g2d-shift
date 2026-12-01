@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   X,
   Bell,
@@ -15,7 +15,7 @@ import {
   PauseCircle,
   PlayCircle,
 } from 'lucide-react';
-import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
 
 const MONTHS_1_TO_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
@@ -162,14 +162,11 @@ const syncMonthsSundayBellsToSchedules = async ({ db, appId, targetYear, monthsT
       });
 
       if (snap.exists()) {
-        await setDoc(
-          scheduleRef,
-          {
-            bells: nextBells,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
+        // updateDoc を使うことで bells マップ全体を安全に置換（setDoc+merge だと削除した日曜キーが残ってしまうため）
+        await updateDoc(scheduleRef, {
+          bells: nextBells,
+          updatedAt: new Date().toISOString(),
+        });
       } else {
         // まだ勤務表ドキュメントが無い月でも、日曜ベルが1件以上ある場合のみ作成して先行反映
         if (Object.keys(nextBells).length > 0) {
@@ -206,15 +203,20 @@ export default function AnnualSundayBellModal({
   const [assignments, setAssignments] = useState({});
   const [pausedStaffIds, setPausedStaffIds] = useState([]);
   const [swapNotes, setSwapNotes] = useState({});
+  const [currentRotationMeta, setCurrentRotationMeta] = useState(null);
   const [prevYearAssignments, setPrevYearAssignments] = useState({});
   const [prevYearRotationMeta, setPrevYearRotationMeta] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // ピッカー（セルクリックで日曜ボタン選択）
-  const [pickerCell, setPickerCell] = useState(null); // { staffId, month }
-  // 逆引きピッカー（下部SUNDAYセルクリックで職員選択）
-  const [sundayQuickPicker, setSundayQuickPicker] = useState(null); // { month, day }
+  // ピッカー（セルクリックで日曜ボタン選択・fixed自動配置）
+  const [pickerCell, setPickerCell] = useState(null); // { staffId, month, rect }
+  const [pickerPos, setPickerPos] = useState(null); // { top, left }
+  const pickerPopoverRef = useRef(null);
+  // 逆引きピッカー（下部SUNDAYセルクリックで職員選択・fixed自動配置）
+  const [sundayQuickPicker, setSundayQuickPicker] = useState(null); // { month, day, rect }
+  const [sundayPickerPos, setSundayPickerPos] = useState(null); // { top, left }
+  const sundayPopoverRef = useRef(null);
   // 交代（スワップ）モード
   const [swapMode, setSwapMode] = useState(false);
   const [swapSource, setSwapSource] = useState(null); // { staffId, month }
@@ -224,6 +226,70 @@ export default function AnnualSundayBellModal({
   const [rotStartStaffId, setRotStartStaffId] = useState('');
   const [rotBlockSize, setRotBlockSize] = useState(4);
   const [rotAutoShiftHint, setRotAutoShiftHint] = useState('');
+
+  // 日曜ピッカーの表示位置を画面内に自動調整（下の行でも日曜一覧や画面端に隠れないよう自動で上へ反転）
+  useLayoutEffect(() => {
+    if (!pickerCell || !pickerCell.rect) {
+      setPickerPos(null);
+      return;
+    }
+    const margin = 12;
+    const gap = 6;
+    const rect = pickerCell.rect;
+    const el = pickerPopoverRef.current;
+    const popW = el?.offsetWidth || 216;
+    const popH = el?.offsetHeight || 220;
+
+    let top = rect.bottom + gap;
+    if (top + popH > window.innerHeight - margin) {
+      const aboveTop = rect.top - popH - gap;
+      if (aboveTop >= margin) {
+        top = aboveTop;
+      } else {
+        top = Math.max(margin, window.innerHeight - popH - margin);
+      }
+    }
+    let left = rect.left;
+    if (left + popW > window.innerWidth - margin) {
+      left = Math.max(margin, rect.right - popW);
+    }
+    if (left + popW > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - popW - margin);
+    }
+    setPickerPos({ top, left });
+  }, [pickerCell, assignments]);
+
+  // 下部SUNDAY逆引きピッカーの表示位置も画面内に自動調整
+  useLayoutEffect(() => {
+    if (!sundayQuickPicker || !sundayQuickPicker.rect) {
+      setSundayPickerPos(null);
+      return;
+    }
+    const margin = 12;
+    const gap = 6;
+    const rect = sundayQuickPicker.rect;
+    const el = sundayPopoverRef.current;
+    const popW = el?.offsetWidth || 200;
+    const popH = el?.offsetHeight || 230;
+
+    let top = rect.top - popH - gap;
+    if (top < margin) {
+      const belowTop = rect.bottom + gap;
+      if (belowTop + popH <= window.innerHeight - margin) {
+        top = belowTop;
+      } else {
+        top = Math.max(margin, window.innerHeight - popH - margin);
+      }
+    }
+    let left = rect.left;
+    if (left + popW > window.innerWidth - margin) {
+      left = Math.max(margin, rect.right - popW);
+    }
+    if (left + popW > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - popW - margin);
+    }
+    setSundayPickerPos({ top, left });
+  }, [sundayQuickPicker]);
 
   // モーダルを開いたときに現在の表示年へ合わせる
   useEffect(() => {
@@ -264,6 +330,7 @@ export default function AnnualSundayBellModal({
           setAssignments(normalizeAssignments(d.assignments || {}));
           setPausedStaffIds(Array.isArray(d.pausedStaffIds) ? d.pausedStaffIds : []);
           setSwapNotes(d.swapNotes && typeof d.swapNotes === 'object' ? d.swapNotes : {});
+          setCurrentRotationMeta(d.rotationMeta || null);
           if (d.rotationMeta?.direction === 'up' || d.rotationMeta?.direction === 'down') {
             setRotDirection(d.rotationMeta.direction);
           }
@@ -271,6 +338,7 @@ export default function AnnualSundayBellModal({
           setAssignments({});
           setPausedStaffIds([]);
           setSwapNotes({});
+          setCurrentRotationMeta(null);
         }
         setIsLoading(false);
       },
@@ -425,17 +493,20 @@ export default function AnnualSundayBellModal({
     setIsSyncing(true);
     try {
       const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'annualSundayBells', `year_${targetYear}`);
+      const nextMeta = rotationMeta !== null ? rotationMeta : currentRotationMeta;
       const payload = {
         year: targetYear,
         assignments: clean,
         pausedStaffIds: nextPausedStaffIds,
         swapNotes: nextSwapNotes,
+        rotationMeta: nextMeta || null,
         updatedAt: new Date().toISOString(),
       };
-      if (rotationMeta) {
-        payload.rotationMeta = rotationMeta;
+      if (rotationMeta !== null) {
+        setCurrentRotationMeta(rotationMeta);
       }
-      await setDoc(docRef, payload, { merge: true });
+      // merge: true はネストしたマップの削除キーを残してしまうため、ドキュメント全体を置換保存する
+      await setDoc(docRef, payload);
       if (monthsToSync.length > 0) {
         await syncMonthsSundayBellsToSchedules({
           db,
@@ -948,7 +1019,13 @@ export default function AnnualSundayBellModal({
           )}
 
           {/* メイン表エリア */}
-          <div className="flex-1 overflow-auto p-3 sm:p-4 bg-white">
+          <div
+            className="flex-1 overflow-auto p-3 sm:p-4 bg-white"
+            onScroll={() => {
+              if (pickerCell) setPickerCell(null);
+              if (sundayQuickPicker) setSundayQuickPicker(null);
+            }}
+          >
             {isLoading ? (
               <div className="flex items-center justify-center py-20 text-gray-500 gap-2">
                 <Loader2 size={20} className="animate-spin text-orange-500" />
@@ -1070,7 +1147,16 @@ export default function AnnualSundayBellModal({
                                       return;
                                     }
                                     setSundayQuickPicker(null);
-                                    setPickerCell(isPickerOpen ? null : { staffId: staff.id, month: m });
+                                    if (isPickerOpen) {
+                                      setPickerCell(null);
+                                    } else {
+                                      const r = e.currentTarget.getBoundingClientRect();
+                                      setPickerCell({
+                                        staffId: staff.id,
+                                        month: m,
+                                        rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height },
+                                      });
+                                    }
                                   }}
                                   title={
                                     note
@@ -1084,13 +1170,15 @@ export default function AnnualSundayBellModal({
                                   className={`relative border-b border-r border-gray-300 px-1 py-1 text-center font-bold transition ${
                                     isEditable ? 'cursor-pointer hover:bg-orange-50' : ''
                                   } ${
-                                    isSwapSrc
-                                      ? 'bg-blue-200 ring-2 ring-inset ring-blue-600 text-blue-950'
-                                      : hasDup
-                                        ? 'bg-amber-100 text-amber-900'
-                                        : days.length > 0 && !isPaused
-                                          ? 'bg-orange-100/70 text-orange-950'
-                                          : ''
+                                    isPickerOpen
+                                      ? 'ring-2 ring-inset ring-orange-500 bg-orange-50'
+                                      : isSwapSrc
+                                        ? 'bg-blue-200 ring-2 ring-inset ring-blue-600 text-blue-950'
+                                        : hasDup
+                                          ? 'bg-amber-100 text-amber-900'
+                                          : days.length > 0 && !isPaused
+                                            ? 'bg-orange-100/70 text-orange-950'
+                                            : ''
                                   }`}
                                 >
                                   {days.length > 0 ? (
@@ -1104,70 +1192,6 @@ export default function AnnualSundayBellModal({
                                     </div>
                                   ) : (
                                     <span className="text-transparent select-none">-</span>
-                                  )}
-
-                                  {/* 案①：日曜ボタン選択ピッカー */}
-                                  {isEditable && isPickerOpen && (
-                                    <div
-                                      onClick={(e) => e.stopPropagation()}
-                                      className={`absolute top-full mt-1 z-40 w-52 bg-white rounded-lg shadow-xl border border-orange-300 p-2 text-left ${
-                                        m >= 9 ? 'right-0' : 'left-0'
-                                      }`}
-                                    >
-                                      <div className="flex items-center justify-between mb-1.5 pb-1 border-b border-gray-100">
-                                        <span className="text-[11px] font-extrabold text-gray-800">
-                                          {getShortStaffName(staff.name)} / {m}月の日曜
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => setPickerCell(null)}
-                                          className="text-gray-400 hover:text-gray-600"
-                                        >
-                                          <X size={13} />
-                                        </button>
-                                      </div>
-                                      <div className="space-y-1">
-                                        {sundaysByMonth[m].map((sunDay) => {
-                                          const isMine = days.includes(sunDay);
-                                          const assignees = sundayAssigneeMap[m]?.[sunDay] || [];
-                                          const others = assignees.filter((a) => a.id !== staff.id);
-                                          return (
-                                            <button
-                                              key={sunDay}
-                                              type="button"
-                                              onClick={() => handleToggleSundayInCell(staff.id, m, sunDay, { moveFromOthers: true })}
-                                              className={`w-full flex items-center justify-between px-2 py-1 rounded border text-[11px] font-bold transition ${
-                                                isMine
-                                                  ? 'bg-orange-500 text-white border-orange-600'
-                                                  : others.length > 0
-                                                    ? 'bg-gray-50 hover:bg-orange-50 text-gray-700 border-gray-200'
-                                                    : 'bg-white hover:bg-orange-50 text-gray-800 border-orange-200'
-                                              }`}
-                                            >
-                                              <span>
-                                                {m}/{sunDay}（日）
-                                              </span>
-                                              <span className={`text-[10px] ${isMine ? 'text-orange-100' : 'text-gray-500'}`}>
-                                                {isMine
-                                                  ? '選択中'
-                                                  : others.length > 0
-                                                    ? `済:${others.map((o) => getShortStaffName(o.name)).join(',')}`
-                                                    : '未割当'}
-                                              </span>
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                      {days.length > 0 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleClearCell(staff.id, m)}
-                                          className="mt-1.5 w-full py-1 rounded text-[10px] font-bold text-red-600 hover:bg-red-50 border border-red-200"
-                                        >
-                                          このセルをクリア
-                                        </button>
-                                      )}
-                                    </div>
                                   )}
                                 </td>
                               );
@@ -1237,7 +1261,16 @@ export default function AnnualSundayBellModal({
                                   e.stopPropagation();
                                   if (!isEditable) return;
                                   setPickerCell(null);
-                                  setSundayQuickPicker(isQuickOpen ? null : { month: m, day: sunDay });
+                                  if (isQuickOpen) {
+                                    setSundayQuickPicker(null);
+                                  } else {
+                                    const r = e.currentTarget.getBoundingClientRect();
+                                    setSundayQuickPicker({
+                                      month: m,
+                                      day: sunDay,
+                                      rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height },
+                                    });
+                                  }
                                 }}
                                 title={
                                   isUnassigned
@@ -1247,11 +1280,13 @@ export default function AnnualSundayBellModal({
                                 className={`relative border-b border-r last:border-r-0 border-orange-200 px-1 py-1 text-center transition ${
                                   isEditable ? 'cursor-pointer hover:ring-2 hover:ring-inset hover:ring-orange-400' : ''
                                 } ${
-                                  isDuplicate
-                                    ? 'bg-amber-100 text-amber-900 font-extrabold'
-                                    : isUnassigned
-                                      ? 'bg-red-100/80 text-red-700 font-extrabold'
-                                      : 'bg-emerald-50/50 text-gray-800'
+                                  isQuickOpen
+                                    ? 'ring-2 ring-inset ring-orange-500 bg-orange-100'
+                                    : isDuplicate
+                                      ? 'bg-amber-100 text-amber-900 font-extrabold'
+                                      : isUnassigned
+                                        ? 'bg-red-100/80 text-red-700 font-extrabold'
+                                        : 'bg-emerald-50/50 text-gray-800'
                                 }`}
                               >
                                 <div className="text-[11px] font-bold leading-tight">{sunDay}</div>
@@ -1268,53 +1303,6 @@ export default function AnnualSundayBellModal({
                                     ? '未割当'
                                     : assignees.map((a) => getShortStaffName(a.name)).join('・')}
                                 </div>
-
-                                {isEditable && isQuickOpen && (
-                                  <div
-                                    onClick={(e) => e.stopPropagation()}
-                                    className={`absolute bottom-full mb-1 z-40 w-48 max-h-56 overflow-y-auto bg-white rounded-lg shadow-xl border border-orange-300 p-2 text-left ${
-                                      m >= 9 ? 'right-0' : 'left-0'
-                                    }`}
-                                  >
-                                    <div className="flex items-center justify-between mb-1 pb-1 border-b border-gray-100">
-                                      <span className="text-[11px] font-extrabold text-gray-800">
-                                        {m}/{sunDay}（日）の担当
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => setSundayQuickPicker(null)}
-                                        className="text-gray-400 hover:text-gray-600"
-                                      >
-                                        <X size={12} />
-                                      </button>
-                                    </div>
-                                    <div className="space-y-0.5">
-                                      {activeRotationStaffList.map((st) => {
-                                        const isAssigned = assignees.some((a) => a.id === st.id);
-                                        return (
-                                          <button
-                                            key={st.id}
-                                            type="button"
-                                            onClick={() => {
-                                              handleToggleSundayInCell(st.id, m, sunDay, { moveFromOthers: true });
-                                              setSundayQuickPicker(null);
-                                            }}
-                                            className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] font-bold ${
-                                              isAssigned
-                                                ? 'bg-orange-500 text-white'
-                                                : 'hover:bg-orange-50 text-gray-700'
-                                            }`}
-                                          >
-                                            <span>{st.name}</span>
-                                            <span className={`text-[9px] ${isAssigned ? 'text-orange-100' : 'text-gray-400'}`}>
-                                              年{staffAnnualCountMap[st.id] || 0}回
-                                            </span>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                )}
                               </td>
                             );
                           })}
@@ -1328,6 +1316,137 @@ export default function AnnualSundayBellModal({
           </div>
         </div>
       </div>
+
+      {/* 案①：日曜ボタン選択ピッカー（fixed＋画面内自動配置で日曜一覧や画面端に隠れない） */}
+      {isEditable && pickerCell && (() => {
+        const targetStaff = eligibleStaffList.find((s) => s.id === pickerCell.staffId);
+        if (!targetStaff) return null;
+        const m = pickerCell.month;
+        const days = assignments[targetStaff.id]?.[String(m)] || [];
+        return (
+          <div
+            ref={pickerPopoverRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              top: pickerPos ? `${pickerPos.top}px` : `${pickerCell.rect.bottom + 6}px`,
+              left: pickerPos ? `${pickerPos.left}px` : `${pickerCell.rect.left}px`,
+              visibility: pickerPos ? 'visible' : 'hidden',
+            }}
+            className="fixed z-[160] print:hidden w-56 bg-white rounded-lg shadow-2xl border border-orange-300 p-2.5 text-left"
+          >
+            <div className="flex items-center justify-between mb-1.5 pb-1 border-b border-gray-100">
+              <span className="text-[11px] font-extrabold text-gray-800">
+                {getShortStaffName(targetStaff.name)} / {m}月の日曜
+              </span>
+              <button
+                type="button"
+                onClick={() => setPickerCell(null)}
+                className="text-gray-400 hover:text-gray-600 p-0.5 rounded"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <div className="space-y-1">
+              {sundaysByMonth[m].map((sunDay) => {
+                const isMine = days.includes(sunDay);
+                const assignees = sundayAssigneeMap[m]?.[sunDay] || [];
+                const others = assignees.filter((a) => a.id !== targetStaff.id);
+                return (
+                  <button
+                    key={sunDay}
+                    type="button"
+                    onClick={() => handleToggleSundayInCell(targetStaff.id, m, sunDay, { moveFromOthers: true })}
+                    className={`w-full flex items-center justify-between px-2 py-1.5 rounded border text-[11px] font-bold transition ${
+                      isMine
+                        ? 'bg-orange-500 text-white border-orange-600'
+                        : others.length > 0
+                          ? 'bg-gray-50 hover:bg-orange-50 text-gray-700 border-gray-200'
+                          : 'bg-white hover:bg-orange-50 text-gray-800 border-orange-200'
+                    }`}
+                  >
+                    <span>
+                      {m}/{sunDay}（日）
+                    </span>
+                    <span className={`text-[10px] ${isMine ? 'text-orange-100' : 'text-gray-500'}`}>
+                      {isMine
+                        ? '選択中'
+                        : others.length > 0
+                          ? `済:${others.map((o) => getShortStaffName(o.name)).join(',')}`
+                          : '未割当'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {days.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleClearCell(targetStaff.id, m)}
+                className="mt-2 w-full py-1 rounded text-[11px] font-bold text-red-600 hover:bg-red-50 border border-red-200 transition"
+              >
+                このセルをクリア
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* 案④：下部SUNDAY逆引き担当者ピッカー（fixed＋画面内自動配置） */}
+      {isEditable && sundayQuickPicker && (() => {
+        const m = sundayQuickPicker.month;
+        const sunDay = sundayQuickPicker.day;
+        const assignees = sundayAssigneeMap[m]?.[sunDay] || [];
+        return (
+          <div
+            ref={sundayPopoverRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              top: sundayPickerPos ? `${sundayPickerPos.top}px` : `${sundayQuickPicker.rect.top}px`,
+              left: sundayPickerPos ? `${sundayPickerPos.left}px` : `${sundayQuickPicker.rect.left}px`,
+              visibility: sundayPickerPos ? 'visible' : 'hidden',
+            }}
+            className="fixed z-[160] print:hidden w-52 max-h-64 overflow-y-auto bg-white rounded-lg shadow-2xl border border-orange-300 p-2 text-left"
+          >
+            <div className="flex items-center justify-between mb-1 pb-1 border-b border-gray-100 sticky top-0 bg-white">
+              <span className="text-[11px] font-extrabold text-gray-800">
+                {m}/{sunDay}（日）の担当
+              </span>
+              <button
+                type="button"
+                onClick={() => setSundayQuickPicker(null)}
+                className="text-gray-400 hover:text-gray-600 p-0.5 rounded"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div className="space-y-0.5">
+              {activeRotationStaffList.map((st) => {
+                const isAssigned = assignees.some((a) => a.id === st.id);
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => {
+                      handleToggleSundayInCell(st.id, m, sunDay, { moveFromOthers: true });
+                      setSundayQuickPicker(null);
+                    }}
+                    className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] font-bold transition ${
+                      isAssigned
+                        ? 'bg-orange-500 text-white'
+                        : 'hover:bg-orange-50 text-gray-700'
+                    }`}
+                  >
+                    <span>{st.name}</span>
+                    <span className={`text-[9px] ${isAssigned ? 'text-orange-100' : 'text-gray-400'}`}>
+                      年{staffAnnualCountMap[st.id] || 0}回
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 案⑤：A4縦1枚印刷用シート（写真と同じクリップボード向けレイアウト） */}
       <div className="hidden print:block bg-white text-black w-full">
