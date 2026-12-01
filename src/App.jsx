@@ -11506,8 +11506,8 @@ ${messageText}`;
                  }`}
                >
                  <Check size={15} className={isScheduleFinalized ? 'text-white' : 'text-gray-400'} />
-                 <span className="hidden md:inline text-xs whitespace-nowrap">
-                   {isScheduleFinalized ? '確定済' : '確定'}
+                 <span className="text-xs whitespace-nowrap">
+                   {isScheduleFinalized ? '完' : '未'}
                  </span>
                </button>
              </>
