@@ -11682,7 +11682,6 @@ ${messageText}`;
                     const isOffAlert = hasAlertThreshold && offCount >= alertThreshold;
                     let bg = 'bg-white';
                     if (!cell.currentMonth) bg = 'bg-gray-50';
-                    else if (isToday) bg = 'bg-blue-50/90';
                     else if (isSun) bg = 'bg-red-50';
                     else if (isSat) bg = 'bg-blue-50';
 
@@ -11696,17 +11695,13 @@ ${messageText}`;
                           }
                         }}
                         className={`${bg} min-h-[5rem] p-1 flex flex-col relative ${
-                          isToday ? 'ring-2 ring-inset ring-blue-500 z-10' : ''
-                        } ${
                           cell.currentMonth && isAfterDeadlineForCurrentMonth ? 'cursor-pointer' : ''
                         }`}
                       >
                         <div className={`flex items-center justify-between gap-0.5 -mx-1 -mt-1 px-1 pt-1 pb-0.5 mb-0.5 min-h-[21px] border-b ${
-                          isToday
-                            ? 'bg-blue-100/80 border-blue-200'
-                            : !isSun && isHol && cell.currentMonth
-                              ? 'bg-red-50 border-red-100'
-                              : 'border-transparent'
+                          !isSun && isHol && cell.currentMonth
+                            ? 'bg-red-50 border-red-100'
+                            : 'border-transparent'
                         }`}>
                           {cell.currentMonth ? (
                             <button
@@ -11764,7 +11759,9 @@ ${messageText}`;
                           )}
                         </div>
                         {cell.currentMonth && (
-                          <div className="flex-1 flex flex-col rounded border border-gray-200 overflow-hidden bg-white">
+                          <div className={`flex-1 flex flex-col rounded overflow-hidden bg-white ${
+                            isToday ? 'border-2 border-blue-500' : 'border border-gray-200'
+                          }`}>
                             {/* シフト表示部分(上1/2) */}
                             <div 
                               onClick={(e) => { if(isEditable) { e.stopPropagation(); handleCellClick(e, appUser.id, day, 'shift'); }}}
