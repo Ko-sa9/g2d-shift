@@ -4,6 +4,7 @@ import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
 import { validateShiftCode, migrateMasterDataShiftCode, migrateScheduleDocShiftCode } from './utils/shiftCodeMigration';
 import { WheelTimeInput, WheelDurationInput } from './components/WheelTimePicker';
+import AnnualSundayBellModal from './components/AnnualSundayBellModal';
 import { buildUndoHistoryKey, loadUndoHistory, saveUndoHistory, deleteUndoHistory, clearAllUndoHistories } from './utils/undoHistoryStorage';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
@@ -2190,6 +2191,8 @@ export default function WorkScheduleApp() {
 
   // 配布用全体表の印刷設定モーダル用状態
   const [showPrintModal, setShowPrintModal] = useState(false);
+  // 年間日曜待機番予定表モーダル用状態
+  const [showAnnualBellModal, setShowAnnualBellModal] = useState(false);
   const [printPaperSize, setPrintPaperSize] = useState('A4');
   const [printOrientation, setPrintOrientation] = useState('portrait');
   const [printFitMode, setPrintFitMode] = useState('auto'); // 'auto' | 'manual'
@@ -2393,6 +2396,7 @@ export default function WorkScheduleApp() {
             contractWorkDaysMin: resolvedMin,
             contractWorkDaysMax: resolvedMax,
             excludeFromAi: s.excludeFromAi || false,
+            canSundayBell: Boolean(s.canSundayBell),
             excludedCategories: (Array.isArray(s.excludedCategories) ? s.excludedCategories : []).filter(
               cid => loadedCategoryDefs[cid] && resolveCategoryKind(loadedCategoryDefs[cid]) === 'facility'
             ),
@@ -4106,6 +4110,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       contractWorkDaysMin: null,
       contractWorkDaysMax: null,
       excludeFromAi: false,
+      canSundayBell: false,
       excludedCategories: [],
       excludedShifts: [],
       requestNote: '',
@@ -4138,6 +4143,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           ? (staff.contractWorkDaysMax !== '' ? staff.contractWorkDaysMax : null)
           : (staff.contractWorkDays ?? null),
       excludeFromAi: staff.excludeFromAi || false,
+      canSundayBell: Boolean(staff.canSundayBell),
       excludedCategories: exCats,
       excludedShifts: exShifts,
       requestNote: staff.requestNote || '',
@@ -11298,7 +11304,7 @@ ${messageText}`;
   return (
     <>
       <div
-        className={`flex flex-col h-screen bg-gray-100 text-sm font-sans ${showPrintModal ? 'print:hidden' : ''}`}
+        className={`flex flex-col h-screen bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal ? 'print:hidden' : ''}`}
         onClick={() => {
           if (popupJustDraggedRef.current) {
             popupJustDraggedRef.current = false;
@@ -11495,16 +11501,38 @@ ${messageText}`;
                  onChange={handleExcelFileSelected}
                  className="hidden"
                />
+               <button
+                 type="button"
+                 onClick={() => { hideHeaderTooltip(); setShowAnnualBellModal(true); }}
+                 onMouseEnter={(e) => showHeaderTooltip(e, '年間日曜待機番予定表（作成・編集・日曜ベル連動）')}
+                 onMouseLeave={hideHeaderTooltip}
+                 onFocus={(e) => showHeaderTooltip(e, '年間日曜待機番予定表（作成・編集・日曜ベル連動）')}
+                 onBlur={hideHeaderTooltip}
+                 aria-label="年間日曜待機番予定表"
+                 className="flex items-center justify-center w-9 h-9 bg-orange-50 hover:bg-orange-100 text-orange-700 rounded transition font-bold border border-orange-300 shadow-sm shrink-0"
+               >
+                 <Bell size={17} />
+               </button>
              </>
            ) : (
-             <button
-               type="button"
-               onClick={handleOpenPrintModal}
-               className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-50 hover:bg-slate-200 text-slate-700 rounded transition font-bold border border-slate-300 shadow-sm shrink-0"
-               title="全体表を印刷（A4・B4・A3サイズ調整対応）"
-             >
-               <Printer size={16} className="sm:w-4 sm:h-4" /> <span className="hidden md:inline text-sm">印刷</span>
-             </button>
+             <>
+               <button
+                 type="button"
+                 onClick={() => setShowAnnualBellModal(true)}
+                 className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 sm:py-2 bg-orange-50 hover:bg-orange-100 text-orange-800 rounded transition font-bold border border-orange-300 shadow-sm shrink-0"
+                 title="年間日曜待機番予定表を確認"
+               >
+                 <Bell size={15} className="shrink-0" /> <span className="hidden md:inline text-xs">年間待機番</span>
+               </button>
+               <button
+                 type="button"
+                 onClick={handleOpenPrintModal}
+                 className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-50 hover:bg-slate-200 text-slate-700 rounded transition font-bold border border-slate-300 shadow-sm shrink-0"
+                 title="全体表を印刷（A4・B4・A3サイズ調整対応）"
+               >
+                 <Printer size={16} className="sm:w-4 sm:h-4" /> <span className="hidden md:inline text-sm">印刷</span>
+               </button>
+             </>
            )}
            {appUser.role === 'admin' && isMasterAdmin && (
              <button
@@ -11600,6 +11628,14 @@ ${messageText}`;
            )}
            {appUser.role === 'staff' && (
              <div className="flex bg-gray-100 rounded-lg p-1 border shrink-0 items-center gap-0 sm:gap-1">
+               <button
+                 type="button"
+                 onClick={(e) => { e.stopPropagation(); setShowAnnualBellModal(true); }}
+                 className="flex items-center justify-center p-1.5 sm:px-2.5 sm:py-1.5 hover:bg-orange-100 text-orange-700 rounded-md transition shrink-0"
+                 title="年間日曜待機番予定表を確認"
+               >
+                 <Bell size={16} /> <span className="hidden sm:inline ml-1 text-xs font-bold">年間待機番</span>
+               </button>
                <button 
                  onClick={(e) => { e.stopPropagation(); setShowPasswordChangeModal(true); }} 
                  className="flex items-center justify-center p-1.5 sm:px-3 sm:py-1.5 hover:bg-gray-200 text-gray-600 rounded-md transition shrink-0"
@@ -15297,6 +15333,12 @@ ${messageText}`;
                               <th className="p-2 border text-left min-w-[120px]">職員名 / 役職</th>
                               <th className="p-2 border text-center w-14">編集</th>
                               <th className="p-2 border text-center w-16">AI除外</th>
+                              <th className="p-2 border text-center w-16 bg-orange-50/70" title="年間日曜待機番予定表の対象に含める">
+                                <div className="flex flex-col items-center">
+                                  <Bell size={13} className="text-orange-600 mb-0.5" />
+                                  <span>日曜ベル</span>
+                                </div>
+                              </th>
                               <th className="p-2 border text-center w-28">3クール(下限〜上限)</th>
                               <th className="p-2 border text-center w-32">契約出勤日数</th>
                               <th className="p-2 border text-left min-w-[210px]">AI配置可能施設 / 制限</th>
@@ -15327,6 +15369,7 @@ ${messageText}`;
                                   <td className="p-2 border font-bold text-gray-700"><div>{staff.name}</div><div className="text-[10px] text-gray-400">{staff.jobTitle}</div></td>
                                   <td className="p-2 border text-center"><button onClick={() => handleEditStaff(staff)} className="text-blue-600 hover:bg-blue-50 p-1 rounded" title="詳細・個別シフト制限を編集"><Edit2 size={14}/></button></td>
                                   <td className="p-2 border text-center bg-red-50"><input type="checkbox" className="w-4 h-4" checked={staff.excludeFromAi || false} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, excludeFromAi: e.target.checked }; setStaffList(newList); }}/></td>
+                                  <td className="p-2 border text-center bg-orange-50/40"><input type="checkbox" className="w-4 h-4 accent-orange-600" checked={Boolean(staff.canSundayBell)} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, canSundayBell: e.target.checked }; setStaffList(newList); }}/></td>
                                   <td className="p-2 border text-center">
                                     <div className="flex items-center justify-center gap-1">
                                       <select
@@ -16343,6 +16386,18 @@ ${messageText}`;
                 </div>
                 <div><label className="block text-xs font-bold text-gray-500 mb-1">名前</label><input type="text" className="w-full border p-2 rounded text-sm" value={targetStaff.name || ''} onChange={e => setTargetStaff({...targetStaff, name: e.target.value})} /></div>
                 <div><label className="block text-xs font-bold text-gray-500 mb-1">ロール（班）</label><div className="flex flex-wrap gap-3">{STAFF_ROLES.map(r => (<label key={r} className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={targetStaff.roles?.includes(r)} onChange={() => { const roles = targetStaff.roles?.includes(r) ? targetStaff.roles.filter(x=>x!==r) : [...(targetStaff.roles||[]), r]; setTargetStaff({...targetStaff, roles}); }}/> <span className="text-sm">{r}</span></label>))}</div></div>
+                <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-3 py-2">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-orange-950">
+                    <input
+                      type="checkbox"
+                      className="w-4 h-4 accent-orange-600"
+                      checked={Boolean(targetStaff.canSundayBell)}
+                      onChange={e => setTargetStaff({ ...targetStaff, canSundayBell: e.target.checked })}
+                    />
+                    <Bell size={14} className="text-orange-600 shrink-0" />
+                    <span>日曜ベル可能（年間日曜待機番予定表の対象に含める）</span>
+                  </label>
+                </div>
 
                 <div className="border-t pt-3">
                   <label className="block text-xs font-bold text-gray-700 mb-1 flex items-center gap-1">
@@ -18491,7 +18546,7 @@ ${messageText}`;
             }
           }
         `}</style>
-        <div id="print-sheet-root" className="hidden print:block bg-white">
+        <div id="print-sheet-root" className={`hidden ${showAnnualBellModal ? '' : 'print:block'} bg-white`}>
           <div
             style={{
               width: `${Math.ceil(printMeasuredSize.width * printPaperMetrics.effectiveScale) + 2}px`,
@@ -18515,6 +18570,17 @@ ${messageText}`;
         </div>
       </>
     )}
+    <AnnualSundayBellModal
+      isOpen={showAnnualBellModal}
+      onClose={() => setShowAnnualBellModal(false)}
+      initialYear={year}
+      staffList={staffList}
+      appUser={appUser}
+      isEditable={isMasterAdmin}
+      db={db}
+      appId={appId}
+      onNotify={(msg) => showHeaderNotice(msg, 'success')}
+    />
     {excelMenuAnchor && (
       <div
         className="fixed z-[9998] print:hidden w-[236px] bg-white rounded-lg shadow-xl border border-gray-200 py-1.5"
