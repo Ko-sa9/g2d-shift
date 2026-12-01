@@ -2158,6 +2158,7 @@ export default function WorkScheduleApp() {
   const [bellData, setBellData] = useState({}); // カテゴリ1: 緊急待機番(ベル)のタスク欄背景色フラグ
   const [leaderData, setLeaderData] = useState({}); // カテゴリ1: 3クールにリーダー不在時などの手動リーダー背景色フラグ
   const [userInputs, setUserInputs] = useState({}); // ★追加：個人が入力した箇所を記憶するリスト
+  const [isScheduleFinalized, setIsScheduleFinalized] = useState(false); // ★追加：当月シフトの確定（公開）フラグ
 
   const [changeLogs, setChangeLogs] = useState([]); // ★追加：変更ログ用
   // カテゴリ3(B案): 確定後（締切後）の勤務交換(A⇔B)・休み変更申請リスト
@@ -2489,6 +2490,7 @@ export default function WorkScheduleApp() {
     setLeaderData({});
     setUserInputs({});
     setChangeRequests([]);
+    setIsScheduleFinalized(false);
     setPrevMonthShiftData({});
     setActivePopup(null);
 
@@ -2507,6 +2509,7 @@ export default function WorkScheduleApp() {
           setLeaderData(data.leaders || {});
           setUserInputs(data.userInputs || {}); // ★追加: 保護リストを読み込む
           setChangeRequests(Array.isArray(data.changeRequests) ? data.changeRequests : []);
+          setIsScheduleFinalized(Boolean(data.isFinalized));
         } else {
           setShiftData({});
           setTaskData({});
@@ -2514,6 +2517,7 @@ export default function WorkScheduleApp() {
           setLeaderData({});
           setUserInputs({});
           setChangeRequests([]);
+          setIsScheduleFinalized(false);
         }
         updateLoadedScheduleId(scheduleId);
       },
@@ -2601,9 +2605,37 @@ export default function WorkScheduleApp() {
           bells: newBells,
           leaders: newLeaders,
           changeRequests: newChangeRequests,
+          isFinalized: isScheduleFinalized,
         });
       } else {
         console.error("Save error:", e);
+      }
+    }
+  };
+
+  // ★追加：当月シフトの確定（公開）ON/OFFを切り替え（確定済みの月は個人カレンダーの希望表示を非表示化）
+  const handleToggleScheduleFinalized = async () => {
+    if (!authUser || !isMasterAdmin) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) return;
+    const nextVal = !isScheduleFinalized;
+    setIsScheduleFinalized(nextVal);
+    const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
+    try {
+      await updateDoc(scheduleDocRef, { isFinalized: nextVal });
+    } catch (e) {
+      if (e.code === 'not-found') {
+        await setDoc(scheduleDocRef, {
+          shifts: shiftData,
+          tasks: taskData,
+          userInputs,
+          bells: bellData,
+          leaders: leaderData,
+          changeRequests,
+          isFinalized: nextVal,
+        });
+      } else {
+        console.error('Finalize toggle error:', e);
       }
     }
   };
@@ -11447,6 +11479,37 @@ ${messageText}`;
                    <Check size={13} className="text-emerald-600" />
                  ) : null}
                </button>
+               <button
+                 type="button"
+                 onClick={() => { hideHeaderTooltip(); handleToggleScheduleFinalized(); }}
+                 disabled={loadedScheduleId !== `schedule_${year}_${month}`}
+                 onMouseEnter={(e) => showHeaderTooltip(
+                   e,
+                   isScheduleFinalized
+                     ? `${year}年${month}月はシフト確定済（クリックで解除・一般職員の個人カレンダーで休み希望数と希望内容を非表示中）`
+                     : `${year}年${month}月のシフトを確定（ONにすると一般職員の個人カレンダーから休み希望数と希望内容を非表示）`
+                 )}
+                 onMouseLeave={hideHeaderTooltip}
+                 onFocus={(e) => showHeaderTooltip(
+                   e,
+                   isScheduleFinalized
+                     ? `${year}年${month}月はシフト確定済（クリックで解除・一般職員の個人カレンダーで休み希望数と希望内容を非表示中）`
+                     : `${year}年${month}月のシフトを確定（ONにすると一般職員の個人カレンダーから休み希望数と希望内容を非表示）`
+                 )}
+                 onBlur={hideHeaderTooltip}
+                 aria-label={isScheduleFinalized ? 'シフト確定済（解除）' : 'シフト確定'}
+                 aria-pressed={isScheduleFinalized}
+                 className={`flex items-center justify-center h-9 px-2.5 gap-1 rounded transition font-bold border shadow-sm shrink-0 disabled:opacity-50 ${
+                   isScheduleFinalized
+                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                     : 'bg-white hover:bg-emerald-50 text-gray-600 hover:text-emerald-700 border-gray-300'
+                 }`}
+               >
+                 <Check size={15} className={isScheduleFinalized ? 'text-white' : 'text-gray-400'} />
+                 <span className="hidden md:inline text-xs whitespace-nowrap">
+                   {isScheduleFinalized ? '確定済' : '確定'}
+                 </span>
+               </button>
              </>
            )}
            {appUser.role === 'admin' ? (
@@ -11725,17 +11788,19 @@ ${messageText}`;
                     ※日付数字をタップするとその日の「施設別」が開きます
                   </span>
                 </div>
-                <div className="px-4 py-1.5 bg-white border-b flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-gray-500">
-                  <span>※日付横の「休○」は現在の休み希望人数（パート除く）</span>
-                  {parseInt(adminSettings.offRequestAlertCount, 10) > 0 && (
-                    <span className="inline-flex items-center gap-1">
-                      <span className="px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 border border-red-300 font-bold text-[10px] leading-none">
-                        休{parseInt(adminSettings.offRequestAlertCount, 10)}
+                {!isScheduleFinalized && (
+                  <div className="px-4 py-1.5 bg-white border-b flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-gray-500">
+                    <span>※日付横の「休○」は現在の休み希望人数（パート除く）</span>
+                    {parseInt(adminSettings.offRequestAlertCount, 10) > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 border border-red-300 font-bold text-[10px] leading-none">
+                          休{parseInt(adminSettings.offRequestAlertCount, 10)}
+                        </span>
+                        <span>以上は希望集中</span>
                       </span>
-                      <span>以上は希望集中</span>
-                    </span>
-                  )}
-                </div>
+                    )}
+                  </div>
+                )}
                 <div className="grid grid-cols-7 border-b bg-gray-100 text-xs font-bold text-gray-600 text-center py-2">
                   <div className="text-red-500">日</div><div>月</div><div>火</div><div>水</div><div>木</div><div>金</div><div className="text-blue-500">土</div>
                 </div>
@@ -11816,7 +11881,7 @@ ${messageText}`;
                               {cellDay}
                             </div>
                           )}
-                          {cell.currentMonth && !isSun && offCount > 0 && (
+                          {!isScheduleFinalized && cell.currentMonth && !isSun && offCount > 0 && (
                             <span
                               className={`text-[9px] sm:text-[10px] leading-none px-1 py-0.5 rounded-full font-bold whitespace-nowrap border ${
                                 isOffAlert
@@ -11850,32 +11915,32 @@ ${messageText}`;
                             {/* シフト表示部分(上1/2) */}
                             <div 
                               onClick={(e) => { if(isEditable) { e.stopPropagation(); handleCellClick(e, appUser.id, day, 'shift'); }}}
-                              title={reqReason ? `希望理由: ${reqReason}` : isSun && isEditable ? '日曜日は「公出」のみ入力可能です' : ''}
+                              title={!isScheduleFinalized && reqReason ? `希望理由: ${reqReason}` : isSun && isEditable ? '日曜日は「公出」のみ入力可能です' : ''}
                               className={`h-1/2 flex-1 relative border-b border-gray-100 flex flex-col items-center justify-center transition px-0.5
                                 ${activePopup?.day === day && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50' : 
                                   shift ? `${autoHighlight?.bgClass || 'bg-white'}` :
-                                  reqShiftCode ? 'bg-pink-50/60' : 'bg-transparent'} 
+                                  !isScheduleFinalized && reqShiftCode ? 'bg-pink-50/60' : 'bg-transparent'} 
                                 ${isEditable ? 'cursor-pointer hover:bg-blue-50/40' : ''}`}
                             >
-                              {reqReason && (
+                              {!isScheduleFinalized && reqReason && (
                                 <MessageSquare size={9} className="absolute top-1 right-1 text-pink-500 fill-pink-100 pointer-events-none" />
                               )}
                               {shift ? (
                                 <>
                                   <span className={`font-bold text-xs ${shift.text}`}>{shift.label}</span>
-                                  {reqShiftCode && shiftCode !== reqShiftCode && (
+                                  {!isScheduleFinalized && reqShiftCode && shiftCode !== reqShiftCode && (
                                     <span className="text-[8px] text-pink-500 leading-none mt-0.5 truncate max-w-full">
                                       希:{reqShift?.label || reqShiftCode}
                                     </span>
                                   )}
                                 </>
-                              ) : reqShiftCode ? (
+                              ) : !isScheduleFinalized && reqShiftCode ? (
                                 <span className="text-[9px] sm:text-[10px] font-bold text-pink-500 leading-tight text-center">
                                   {(reqShiftCode === 'HOPE' || (reqShift && isReqCategoryId(reqShift.category, categoryDefs) && reqShift.label === '希望'))
                                     ? '希望済'
                                     : `${reqShift?.label || reqShiftCode}(希)`}
                                 </span>
-                              ) : (
+                              ) : isScheduleFinalized ? null : (
                                 <span className="text-[8px] text-gray-300">{isSun ? '' : '選択'}</span>
                               )}
                             </div>
@@ -12274,7 +12339,7 @@ ${messageText}`;
                                 )}
                               </div>
                             )}
-                            {(appUser.role === 'admin' || staff.id === appUser.id) && (reqSCode || reqReason) && (
+                            {(appUser.role === 'admin' || (staff.id === appUser.id && !isScheduleFinalized)) && (reqSCode || reqReason) && (
                               <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                                 {reqSCode && (
                                   <span className="inline-flex items-center px-1 py-0.2 rounded bg-pink-50 text-pink-700 border border-pink-200 text-[9px] font-bold">
@@ -12309,7 +12374,7 @@ ${messageText}`;
                               title={[
                                 teamShiftLock ? `${TEAM_ADMIN_LABELS[teamShiftLock]}固定` : '',
                                 appUser.role === 'admin' && reqSCode ? `本人入力希望: ${reqSDef?.label || reqSCode}` : '',
-                                reqReason ? `理由: ${reqReason}` : '',
+                                (appUser.role === 'admin' || (staff.id === appUser.id && !isScheduleFinalized)) && reqReason ? `理由: ${reqReason}` : '',
                                 isShiftEditable ? 'クリックしてシフトを変更' : '',
                               ].filter(Boolean).join(' / ') || undefined}
                               className={`relative min-w-[42px] sm:min-w-[48px] h-7 px-1.5 sm:px-2 rounded-md border text-xs font-extrabold flex items-center justify-center gap-0.5 transition ${
