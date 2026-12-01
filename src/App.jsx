@@ -11515,24 +11515,14 @@ ${messageText}`;
                </button>
              </>
            ) : (
-             <>
-               <button
-                 type="button"
-                 onClick={() => setShowAnnualBellModal(true)}
-                 className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 sm:py-2 bg-orange-50 hover:bg-orange-100 text-orange-800 rounded transition font-bold border border-orange-300 shadow-sm shrink-0"
-                 title="年間日曜待機番予定表を確認"
-               >
-                 <Bell size={15} className="shrink-0" /> <span className="hidden md:inline text-xs">年間待機番</span>
-               </button>
-               <button
-                 type="button"
-                 onClick={handleOpenPrintModal}
-                 className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-50 hover:bg-slate-200 text-slate-700 rounded transition font-bold border border-slate-300 shadow-sm shrink-0"
-                 title="全体表を印刷（A4・B4・A3サイズ調整対応）"
-               >
-                 <Printer size={16} className="sm:w-4 sm:h-4" /> <span className="hidden md:inline text-sm">印刷</span>
-               </button>
-             </>
+             <button
+               type="button"
+               onClick={handleOpenPrintModal}
+               className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-50 hover:bg-slate-200 text-slate-700 rounded transition font-bold border border-slate-300 shadow-sm shrink-0"
+               title="全体表を印刷（A4・B4・A3サイズ調整対応）"
+             >
+               <Printer size={16} className="sm:w-4 sm:h-4" /> <span className="hidden md:inline text-sm">印刷</span>
+             </button>
            )}
            {appUser.role === 'admin' && isMasterAdmin && (
              <button
@@ -11628,14 +11618,6 @@ ${messageText}`;
            )}
            {appUser.role === 'staff' && (
              <div className="flex bg-gray-100 rounded-lg p-1 border shrink-0 items-center gap-0 sm:gap-1">
-               <button
-                 type="button"
-                 onClick={(e) => { e.stopPropagation(); setShowAnnualBellModal(true); }}
-                 className="flex items-center justify-center p-1.5 sm:px-2.5 sm:py-1.5 hover:bg-orange-100 text-orange-700 rounded-md transition shrink-0"
-                 title="年間日曜待機番予定表を確認"
-               >
-                 <Bell size={16} /> <span className="hidden sm:inline ml-1 text-xs font-bold">年間待機番</span>
-               </button>
                <button 
                  onClick={(e) => { e.stopPropagation(); setShowPasswordChangeModal(true); }} 
                  className="flex items-center justify-center p-1.5 sm:px-3 sm:py-1.5 hover:bg-gray-200 text-gray-600 rounded-md transition shrink-0"
@@ -11728,6 +11710,15 @@ ${messageText}`;
                     >
                       <CalendarIcon size={13} />
                       <span>全体</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAnnualBellModal(true)}
+                      className="px-2.5 py-1 rounded-md text-xs font-bold text-orange-700 hover:text-orange-800 hover:bg-orange-50/90 transition flex items-center gap-1"
+                      title="年間日曜待機番予定表を確認"
+                    >
+                      <Bell size={13} />
+                      <span>日曜</span>
                     </button>
                   </div>
                   <span className="text-[10px] sm:text-[11px] text-gray-500">
@@ -11951,6 +11942,15 @@ ${messageText}`;
                             >
                               <CalendarIcon size={13} />
                               <span>全体</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowAnnualBellModal(true)}
+                              className="px-2.5 py-1 rounded-md text-xs font-bold text-orange-700 hover:text-orange-800 hover:bg-orange-50/90 transition flex items-center gap-1"
+                              title="年間日曜待機番予定表を確認"
+                            >
+                              <Bell size={13} />
+                              <span>日曜</span>
                             </button>
                           </>
                         ) : (
@@ -12278,7 +12278,7 @@ ${messageText}`;
                               <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                                 {reqSCode && (
                                   <span className="inline-flex items-center px-1 py-0.2 rounded bg-pink-50 text-pink-700 border border-pink-200 text-[9px] font-bold">
-                                    元希:{reqSDef?.label || reqSCode}
+                                    希:{reqSDef?.label || reqSCode}
                                   </span>
                                 )}
                                 {reqReason && (
