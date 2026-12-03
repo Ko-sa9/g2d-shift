@@ -2165,6 +2165,7 @@ export default function WorkScheduleApp() {
   const [changeRequests, setChangeRequests] = useState([]);
   const [showChangeRequestModal, setShowChangeRequestModal] = useState(false);
   const [showAdminChangeRequestsModal, setShowAdminChangeRequestsModal] = useState(false);
+  const [expandedChangeReqId, setExpandedChangeReqId] = useState(null);
   const [crMode, setCrMode] = useState('swap'); // 'swap' | 'single'
   const [crRequesterDay, setCrRequesterDay] = useState(1);
   const [crTargetStaffId, setCrTargetStaffId] = useState('');
@@ -3018,6 +3019,7 @@ export default function WorkScheduleApp() {
       }
     };
 
+    let appliedDiff = null;
     if ((req.requestType || req.type) === 'swap') {
       const s1 = req.requesterId;
       const d1 = Number(req.requesterDay);
@@ -3035,6 +3037,24 @@ export default function WorkScheduleApp() {
       const curT2 = nextTasks[s2]?.[d2] || null;
       const curB1 = Boolean(nextBells[s1]?.[d1]);
       const curB2 = Boolean(nextBells[s2]?.[d2]);
+      appliedDiff = {
+        before: {
+          requesterShift: curS1,
+          requesterTask: curT1,
+          requesterBell: curB1,
+          targetShift: curS2,
+          targetTask: curT2,
+          targetBell: curB2,
+        },
+        after: {
+          requesterShift: req.swapShift ? curS2 : curS1,
+          requesterTask: req.swapTask ? curT2 : curT1,
+          requesterBell: req.swapBell ? curB2 : curB1,
+          targetShift: req.swapShift ? curS1 : curS2,
+          targetTask: req.swapTask ? curT1 : curT2,
+          targetBell: req.swapBell ? curB1 : curB2,
+        },
+      };
       const curTeamShift1 = userInputs[s1]?.[d1] && typeof userInputs[s1][d1] === 'object' ? userInputs[s1][d1].teamShiftBy || null : null;
       const curTeamShift2 = userInputs[s2]?.[d2] && typeof userInputs[s2][d2] === 'object' ? userInputs[s2][d2].teamShiftBy || null : null;
       const curTeamTask1 = userInputs[s1]?.[d1] && typeof userInputs[s1][d1] === 'object' ? userInputs[s1][d1].teamTaskBy || null : null;
@@ -3102,6 +3122,21 @@ export default function WorkScheduleApp() {
       const s1 = req.requesterId;
       const d1 = Number(req.requesterDay);
       const newCode = req.requestedShiftCode === '__CLEAR__' ? null : req.requestedShiftCode;
+      const curS1 = nextShifts[s1]?.[d1] || null;
+      const curT1 = nextTasks[s1]?.[d1] || null;
+      const curB1 = Boolean(nextBells[s1]?.[d1]);
+      appliedDiff = {
+        before: {
+          requesterShift: curS1,
+          requesterTask: curT1,
+          requesterBell: curB1,
+        },
+        after: {
+          requesterShift: newCode,
+          requesterTask: req.clearTaskAndBellOnOff ? null : curT1,
+          requesterBell: req.clearTaskAndBellOnOff ? false : curB1,
+        },
+      };
 
       nextShifts[s1] = { ...(nextShifts[s1] || {}) };
       if (newCode) nextShifts[s1][d1] = newCode;
@@ -3127,7 +3162,7 @@ export default function WorkScheduleApp() {
     }
 
     const nextChangeRequests = changeRequests.map(r =>
-      r && r.id === req.id ? { ...r, status: 'approved', resolvedAt: new Date().toISOString() } : r
+      r && r.id === req.id ? { ...r, status: 'approved', resolvedAt: new Date().toISOString(), appliedDiff } : r
     );
 
     setShiftData(nextShifts);
@@ -11233,7 +11268,6 @@ ${messageText}`;
                   const reqTaskCode = printShowMarks ? getUserRequestedTask(staff.id, day) : null;
                   const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                   const teamShiftLock = printShowMarks ? getTeamLockedShiftSource(staff.id, day) : null;
-                  const teamTaskLock = printShowMarks ? getTeamLockedTaskSource(staff.id, day) : null;
                   const shiftBg = autoShiftHighlight
                     ? autoShiftHighlight.bgClass
                     : isSun
@@ -11263,9 +11297,6 @@ ${messageText}`;
                           ) : null}
                         </div>
                         <div className={`relative h-[16px] flex items-center justify-center ${taskBg}`}>
-                          {printShowMarks && teamTaskLock && (
-                            <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500" />
-                          )}
                           {printShowMarks && reqTaskCode && (
                             taskCode !== reqTaskCode && !task ? (
                               <span className="px-0.5 rounded text-[6.5px] leading-none bg-pink-100 text-pink-700 border border-pink-200 font-bold max-w-[28px] truncate">
@@ -11591,9 +11622,9 @@ ${messageText}`;
              <button
                type="button"
                onClick={() => { hideHeaderTooltip(); setShowAdminChangeRequestsModal(true); }}
-               onMouseEnter={(e) => showHeaderTooltip(e, '締切後の勤務変更申請の確認・承認')}
+               onMouseEnter={(e) => showHeaderTooltip(e, '締切後の勤務変更申請確認')}
                onMouseLeave={hideHeaderTooltip}
-               onFocus={(e) => showHeaderTooltip(e, '締切後の勤務変更申請の確認・承認')}
+               onFocus={(e) => showHeaderTooltip(e, '締切後の勤務変更申請確認')}
                onBlur={hideHeaderTooltip}
                aria-label="変更申請"
                className={`flex items-center justify-center h-9 px-2.5 gap-1 rounded transition font-bold border shadow-sm shrink-0 ${
@@ -12109,7 +12140,6 @@ ${messageText}`;
                       const reqTaskDef = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                       const hasBell = Boolean(bellData[staff.id]?.[d]);
                       const teamShiftLock = appUser.role === 'admin' ? getTeamLockedShiftSource(staff.id, d) : null;
-                      const teamTaskLock = appUser.role === 'admin' ? getTeamLockedTaskSource(staff.id, d) : null;
                       const isShiftEditable =
                         (!isSun || hasKoushutsuShiftDef) &&
                         (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id));
@@ -12130,7 +12160,6 @@ ${messageText}`;
                         reqTaskDef,
                         hasBell,
                         teamShiftLock,
-                        teamTaskLock,
                         isShiftEditable,
                         isTaskEditable,
                       };
@@ -12203,7 +12232,6 @@ ${messageText}`;
                         reqTaskDef,
                         hasBell,
                         teamShiftLock,
-                        teamTaskLock,
                         isShiftEditable,
                         isTaskEditable,
                       } = item;
@@ -12422,7 +12450,6 @@ ${messageText}`;
                                   }
                                 }}
                                 title={[
-                                  teamTaskLock ? `${TEAM_ADMIN_LABELS[teamTaskLock]}タスク固定` : '',
                                   appUser.role === 'admin' && reqTaskCode ? `本人タスク希望: ${reqTaskDef?.label || reqTaskCode}` : '',
                                   isTaskEditable ? 'クリックして下段タスク・待機番を変更' : hasBell ? `${tDef ? tDef.label + ' / ' : ''}緊急待機番` : tDef?.label,
                                 ].filter(Boolean).join(' / ') || undefined}
@@ -12436,9 +12463,6 @@ ${messageText}`;
                                         : 'bg-gray-50/60 border-dashed border-gray-200 text-gray-400'
                                 } ${isTaskEditable ? 'hover:border-blue-400 cursor-pointer' : 'cursor-default'}`}
                               >
-                                {teamTaskLock && (
-                                  <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500 pointer-events-none" />
-                                )}
                                 {appUser.role === 'admin' && reqTaskCode && (
                                   <span className={`absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full pointer-events-none ${tCode !== reqTaskCode ? 'bg-pink-600' : 'bg-pink-400'}`} />
                                 )}
@@ -13232,7 +13256,6 @@ ${messageText}`;
                             const reqTaskCode = getUserRequestedTask(staff.id, day);
                             const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                             const teamShiftLock = appUser.role === 'admin' ? getTeamLockedShiftSource(staff.id, day) : null;
-                            const teamTaskLock = appUser.role === 'admin' ? getTeamLockedTaskSource(staff.id, day) : null;
                             const isSun = isSunday(year, month, day);
                             const isTaskEditable = (!isSun && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id))) || (isSun && appUser.role === 'admin');
                             const isShiftEditable = (!isSun || hasKoushutsuShiftDef) && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id));
@@ -13297,9 +13320,6 @@ ${messageText}`;
                             if (hasBell) {
                               taskTooltips.push('【緊急待機番】背景色オレンジ');
                             }
-                            if (teamTaskLock) {
-                              taskTooltips.push(`【${TEAM_ADMIN_LABELS[teamTaskLock]}タスク】AI変更ロック中`);
-                            }
                             if (appUser.role === 'admin' && reqTaskCode) {
                               const reqTaskLabel = reqTask?.label || reqTaskCode;
                               taskTooltips.push(
@@ -13359,9 +13379,6 @@ ${messageText}`;
                                     title={taskTooltip}
                                     onClick={(e) => { if(isTaskEditable) { e.stopPropagation(); handleCellClick(e, staff.id, day, 'task'); } }}
                                   >
-                                    {teamTaskLock && (
-                                      <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500 pointer-events-none" />
-                                    )}
                                     {appUser.role === 'admin' && reqTaskCode && (
                                       taskCode !== reqTaskCode && !task ? (
                                         <span className="px-0.5 rounded text-[8px] leading-none bg-pink-100 text-pink-700 border border-pink-200 font-bold pointer-events-none max-w-[34px] truncate">
@@ -18062,7 +18079,10 @@ ${messageText}`;
         {showAdminChangeRequestsModal && isMasterAdmin && (
           <div
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-2 sm:p-4"
-            onClick={() => setShowAdminChangeRequestsModal(false)}
+            onClick={() => {
+              setShowAdminChangeRequestsModal(false);
+              setExpandedChangeReqId(null);
+            }}
           >
             <div
               className="bg-white rounded-xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden"
@@ -18072,7 +18092,7 @@ ${messageText}`;
                 <div className="flex items-center gap-2">
                   <RefreshCw size={18} className="text-amber-600" />
                   <h3 className="font-bold text-gray-800 text-sm sm:text-base">
-                    {year}年{month}月 勤務変更申請の確認と承認
+                    {year}年{month}月 勤務変更申請確認
                   </h3>
                   {pendingChangeRequests.length > 0 && (
                     <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-xs font-bold">
@@ -18082,7 +18102,10 @@ ${messageText}`;
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowAdminChangeRequestsModal(false)}
+                  onClick={() => {
+                    setShowAdminChangeRequestsModal(false);
+                    setExpandedChangeReqId(null);
+                  }}
                   className="p-1 text-gray-500 hover:text-gray-700 hover:bg-amber-100 rounded transition"
                 >
                   <X size={18} />
@@ -18288,37 +18311,239 @@ ${messageText}`;
                         処理済みの履歴をクリア
                       </button>
                     </div>
-                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    <div className="space-y-1.5 max-h-72 overflow-y-auto">
                       {(Array.isArray(changeRequests) ? changeRequests.filter(r => r && r.status !== 'pending') : []).map(
                         req => {
-                          const tDay = req.targetDay || req.requesterDay;
+                          const isSwap = (req.requestType || req.type) === 'swap';
+                          const rDay = Number(req.requesterDay);
+                          const tDay = Number(req.targetDay || req.requesterDay);
+                          const isExpanded = expandedChangeReqId === req.id;
+
+                          // 変更前後の詳細データを取得（appliedDiff がない既存履歴は snapshot とオプションから復元）
+                          const fallbackBefore = {
+                            requesterShift: req.snapshot?.requesterShift ?? req.beforeShift ?? req.requesterShift ?? null,
+                            requesterTask: req.snapshot?.requesterTask ?? null,
+                            requesterBell: Boolean(req.snapshot?.requesterBell),
+                            targetShift: req.snapshot?.targetShift ?? req.targetShift ?? null,
+                            targetTask: req.snapshot?.targetTask ?? null,
+                            targetBell: Boolean(req.snapshot?.targetBell),
+                          };
+                          const beforeInfo = req.appliedDiff?.before || fallbackBefore;
+                          const afterInfo =
+                            req.appliedDiff?.after ||
+                            (isSwap
+                              ? {
+                                  requesterShift: req.swapShift !== false ? beforeInfo.targetShift : beforeInfo.requesterShift,
+                                  requesterTask: req.swapTask ? beforeInfo.targetTask : beforeInfo.requesterTask,
+                                  requesterBell: req.swapBell ? beforeInfo.targetBell : beforeInfo.requesterBell,
+                                  targetShift: req.swapShift !== false ? beforeInfo.requesterShift : beforeInfo.targetShift,
+                                  targetTask: req.swapTask ? beforeInfo.requesterTask : beforeInfo.targetTask,
+                                  targetBell: req.swapBell ? beforeInfo.requesterBell : beforeInfo.targetBell,
+                                }
+                              : {
+                                  requesterShift: req.requestedShiftCode === '__CLEAR__' ? null : req.requestedShiftCode,
+                                  requesterTask: req.clearTaskAndBellOnOff !== false ? null : beforeInfo.requesterTask,
+                                  requesterBell: req.clearTaskAndBellOnOff !== false ? false : beforeInfo.requesterBell,
+                                });
+
+                          const shiftChanged = isSwap
+                            ? beforeInfo.requesterShift !== afterInfo.requesterShift || beforeInfo.targetShift !== afterInfo.targetShift
+                            : beforeInfo.requesterShift !== afterInfo.requesterShift;
+                          const taskChanged = isSwap
+                            ? beforeInfo.requesterTask !== afterInfo.requesterTask || beforeInfo.targetTask !== afterInfo.targetTask
+                            : beforeInfo.requesterTask !== afterInfo.requesterTask;
+                          const bellChanged = isSwap
+                            ? Boolean(beforeInfo.requesterBell) !== Boolean(afterInfo.requesterBell) ||
+                              Boolean(beforeInfo.targetBell) !== Boolean(afterInfo.targetBell)
+                            : Boolean(beforeInfo.requesterBell) !== Boolean(afterInfo.requesterBell);
+
+                          const formatDateTime = (iso) =>
+                            iso
+                              ? new Date(iso).toLocaleString('ja-JP', {
+                                  month: 'numeric',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : '-';
+                          const formatBell = (b) => (b ? '🔔あり' : 'なし');
+
                           return (
                             <div
                               key={req.id}
-                              className="p-2 rounded border border-gray-200 bg-gray-50 flex items-center justify-between gap-2 text-xs text-gray-600"
+                              className={`rounded border transition text-xs ${
+                                isExpanded
+                                  ? 'border-blue-300 bg-white shadow-xs'
+                                  : 'border-gray-200 bg-gray-50 hover:border-gray-300'
+                              }`}
                             >
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                    req.status === 'approved'
-                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                      : 'bg-rose-100 text-rose-800 border-rose-300'
-                                  }`}
+                              <div className="p-2 flex items-center justify-between gap-2 text-gray-600">
+                                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                                      req.status === 'approved'
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        : 'bg-rose-100 text-rose-800 border-rose-300'
+                                    }`}
+                                  >
+                                    {req.status === 'approved' ? '承認済' : '却下'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedChangeReqId(prev => (prev === req.id ? null : req.id))}
+                                    className="text-left text-blue-700 hover:text-blue-900 underline decoration-blue-400/70 underline-offset-2 font-medium cursor-pointer transition"
+                                    title="クリックして変更内容の詳細を表示"
+                                  >
+                                    {isSwap ? (
+                                      <>
+                                        {req.requesterName}({month}/{rDay}) ⇔ {req.targetStaffName}({month}/{tDay})
+                                      </>
+                                    ) : (
+                                      <>
+                                        {req.requesterName}({month}/{rDay}): {formatShiftCodeLabel(beforeInfo.requesterShift)} →{' '}
+                                        {formatShiftCodeLabel(req.requestedShiftCode)}
+                                      </>
+                                    )}
+                                  </button>
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {shiftChanged && (
+                                      <span className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold leading-none">
+                                        シフト
+                                      </span>
+                                    )}
+                                    {taskChanged && (
+                                      <span className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold leading-none">
+                                        タスク
+                                      </span>
+                                    )}
+                                    {bellChanged && (
+                                      <span className="px-1 py-[1px] rounded bg-orange-50 text-orange-700 border border-orange-200 text-[10px] font-bold leading-none">
+                                        🔔ベル
+                                      </span>
+                                    )}
+                                  </div>
+                                  {req.reason && !isExpanded && (
+                                    <span className="text-gray-400 truncate max-w-[180px]">（{req.reason}）</span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedChangeReqId(prev => (prev === req.id ? null : req.id))}
+                                  className="text-[11px] text-blue-600 hover:text-blue-800 font-bold shrink-0 px-1.5 py-0.5 rounded hover:bg-blue-50 transition"
                                 >
-                                  {req.status === 'approved' ? '承認済' : '却下'}
-                                </span>
-                                {(req.requestType || req.type) === 'swap' ? (
-                                  <span>
-                                    {req.requesterName}({month}/{req.requesterDay}) ⇔ {req.targetStaffName}({month}/{tDay})
-                                  </span>
-                                ) : (
-                                  <span>
-                                    {req.requesterName}({month}/{req.requesterDay}): {formatShiftCodeLabel(req.beforeShift ?? req.snapshot?.requesterShift)} →{' '}
-                                    {formatShiftCodeLabel(req.requestedShiftCode)}
-                                  </span>
-                                )}
-                                {req.reason && <span className="text-gray-400">（{req.reason}）</span>}
+                                  {isExpanded ? '閉じる' : '詳細'}
+                                </button>
                               </div>
+
+                              {isExpanded && (
+                                <div className="px-3 pb-3 pt-2 border-t border-gray-200 bg-slate-50/70 space-y-2 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-bold border text-[10px] ${
+                                          isSwap
+                                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                                        }`}
+                                      >
+                                        {isSwap ? '職員同士交換' : '単独変更'}
+                                      </span>
+                                      {req.status === 'rejected' && (
+                                        <span className="text-rose-600 font-bold">※却下のため勤務表へ未反映</span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span>申請: {formatDateTime(req.createdAt)}</span>
+                                      <span>
+                                        {req.status === 'approved' ? '承認' : '却下'}: {formatDateTime(req.resolvedAt)}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {isSwap ? (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <div className="bg-white p-2.5 rounded border border-gray-200 space-y-1">
+                                        <div className="font-bold text-gray-800 border-b border-gray-100 pb-1">
+                                          {req.requesterName}（{month}/{rDay}）
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-gray-500">シフト:</span>
+                                          <span className={beforeInfo.requesterShift !== afterInfo.requesterShift ? 'font-bold text-emerald-700' : 'text-gray-500'}>
+                                            {formatShiftCodeLabel(beforeInfo.requesterShift)} → {formatShiftCodeLabel(afterInfo.requesterShift)}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-gray-500">タスク:</span>
+                                          <span className={beforeInfo.requesterTask !== afterInfo.requesterTask ? 'font-bold text-indigo-700' : 'text-gray-500'}>
+                                            {formatTaskCodeLabel(beforeInfo.requesterTask)} → {formatTaskCodeLabel(afterInfo.requesterTask)}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-gray-500">ベル:</span>
+                                          <span className={Boolean(beforeInfo.requesterBell) !== Boolean(afterInfo.requesterBell) ? 'font-bold text-orange-700' : 'text-gray-500'}>
+                                            {formatBell(beforeInfo.requesterBell)} → {formatBell(afterInfo.requesterBell)}
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      <div className="bg-white p-2.5 rounded border border-gray-200 space-y-1">
+                                        <div className="font-bold text-gray-800 border-b border-gray-100 pb-1">
+                                          {req.targetStaffName}（{month}/{tDay}）
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-gray-500">シフト:</span>
+                                          <span className={beforeInfo.targetShift !== afterInfo.targetShift ? 'font-bold text-emerald-700' : 'text-gray-500'}>
+                                            {formatShiftCodeLabel(beforeInfo.targetShift)} → {formatShiftCodeLabel(afterInfo.targetShift)}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-gray-500">タスク:</span>
+                                          <span className={beforeInfo.targetTask !== afterInfo.targetTask ? 'font-bold text-indigo-700' : 'text-gray-500'}>
+                                            {formatTaskCodeLabel(beforeInfo.targetTask)} → {formatTaskCodeLabel(afterInfo.targetTask)}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-gray-500">ベル:</span>
+                                          <span className={Boolean(beforeInfo.targetBell) !== Boolean(afterInfo.targetBell) ? 'font-bold text-orange-700' : 'text-gray-500'}>
+                                            {formatBell(beforeInfo.targetBell)} → {formatBell(afterInfo.targetBell)}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="bg-white p-2.5 rounded border border-gray-200 space-y-1">
+                                      <div className="font-bold text-gray-800 border-b border-gray-100 pb-1">
+                                        {req.requesterName}（{month}/{rDay}）の変更内容
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-gray-500">シフト:</span>
+                                        <span className={beforeInfo.requesterShift !== afterInfo.requesterShift ? 'font-bold text-emerald-700' : 'text-gray-500'}>
+                                          {formatShiftCodeLabel(beforeInfo.requesterShift)} → {formatShiftCodeLabel(afterInfo.requesterShift)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-gray-500">タスク:</span>
+                                        <span className={beforeInfo.requesterTask !== afterInfo.requesterTask ? 'font-bold text-indigo-700' : 'text-gray-500'}>
+                                          {formatTaskCodeLabel(beforeInfo.requesterTask)} → {formatTaskCodeLabel(afterInfo.requesterTask)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-gray-500">ベル:</span>
+                                        <span className={Boolean(beforeInfo.requesterBell) !== Boolean(afterInfo.requesterBell) ? 'font-bold text-orange-700' : 'text-gray-500'}>
+                                          {formatBell(beforeInfo.requesterBell)} → {formatBell(afterInfo.requesterBell)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {req.reason && (
+                                    <div className="bg-white px-2.5 py-1.5 rounded border border-gray-200 text-gray-700">
+                                      <span className="font-bold text-gray-600">理由・メモ: </span>
+                                      {req.reason}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           );
                         }
