@@ -11816,6 +11816,16 @@ ${messageText}`;
                     const reqShiftCode = day ? getUserRequestedShift(appUser.id, day) : null;
                     const reqShift = reqShiftCode ? shiftDefs[reqShiftCode] : null;
                     const reqReason = day ? getUserRequestedReason(appUser.id, day) : '';
+                    const isClearedOffHope = Boolean(
+                      !shift &&
+                      reqShiftCode &&
+                      (reqShiftCode === 'HOPE' ||
+                        (reqShift &&
+                          isTrueOffShiftDef(reqShift, categoryDefs) &&
+                          (isReqCategoryId(reqShift.category, categoryDefs) ||
+                            reqShift.label === '希望' ||
+                            reqShift.label === '休')))
+                    );
                     const cellYear = cell.date.getFullYear();
                     const cellMonth = cell.date.getMonth() + 1;
                     const cellDay = cell.date.getDate();
@@ -11919,10 +11929,10 @@ ${messageText}`;
                               className={`h-1/2 flex-1 relative border-b border-gray-100 flex flex-col items-center justify-center transition px-0.5
                                 ${activePopup?.day === day && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50' : 
                                   shift ? `${autoHighlight?.bgClass || 'bg-white'}` :
-                                  !isScheduleFinalized && reqShiftCode ? 'bg-pink-50/60' : 'bg-transparent'} 
+                                  !isScheduleFinalized && reqShiftCode && !isClearedOffHope ? 'bg-pink-50/60' : 'bg-transparent'} 
                                 ${isEditable ? 'cursor-pointer hover:bg-blue-50/40' : ''}`}
                             >
-                              {!isScheduleFinalized && reqReason && (
+                              {!isScheduleFinalized && reqReason && !isClearedOffHope && (
                                 <MessageSquare size={9} className="absolute top-1 right-1 text-pink-500 fill-pink-100 pointer-events-none" />
                               )}
                               {shift ? (
@@ -11934,11 +11944,9 @@ ${messageText}`;
                                     </span>
                                   )}
                                 </>
-                              ) : !isScheduleFinalized && reqShiftCode ? (
+                              ) : isClearedOffHope ? null : !isScheduleFinalized && reqShiftCode ? (
                                 <span className="text-[9px] sm:text-[10px] font-bold text-pink-500 leading-tight text-center">
-                                  {(reqShiftCode === 'HOPE' || (reqShift && isReqCategoryId(reqShift.category, categoryDefs) && reqShift.label === '希望'))
-                                    ? '希望済'
-                                    : `${reqShift?.label || reqShiftCode}(希)`}
+                                  {`${reqShift?.label || reqShiftCode}(希)`}
                                 </span>
                               ) : isScheduleFinalized ? null : (
                                 <span className="text-[8px] text-gray-300">{isSun ? '' : '選択'}</span>
@@ -12328,8 +12336,8 @@ ${messageText}`;
                                   <span
                                     className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight ${
                                       carry.isCrossMonthCool3Violated
-                                        ? 'bg-red-100 text-red-700 border-red-300'
-                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                        ? 'bg-red-600 text-white border-red-700'
+                                        : 'bg-red-50 text-red-700 border-red-300'
                                     }`}
                                   >
                                     {carry.isCrossMonthCool3Violated
@@ -12894,15 +12902,15 @@ ${messageText}`;
                     );
                   })()
                 ) : (
-                  <main className="flex-1 overflow-auto bg-gray-100 relative px-2 sm:px-4 pb-4 pt-1">
+                  <main className="flex-1 overflow-auto bg-gray-100 relative px-2 sm:px-4 pb-4 pt-0">
                     <div className="inline-block min-w-full align-middle">
-                      <div className="bg-transparent rounded-lg overflow-hidden">
-                <table className="w-full border-collapse select-none">
-                  <thead>
+                      <div className="bg-transparent">
+                <table className="w-full border-separate border-spacing-0 select-none">
+                  <thead className="sticky top-0 z-30">
                     <tr>
                       <th
                         rowSpan={appUser.role === 'admin' && adminRightFlatShifts.length > 0 ? 3 : 1}
-                        className="sticky top-0 left-0 z-30 bg-gray-100 border-b border-r px-2 py-1.5 min-w-[116px] h-20 text-left"
+                        className="sticky left-0 z-40 bg-gray-100 border-t border-b border-r border-l px-2 py-1.5 min-w-[116px] h-20 text-left shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]"
                       >
                         <div className="flex flex-col justify-between h-full">
                           <span className="text-xs text-gray-500">職員 / 日付</span>
@@ -12950,7 +12958,7 @@ ${messageText}`;
                                 ? `${badgeInfo.tooltip}\n（クリックで${month}/${day}の「施設別」表示へ）`
                                 : `クリックで${month}/${day}の「施設別」表示を開く`)
                             }
-                            className={`sticky top-0 z-20 border-b border-r min-w-[36px] px-0.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-inset hover:ring-indigo-400 transition relative ${headerBg} ${bgClass}`}
+                            className={`border-t border-b border-r min-w-[36px] px-0.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-inset hover:ring-indigo-400 transition relative ${headerBg} ${bgClass}`}
                           >
                             {badgeCount > 0 && (
                               <span
@@ -12969,7 +12977,7 @@ ${messageText}`;
                       })}
                       <th
                         rowSpan={appUser.role === 'admin' && adminRightFlatShifts.length > 0 ? 3 : 1}
-                        className="sticky top-0 z-20 bg-red-50 border-b border-r px-1.5 py-1 min-w-[48px] text-center text-xs font-bold text-red-800"
+                        className="bg-red-50 border-t border-b border-r px-1.5 py-1 min-w-[48px] text-center text-xs font-bold text-red-800"
                       >
                         残業
                       </th>
@@ -12978,13 +12986,13 @@ ${messageText}`;
                           {/* 残業セルと個人集計表の間の隙間セル（個人集計の1セル分: w-7 min-w-[28px]） */}
                           <th
                             rowSpan={3}
-                            className="sticky top-0 z-20 w-7 min-w-[28px] bg-gray-100 border-0 p-0"
+                            className="w-7 min-w-[28px] bg-gray-100 border-0 p-0"
                             aria-hidden="true"
                           />
                           {/* 1段目: 個人集計の切替ボタン（開始位置＝坂田/3クールの上に左寄せ固定） */}
                           <th
                             colSpan={adminRightFlatShifts.length}
-                            className="sticky top-0 z-20 bg-slate-100 border-b border-r border-l border-l-gray-300 px-2 py-1 text-left align-middle"
+                            className="bg-slate-100 border-t border-b border-r border-l border-l-gray-300 px-2 py-1 text-left align-middle"
                           >
                             <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                               <span className="text-[11px] font-bold text-slate-700">個人集計:</span>
@@ -13025,7 +13033,7 @@ ${messageText}`;
                             <th
                               key={grp.id}
                               colSpan={grp.shifts.length}
-                              className={`sticky top-[29px] z-20 border-b border-r px-1.5 py-0.5 text-center text-[11px] font-bold whitespace-nowrap ${
+                              className={`border-b border-r px-1.5 py-0.5 text-center text-[11px] font-bold whitespace-nowrap ${
                                 gIdx === 0 ? 'border-l border-l-gray-300' : 'border-l-2 border-l-gray-300'
                               } ${grp.headerColor}`}
                             >
@@ -13039,7 +13047,7 @@ ${messageText}`;
                             <th
                               key={`${item.groupId}_${item.shift.code}`}
                               title={`${item.groupLabel} — ${item.shift.label} (${item.shift.code})`}
-                              className={`sticky top-[54px] z-20 bg-gray-50 border-b border-r px-1 py-0.5 w-7 min-w-[28px] text-center text-[11px] font-bold whitespace-nowrap ${
+                              className={`bg-gray-50 border-b border-r px-1 py-0.5 w-7 min-w-[28px] text-center text-[11px] font-bold whitespace-nowrap ${
                                 idx === 0
                                   ? 'border-l border-l-gray-300'
                                   : item.isFirstInGroup
@@ -13083,116 +13091,149 @@ ${messageText}`;
                             if (isMasterAdmin) handleSortStaff(e.dataTransfer.getData('text/plain'), staff.id); 
                           }}
                         >
-                          <td className="sticky left-0 z-10 bg-white group-hover:bg-gray-50 border-b border-r px-2 py-1 font-medium text-gray-700 whitespace-nowrap">
-                            <div className="flex items-center justify-between group/cell w-full">
-                              <div className={isMasterAdmin ? "cursor-pointer flex-1" : "flex-1"} onClick={(e) => { if(isMasterAdmin) { e.stopPropagation(); handleEditStaff(staff); } }}>
-                                <div
-                                  className="text-xs sm:text-sm font-bold text-gray-800 leading-tight flex items-center gap-1"
-                                  title={appUser.role === 'admin' && staff.requestNote?.trim() ? `希望要項・契約内容:\n${staff.requestNote}` : undefined}
-                                >
-                                  {staff.name}
-                                  {isMasterAdmin && <Edit2 size={10} className="text-gray-300 opacity-0 group-hover/cell:opacity-100 transition"/>}
+                          <td className="sticky left-0 z-20 bg-white group-hover:bg-gray-50 border-b border-r border-l px-2 py-0.5 font-medium text-gray-700 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                            <div className="flex items-center justify-between gap-1.5 group/cell w-full">
+                              <div
+                                className={`${isMasterAdmin ? 'cursor-pointer' : ''} flex items-center gap-2 flex-1 min-w-0`}
+                                onClick={(e) => { if(isMasterAdmin) { e.stopPropagation(); handleEditStaff(staff); } }}
+                              >
+                                <div className="shrink-0">
+                                  <div
+                                    className="text-xs sm:text-sm font-bold text-gray-800 leading-tight flex items-center gap-1"
+                                    title={appUser.role === 'admin' && staff.requestNote?.trim() ? `希望要項・契約内容:\n${staff.requestNote}` : undefined}
+                                  >
+                                    {staff.name}
+                                    {isMasterAdmin && <Edit2 size={10} className="text-gray-300 opacity-0 group-hover/cell:opacity-100 transition"/>}
+                                  </div>
+                                  <div className="text-[10px] text-gray-500 leading-tight flex items-center gap-2">
+                                    {staff.jobTitle}
+                                    {staff.skills?.isLeader && (
+                                      <span className="inline-flex items-center" title="リーダー可">
+                                        <ShieldCheck size={10} className="text-blue-500" />
+                                      </span>
+                                    )}
+                                    {staff.skills?.isVeteran && (
+                                      <span className="inline-flex items-center" title="ベテラン">
+                                        <Star size={10} className="text-yellow-500" />
+                                      </span>
+                                    )}
+                                    {getStaffRestrictionSummaryText(staff) && (
+                                      <span
+                                        className="inline-flex items-center"
+                                        title={`AI配置制限あり（${getStaffRestrictionSummaryText(staff)}）`}
+                                      >
+                                        <ListFilter size={10} className="text-amber-500" />
+                                      </span>
+                                    )}
+                                    {appUser.role === 'admin' && staff.requestNote?.trim() && (
+                                      <span
+                                        className="inline-flex items-center p-1 -m-1 rounded hover:bg-indigo-100 transition"
+                                        title={`希望要項・契約内容:\n${staff.requestNote}`}
+                                      >
+                                        <MessageSquare size={12} className="text-indigo-600 fill-indigo-100" />
+                                      </span>
+                                    )}
+                                    {staff.excludeFromAi && (
+                                      <span className="inline-flex items-center" title="AI自動生成対象外">
+                                        <Lock size={10} className="text-red-500" />
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
-                                <div className="text-[10px] text-gray-500 leading-tight flex items-center gap-2">
-                                  {staff.jobTitle}
-                                  {staff.skills?.isLeader && (
-                                    <span className="inline-flex items-center" title="リーダー可">
-                                      <ShieldCheck size={10} className="text-blue-500" />
-                                    </span>
-                                  )}
-                                  {staff.skills?.isVeteran && (
-                                    <span className="inline-flex items-center" title="ベテラン">
-                                      <Star size={10} className="text-yellow-500" />
-                                    </span>
-                                  )}
-                                  {getStaffRestrictionSummaryText(staff) && (
-                                    <span
-                                      className="inline-flex items-center"
-                                      title={`AI配置制限あり（${getStaffRestrictionSummaryText(staff)}）`}
-                                    >
-                                      <ListFilter size={10} className="text-amber-500" />
-                                    </span>
-                                  )}
-                                  {appUser.role === 'admin' && staff.requestNote?.trim() && (
-                                    <span
-                                      className="inline-flex items-center p-1 -m-1 rounded hover:bg-indigo-100 transition"
-                                      title={`希望要項・契約内容:\n${staff.requestNote}`}
-                                    >
-                                      <MessageSquare size={12} className="text-indigo-600 fill-indigo-100" />
-                                    </span>
-                                  )}
-                                  {staff.excludeFromAi && (
-                                    <span className="inline-flex items-center" title="AI自動生成対象外">
-                                      <Lock size={10} className="text-red-500" />
-                                    </span>
-                                  )}
-                                </div>
-                                {appUser.role === 'admin' && (() => {
-                                  const cool3Badge = getCool3BadgeInfo(staff);
-                                  const partRangeBadge = getPartTimeWeeklyContractRange(staff);
-                                  if (!cool3Badge && !partRangeBadge) return null;
-                                  return (
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                      {cool3Badge && (
+                                {(() => {
+                                  const staffBadges = [];
+                                  if (appUser.role === 'admin') {
+                                    const cool3Badge = getCool3BadgeInfo(staff);
+                                    const partRangeBadge = getPartTimeWeeklyContractRange(staff);
+                                    if (cool3Badge) {
+                                      staffBadges.push(
                                         <span
-                                          className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold leading-tight"
+                                          key="cool3"
+                                          className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold leading-none whitespace-nowrap"
                                           title={cool3Badge.title}
                                         >
                                           {cool3Badge.label}
                                         </span>
-                                      )}
-                                      {partRangeBadge && (
+                                      );
+                                    }
+                                    if (partRangeBadge) {
+                                      const rangeStr = partRangeBadge.min === partRangeBadge.max ? `${partRangeBadge.min}` : `${partRangeBadge.min}〜${partRangeBadge.max}`;
+                                      staffBadges.push(
                                         <span
-                                          className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-tight"
-                                          title={`パート契約出勤日数: 週${partRangeBadge.min === partRangeBadge.max ? partRangeBadge.min : `${partRangeBadge.min}〜${partRangeBadge.max}`}日`}
+                                          key="part"
+                                          className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none whitespace-nowrap"
+                                          title={`パート契約出勤日数: 週${rangeStr}日`}
                                         >
-                                          契約:週{partRangeBadge.min === partRangeBadge.max ? partRangeBadge.min : `${partRangeBadge.min}〜${partRangeBadge.max}`}日
+                                          契約:週{rangeStr}日
                                         </span>
-                                      )}
+                                      );
+                                    }
+                                  }
+                                  if (showCarryBadges) {
+                                    if (carry.trailingWorkStreak > 0) {
+                                      staffBadges.push(
+                                        <span
+                                          key="streak"
+                                          title={carry.tooltipText}
+                                          className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                            carry.isCrossMonthStreakViolated
+                                              ? 'bg-red-100 text-red-700 border-red-300'
+                                              : carry.trailingWorkStreak >= maxStreakLimit
+                                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                : carry.trailingWorkStreak >= maxStreakLimit - 1
+                                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                                          }`}
+                                        >
+                                          {carry.isCrossMonthStreakViolated
+                                            ? `⚠️月またぎ${carry.crossMonthTotalStreak}連勤`
+                                            : carry.trailingWorkStreak >= maxStreakLimit
+                                              ? `前月${carry.trailingWorkStreak}連勤(1日休要)`
+                                              : `前月${carry.trailingWorkStreak}連勤`}
+                                        </span>
+                                      );
+                                    }
+                                    if (carry.prevLastDayWasCool3) {
+                                      staffBadges.push(
+                                        <span
+                                          key="prevCool3"
+                                          title={carry.tooltipText}
+                                          className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                            carry.isCrossMonthCool3Violated
+                                              ? 'bg-red-600 text-white border-red-700'
+                                              : 'bg-red-50 text-red-700 border-red-300'
+                                          }`}
+                                        >
+                                          {carry.isCrossMonthCool3Violated
+                                            ? '⚠️1日3ｸｰﾙ連続'
+                                            : `前末:${carry.prevLastDayLabel}`}
+                                        </span>
+                                      );
+                                    }
+                                  }
+                                  if (staffBadges.length === 0) return null;
+                                  if (staffBadges.length === 1) {
+                                    return (
+                                      <div className="flex items-center shrink-0 ml-auto">
+                                        {staffBadges[0]}
+                                      </div>
+                                    );
+                                  }
+                                  const splitIdx = Math.floor(staffBadges.length / 2);
+                                  const topRow = staffBadges.slice(0, splitIdx);
+                                  const bottomRow = staffBadges.slice(splitIdx);
+                                  return (
+                                    <div className="flex flex-col items-end justify-center gap-0.5 shrink-0 ml-auto">
+                                      <div className="flex items-center gap-1">{topRow}</div>
+                                      <div className="flex items-center gap-1">{bottomRow}</div>
                                     </div>
                                   );
                                 })()}
-                                {showCarryBadges && (
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-1" title={carry.tooltipText}>
-                                    {carry.trailingWorkStreak > 0 && (
-                                      <span
-                                        className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight ${
-                                          carry.isCrossMonthStreakViolated
-                                            ? 'bg-red-100 text-red-700 border-red-300'
-                                            : carry.trailingWorkStreak >= maxStreakLimit
-                                              ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                              : carry.trailingWorkStreak >= maxStreakLimit - 1
-                                                ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                                : 'bg-slate-100 text-slate-600 border-slate-200'
-                                        }`}
-                                      >
-                                        {carry.isCrossMonthStreakViolated
-                                          ? `⚠️月またぎ${carry.crossMonthTotalStreak}連勤`
-                                          : carry.trailingWorkStreak >= maxStreakLimit
-                                            ? `前月${carry.trailingWorkStreak}連勤(1日休要)`
-                                            : `前月${carry.trailingWorkStreak}連勤`}
-                                      </span>
-                                    )}
-                                    {carry.prevLastDayWasCool3 && (
-                                      <span
-                                        className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight ${
-                                          carry.isCrossMonthCool3Violated
-                                            ? 'bg-red-100 text-red-700 border-red-300'
-                                            : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                        }`}
-                                      >
-                                        {carry.isCrossMonthCool3Violated
-                                          ? '⚠️1日3ｸｰﾙ連続'
-                                          : `前末:${carry.prevLastDayLabel}`}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
                               </div>
                               {isMasterAdmin && (
-                                <div className="flex items-center">
+                                <div className="flex items-center shrink-0">
                                   {/* ドラッグ処理はtrタグに移したため、ここはアイコン表示のみにする */}
-                                  <div className="cursor-grab text-gray-400 mr-2 hover:text-gray-600">
+                                  <div className="cursor-grab text-gray-400 mr-1 hover:text-gray-600">
                                     <GripVertical size={14} />
                                   </div>
                                   <button onClick={(e) => { e.stopPropagation(); removeStaff(staff.id); }} className="text-gray-300 hover:text-red-500 opacity-0 group-hover/cell:opacity-100 px-1"><Trash2 size={12}/></button>
@@ -13424,13 +13465,15 @@ ${messageText}`;
                     {appUser.role === 'admin' && (
                       <>
                         <tr>
-                          <td className="p-2 bg-gray-100 border-r border-b font-bold text-gray-600 text-xs text-right sticky left-0 z-10 flex justify-between items-center">
-                            {isMasterAdmin ? (
-                              <button onClick={(e) => { e.stopPropagation(); setShowTargetCountModal(true); }} className="text-gray-400 hover:text-blue-600"><Settings size={14}/></button>
-                            ) : (
-                              <span />
-                            )}
-                            <span>集計</span>
+                          <td className="p-2 bg-gray-100 border-l border-r border-b font-bold text-gray-600 text-xs text-right sticky left-0 z-20 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                            <div className="flex justify-between items-center">
+                              {isMasterAdmin ? (
+                                <button onClick={(e) => { e.stopPropagation(); setShowTargetCountModal(true); }} className="text-gray-400 hover:text-blue-600"><Settings size={14}/></button>
+                              ) : (
+                                <span />
+                              )}
+                              <span>集計</span>
+                            </div>
                           </td>
                           <td colSpan={daysInMonth + 1} className="bg-gray-100 border-b border-r"></td>
                           {adminRightFlatShifts.length > 0 && (
@@ -13438,7 +13481,7 @@ ${messageText}`;
                           )}
                         </tr>
                         <tr>
-                          <td className="sticky left-0 bg-gray-50 border-r border-b p-2 text-xs font-bold text-right">出勤人数</td>
+                          <td className="sticky left-0 z-20 bg-gray-50 border-l border-r border-b p-2 text-xs font-bold text-right shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">出勤人数</td>
                           {daysArray.map(day => <td key={day} className="border-r border-b text-center text-xs font-bold bg-gray-50">{dailyStats[day].total}</td>)}
                           <td className="bg-gray-50 border-b border-r"></td>
                           {adminRightFlatShifts.length > 0 && (
@@ -13446,7 +13489,7 @@ ${messageText}`;
                           )}
                         </tr>
                         <tr>
-                          <td className="sticky left-0 bg-pink-50 border-r border-b p-2 text-xs font-bold text-right text-pink-700">休み希望数</td>
+                          <td className="sticky left-0 z-20 bg-pink-50 border-l border-r border-b p-2 text-xs font-bold text-right text-pink-700 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">休み希望数</td>
                           {daysArray.map(day => {
                             const count = isSunday(year, month, day) ? 0 : (dailyOffRequestCounts[day] || 0);
                             const alertThreshold = parseInt(adminSettings.offRequestAlertCount, 10);
@@ -13466,7 +13509,7 @@ ${messageText}`;
                           <React.Fragment key={group.name}>
                             {group.totalLabel && (
                               <tr>
-                                <td className={`sticky left-0 border-r border-b p-2 text-xs font-bold text-right ${group.headerColor}`}>{group.totalLabel}</td>
+                                <td className={`sticky left-0 z-20 border-l border-r border-b p-2 text-xs font-bold text-right shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] ${group.headerColor}`}>{group.totalLabel}</td>
                                 {daysArray.map(day => {
                                   const total = group.items.reduce((sum, code) => sum + (dailyStats[day][code] || 0), 0);
                                   const targetTotal = group.items.reduce((sum, code) => sum + getTargetCount(code, day), 0);
@@ -13512,7 +13555,7 @@ ${messageText}`;
                               const shift = shiftDefs[code];
                               return (
                                 <tr key={code}>
-                                  <td className="sticky left-0 bg-white border-r border-b p-2 text-xs text-right text-gray-500"><span className={shift.text}>{shift.label}</span></td>
+                                  <td className="sticky left-0 z-20 bg-white border-l border-r border-b p-2 text-xs text-right text-gray-500 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]"><span className={shift.text}>{shift.label}</span></td>
                                   {daysArray.map(day => {
                                     const count = dailyStats[day][code] || 0;
                                     const target = getTargetCount(code, day);
@@ -13532,7 +13575,7 @@ ${messageText}`;
                         {roleTaskDefs.length > 0 && (
                           <React.Fragment>
                             <tr>
-                              <td className="sticky left-0 border-r border-b p-2 text-xs font-bold text-right bg-teal-50 text-teal-800">
+                              <td className="sticky left-0 z-20 border-l border-r border-b p-2 text-xs font-bold text-right bg-teal-50 text-teal-800 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                                 役割 計
                               </td>
                               {daysArray.map(day => {
@@ -13557,7 +13600,7 @@ ${messageText}`;
                             {roleTaskDefs.map(taskDef => {
                               return (
                                 <tr key={`role_sum_${taskDef.code}`}>
-                                  <td className="sticky left-0 bg-white border-r border-b p-2 text-xs text-right text-gray-500">
+                                  <td className="sticky left-0 z-20 bg-white border-l border-r border-b p-2 text-xs text-right text-gray-500 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                                     <span className={taskDef.text}>{taskDef.label}</span>
                                   </td>
                                   {daysArray.map(day => {
@@ -13819,8 +13862,8 @@ ${messageText}`;
                           <span
                             className={`px-1.5 py-0.5 rounded border text-[10px] font-bold leading-tight ${
                               popupCarry.isCrossMonthCool3Violated
-                                ? 'bg-red-100 text-red-700 border-red-300'
-                                : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                ? 'bg-red-600 text-white border-red-700'
+                                : 'bg-red-50 text-red-700 border-red-300'
                             }`}
                           >
                             {popupCarry.isCrossMonthCool3Violated
