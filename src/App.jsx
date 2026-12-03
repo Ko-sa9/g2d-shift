@@ -13073,12 +13073,7 @@ ${messageText}`;
                         carry.staffHasPrevWorkShift &&
                         (carry.trailingWorkStreak > 0 || carry.prevLastDayWasCool3)
                       );
-                      const rowHasChangedShiftReq =
-                        appUser.role === 'admin' &&
-                        daysArray.some(d => {
-                          const reqS = getUserRequestedShift(staff.id, d);
-                          return Boolean(reqS && shiftData[staff.id]?.[d] !== reqS);
-                        });
+                      const useAdminTallRow = appUser.role === 'admin';
                       return (
                         <tr 
                           key={staff.id} 
@@ -13097,7 +13092,7 @@ ${messageText}`;
                                 className={`${isMasterAdmin ? 'cursor-pointer' : ''} flex items-center gap-2 flex-1 min-w-0`}
                                 onClick={(e) => { if(isMasterAdmin) { e.stopPropagation(); handleEditStaff(staff); } }}
                               >
-                                <div className="shrink-0">
+                                <div className={`shrink-0 ${appUser.role === 'admin' ? 'min-w-[84px] sm:min-w-[92px]' : ''}`}>
                                   <div
                                     className="text-xs sm:text-sm font-bold text-gray-800 leading-tight flex items-center gap-1"
                                     title={appUser.role === 'admin' && staff.requestNote?.trim() ? `希望要項・契約内容:\n${staff.requestNote}` : undefined}
@@ -13141,91 +13136,74 @@ ${messageText}`;
                                   </div>
                                 </div>
                                 {(() => {
-                                  const staffBadges = [];
-                                  if (appUser.role === 'admin') {
-                                    const cool3Badge = getCool3BadgeInfo(staff);
-                                    const partRangeBadge = getPartTimeWeeklyContractRange(staff);
-                                    if (cool3Badge) {
-                                      staffBadges.push(
-                                        <span
-                                          key="cool3"
-                                          className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold leading-none whitespace-nowrap"
-                                          title={cool3Badge.title}
-                                        >
-                                          {cool3Badge.label}
-                                        </span>
-                                      );
-                                    }
-                                    if (partRangeBadge) {
-                                      const rangeStr = partRangeBadge.min === partRangeBadge.max ? `${partRangeBadge.min}` : `${partRangeBadge.min}〜${partRangeBadge.max}`;
-                                      staffBadges.push(
-                                        <span
-                                          key="part"
-                                          className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none whitespace-nowrap"
-                                          title={`パート契約出勤日数: 週${rangeStr}日`}
-                                        >
-                                          契約:週{rangeStr}日
-                                        </span>
-                                      );
-                                    }
-                                  }
-                                  if (showCarryBadges) {
-                                    if (carry.trailingWorkStreak > 0) {
-                                      staffBadges.push(
-                                        <span
-                                          key="streak"
-                                          title={carry.tooltipText}
-                                          className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
-                                            carry.isCrossMonthStreakViolated
-                                              ? 'bg-red-100 text-red-700 border-red-300'
-                                              : carry.trailingWorkStreak >= maxStreakLimit
-                                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                                : carry.trailingWorkStreak >= maxStreakLimit - 1
-                                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                                  : 'bg-slate-100 text-slate-600 border-slate-200'
-                                          }`}
-                                        >
-                                          {carry.isCrossMonthStreakViolated
-                                            ? `⚠️月またぎ${carry.crossMonthTotalStreak}連勤`
-                                            : carry.trailingWorkStreak >= maxStreakLimit
-                                              ? `前月${carry.trailingWorkStreak}連勤(1日休要)`
-                                              : `前月${carry.trailingWorkStreak}連勤`}
-                                        </span>
-                                      );
-                                    }
-                                    if (carry.prevLastDayWasCool3) {
-                                      staffBadges.push(
-                                        <span
-                                          key="prevCool3"
-                                          title={carry.tooltipText}
-                                          className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
-                                            carry.isCrossMonthCool3Violated
-                                              ? 'bg-red-600 text-white border-red-700'
-                                              : 'bg-red-50 text-red-700 border-red-300'
-                                          }`}
-                                        >
-                                          {carry.isCrossMonthCool3Violated
-                                            ? '⚠️1日3ｸｰﾙ連続'
-                                            : `前末:${carry.prevLastDayLabel}`}
-                                        </span>
-                                      );
-                                    }
-                                  }
-                                  if (staffBadges.length === 0) return null;
-                                  if (staffBadges.length === 1) {
-                                    return (
-                                      <div className="flex items-center shrink-0 ml-auto">
-                                        {staffBadges[0]}
-                                      </div>
-                                    );
-                                  }
-                                  const splitIdx = Math.floor(staffBadges.length / 2);
-                                  const topRow = staffBadges.slice(0, splitIdx);
-                                  const bottomRow = staffBadges.slice(splitIdx);
+                                  const cool3Badge = appUser.role === 'admin' ? getCool3BadgeInfo(staff) : null;
+                                  const partRangeBadge = appUser.role === 'admin' ? getPartTimeWeeklyContractRange(staff) : null;
+                                  const hasRow3 = Boolean(showCarryBadges && (carry.trailingWorkStreak > 0 || carry.prevLastDayWasCool3));
+                                  if (!cool3Badge && !partRangeBadge && !hasRow3) return null;
+                                  const partRangeStr = partRangeBadge
+                                    ? (partRangeBadge.min === partRangeBadge.max ? `${partRangeBadge.min}` : `${partRangeBadge.min}〜${partRangeBadge.max}`)
+                                    : '';
                                   return (
-                                    <div className="flex flex-col items-end justify-center gap-0.5 shrink-0 ml-auto">
-                                      <div className="flex items-center gap-1">{topRow}</div>
-                                      <div className="flex items-center gap-1">{bottomRow}</div>
+                                    <div className="flex flex-col items-start justify-center gap-0.5 shrink-0">
+                                      {/* 1段目: 3クール回数 */}
+                                      {cool3Badge && (
+                                        <div className="flex items-center gap-1">
+                                          <span
+                                            className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold leading-none whitespace-nowrap"
+                                            title={cool3Badge.title}
+                                          >
+                                            {cool3Badge.label}
+                                          </span>
+                                        </div>
+                                      )}
+                                      {/* 2段目: パート契約日数 */}
+                                      {partRangeBadge && (
+                                        <div className="flex items-center gap-1">
+                                          <span
+                                            className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none whitespace-nowrap"
+                                            title={`パート契約出勤日数: 週${partRangeStr}日`}
+                                          >
+                                            契約:週{partRangeStr}日
+                                          </span>
+                                        </div>
+                                      )}
+                                      {/* 3段目: 前月連勤・前末3クール */}
+                                      {hasRow3 && (
+                                        <div className="flex items-center gap-1" title={carry.tooltipText}>
+                                          {carry.trailingWorkStreak > 0 && (
+                                            <span
+                                              className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                                carry.isCrossMonthStreakViolated
+                                                  ? 'bg-red-100 text-red-700 border-red-300'
+                                                  : carry.trailingWorkStreak >= maxStreakLimit
+                                                    ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                    : carry.trailingWorkStreak >= maxStreakLimit - 1
+                                                      ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                                              }`}
+                                            >
+                                              {carry.isCrossMonthStreakViolated
+                                                ? `⚠️月またぎ${carry.crossMonthTotalStreak}連勤`
+                                                : carry.trailingWorkStreak >= maxStreakLimit
+                                                  ? `前月${carry.trailingWorkStreak}連勤(1日休要)`
+                                                  : `前月${carry.trailingWorkStreak}連勤`}
+                                            </span>
+                                          )}
+                                          {carry.prevLastDayWasCool3 && (
+                                            <span
+                                              className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                                carry.isCrossMonthCool3Violated
+                                                  ? 'bg-red-600 text-white border-red-700'
+                                                  : 'bg-red-50 text-red-700 border-red-300'
+                                              }`}
+                                            >
+                                              {carry.isCrossMonthCool3Violated
+                                                ? '⚠️1日3ｸｰﾙ連続'
+                                                : `前末:${carry.prevLastDayLabel}`}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 })()}
@@ -13333,11 +13311,11 @@ ${messageText}`;
                             const taskTooltip = taskTooltips.join('\n');
 
                             return (
-                              <td key={day} className={`border-b border-r text-center p-0 ${rowHasChangedShiftReq ? 'h-[58px]' : 'h-11'} relative ${cellBg}`}>
+                              <td key={day} className={`border-b border-r text-center p-0 ${useAdminTallRow ? 'h-[58px]' : 'h-11'} relative ${cellBg}`}>
                                 <div className="w-full h-full flex flex-col">
-                                  {/* シフト表示部分(上段)：希望変更がある行は自動で高さを広げ、元希望バッジを枠右上寄せにしてシフト文字と上下分離 */}
+                                  {/* シフト表示部分(上段)：管理者表示は全行を希望変更バッジ表示時の高さに固定 */}
                                   <div 
-                                    className={`${rowHasChangedShiftReq ? 'flex-1 min-h-[36px]' : 'h-1/2'} relative flex items-center justify-center border-b border-gray-100 transition 
+                                    className={`${useAdminTallRow ? 'flex-1 min-h-[36px]' : 'h-1/2'} relative flex items-center justify-center border-b border-gray-100 transition 
                                       ${hasLog ? 'bg-yellow-100 ring-2 ring-inset ring-orange-400 z-10 hover:bg-yellow-100' : ''} 
                                       ${!hasLog && hasPendingReq ? 'bg-amber-50 ring-2 ring-inset ring-amber-400 z-10 hover:bg-amber-100' : ''}
                                       ${!hasLog && !hasPendingReq && activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10' : ''}
@@ -13370,7 +13348,7 @@ ${messageText}`;
                                   
                                   {/* タスク表示部分(下段) */}
                                   <div
-                                    className={`${rowHasChangedShiftReq ? 'h-[22px] shrink-0' : 'h-1/2'} relative flex items-center justify-center transition
+                                    className={`${useAdminTallRow ? 'h-[22px] shrink-0' : 'h-1/2'} relative flex items-center justify-center transition
                                       ${isTaskEditable ? 'cursor-pointer' : ''}
                                       ${activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'task'
                                         ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10'
