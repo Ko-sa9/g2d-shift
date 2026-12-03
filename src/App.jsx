@@ -2185,6 +2185,10 @@ export default function WorkScheduleApp() {
   const popupManualPosRef = useRef(null);
   const popupJustDraggedRef = useRef(false);
   const popupDragCleanupRef = useRef(null);
+  const [kbdCodeBuffer, setKbdCodeBuffer] = useState('');
+  const kbdCodeBufferRef = useRef('');
+  const kbdCodeTimerRef = useRef(null);
+  const [popupFocusedOptionKey, setPopupFocusedOptionKey] = useState(null);
   const [showAiModal, setShowAiModal] = useState(false);
   const [showStaffModal, setShowStaffModal] = useState(false);
   const [showPasswordChangeModal, setShowPasswordChangeModal] = useState(false);
@@ -3900,6 +3904,13 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     }
     setShowPopupFullMonthCal(false);
     popupManualPosRef.current = null;
+    if (kbdCodeTimerRef.current) {
+      clearTimeout(kbdCodeTimerRef.current);
+      kbdCodeTimerRef.current = null;
+    }
+    kbdCodeBufferRef.current = '';
+    setKbdCodeBuffer('');
+    setPopupFocusedOptionKey(null);
     setActivePopup({
       staffId,
       day,
@@ -11051,6 +11062,36 @@ ${messageText}`;
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [appUser]);
 
+  // 管理者向けキーボード操作（月間全体表・施設別表示）：最新クロージャをref経由で安全に実行
+  const adminKeyboardHandlerRef = useRef(() => {});
+  useEffect(() => {
+    if (!appUser || appUser.role !== 'admin') return;
+    const onAdminKeyDown = (e) => {
+      adminKeyboardHandlerRef.current(e);
+    };
+    window.addEventListener('keydown', onAdminKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onAdminKeyDown);
+      if (kbdCodeTimerRef.current) {
+        clearTimeout(kbdCodeTimerRef.current);
+        kbdCodeTimerRef.current = null;
+      }
+    };
+  }, [appUser]);
+
+  // ポップアップ閉じ時にキーボード入力バッファと選択フォーカスをリセット
+  useEffect(() => {
+    if (!activePopup) {
+      if (kbdCodeTimerRef.current) {
+        clearTimeout(kbdCodeTimerRef.current);
+        kbdCodeTimerRef.current = null;
+      }
+      kbdCodeBufferRef.current = '';
+      setKbdCodeBuffer('');
+      setPopupFocusedOptionKey(null);
+    }
+  }, [activePopup]);
+
   // ページ再読み込み時に保存済みセッションからログイン状態を自動復元
   useEffect(() => {
     if (!isDataLoaded || !isRestoringSession) return;
@@ -11147,6 +11188,462 @@ ${messageText}`;
       });
     }
     return opts;
+  };
+
+  // キーボード直接入力用: シフト／タスクの表示コード・照合キー一覧を生成
+  const getKbdDisplayCodeForShift = (shiftObj) => {
+    if (!shiftObj?.code) return '';
+    const raw = String(shiftObj.code);
+    if (getEffectiveShiftType(shiftObj, categoryDefs) === 'task' && raw.toLowerCase().startsWith('task_')) {
+      return raw.slice(5);
+    }
+    return raw;
+  };
+
+  const getKbdMatchKeysForShift = (shiftObj) => {
+    if (!shiftObj?.code) return [];
+    const keys = [];
+    const rawUpper = String(shiftObj.code).trim().toUpperCase();
+    const shortUpper = getKbdDisplayCodeForShift(shiftObj).trim().toUpperCase();
+    if (shortUpper) keys.push(shortUpper);
+    if (rawUpper && !keys.includes(rawUpper)) keys.push(rawUpper);
+    const lblTrim = String(shiftObj.label || '').trim();
+    if (lblTrim && /^[A-Za-z0-9/+\-_.]{1,6}$/.test(lblTrim)) {
+      const lblUpper = lblTrim.toUpperCase();
+      if (!keys.includes(lblUpper)) keys.push(lblUpper);
+    }
+    return keys;
+  };
+
+  // 管理者向けキーボード操作ハンドラ（月間全体表・施設別表示）
+  adminKeyboardHandlerRef.current = (e) => {
+    if (!appUser || appUser.role !== 'admin') return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (isAutoFillRunningRef.current) return;
+
+    // テキスト入力欄やモーダル表示中は誤動作防止のため何もしない
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+    const isAnyModalOpen = Boolean(
+      showChangeRequestModal ||
+      showAdminChangeRequestsModal ||
+      showAiModal ||
+      showStaffModal ||
+      showPasswordChangeModal ||
+      confirmModal?.isOpen ||
+      showTargetCountModal ||
+      showPrintModal ||
+      showAnnualBellModal ||
+      showUndoHistoryModal ||
+      showSettingsModal ||
+      showAutoFillModal ||
+      showValidationModal ||
+      excelImportPreview
+    );
+    if (isAnyModalOpen) return;
+
+    const clearKbdInputBuffer = () => {
+      if (kbdCodeTimerRef.current) {
+        clearTimeout(kbdCodeTimerRef.current);
+        kbdCodeTimerRef.current = null;
+      }
+      kbdCodeBufferRef.current = '';
+      setKbdCodeBuffer('');
+    };
+
+    const blurFocusedButton = () => {
+      if (document.activeElement && document.activeElement instanceof HTMLElement) {
+        const activeTag = document.activeElement.tagName.toLowerCase();
+        if (activeTag === 'button' || activeTag === 'a') {
+          document.activeElement.blur();
+        }
+      }
+    };
+
+    // 1) セル未選択時: 左右矢印キーで表示月を移動
+    if (!activePopup) {
+      if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          blurFocusedButton();
+          handleChangeMonth(-1);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          blurFocusedButton();
+          handleChangeMonth(1);
+        }
+      }
+      return;
+    }
+
+    // 読み込み完了前は編集・移動を抑止
+    if (loadedScheduleIdRef.current !== `schedule_${year}_${month}`) return;
+
+    const curStaffId = activePopup.staffId;
+    const curDay = activePopup.day;
+    const curType = activePopup.type;
+    const curStaffObj = staffList.find(s => s.id === curStaffId) || null;
+    const isDailyMode = overallSubViewMode === 'daily';
+    const kbdCellMode = isDailyMode ? 'daily' : 'monthly';
+
+    // 指定セルへキーボードフォーカス＆ポップアップを追従移動
+    const focusCellByKey = (targetStaffId, targetDay, targetType) => {
+      const escapedStaffId =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(String(targetStaffId))
+          : String(targetStaffId).replace(/"/g, '\\"');
+      const selector = `[data-kbd-cell="${kbdCellMode}"][data-staff-id="${escapedStaffId}"][data-day="${targetDay}"][data-cell-type="${targetType}"]`;
+      const el = document.querySelector(selector);
+      if (!el) return false;
+
+      blurFocusedButton();
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+      // 月間全体表では固定ヘッダー(thead)・固定左列(職員列)の裏に隠れないよう微調整
+      if (kbdCellMode === 'monthly') {
+        const scrollMain = el.closest('main');
+        if (scrollMain) {
+          const tableEl = el.closest('table');
+          const theadEl = tableEl?.querySelector('thead');
+          const stickyColEl = tableEl?.querySelector('tbody td.sticky');
+          const elRectAfter = el.getBoundingClientRect();
+          if (theadEl) {
+            const theadBottom = theadEl.getBoundingClientRect().bottom;
+            if (elRectAfter.top < theadBottom + 4) {
+              scrollMain.scrollTop -= theadBottom + 4 - elRectAfter.top;
+            }
+          }
+          if (stickyColEl) {
+            const stickyRight = stickyColEl.getBoundingClientRect().right;
+            if (elRectAfter.left < stickyRight + 4) {
+              scrollMain.scrollLeft -= stickyRight + 4 - elRectAfter.left;
+            }
+          }
+        }
+      }
+
+      const rect = el.getBoundingClientRect();
+      clearKbdInputBuffer();
+      setPopupFocusedOptionKey(null);
+      setShowPopupFullMonthCal(false);
+      if (targetType === 'shift') {
+        setPopupReasonText(getUserRequestedReason(targetStaffId, targetDay));
+      } else {
+        setPopupReasonText('');
+      }
+      setActivePopup({
+        staffId: targetStaffId,
+        day: targetDay,
+        type: targetType,
+        cellRect: {
+          top: rect.top,
+          bottom: rect.bottom,
+          left: rect.left,
+          right: rect.right,
+          width: rect.width,
+          height: rect.height,
+        },
+      });
+      return true;
+    };
+
+    // 現在のポップアップで選択可能なシフト/タスク一覧（ME班制限を除外）
+    const availableOpts = getPopupOptions(curType, curDay).filter(opt => {
+      if (
+        curType === 'shift' &&
+        curStaffObj &&
+        isMeShiftDef(opt.code, shiftDefs, categoryDefs) &&
+        !isMeTeamMember(curStaffObj)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const matchOptionsByBuffer = (bufUpper) => {
+      let exact = null;
+      const prefix = [];
+      for (const opt of availableOpts) {
+        const keys = getKbdMatchKeysForShift(opt);
+        if (keys.some(k => k.startsWith(bufUpper))) {
+          prefix.push(opt);
+          if (!exact && keys.includes(bufUpper)) {
+            exact = opt;
+          }
+        }
+      }
+      // exact は短い表示コード一致を最優先
+      const strictExact = availableOpts.find(opt => getKbdDisplayCodeForShift(opt).trim().toUpperCase() === bufUpper);
+      if (strictExact) exact = strictExact;
+      const hasLongerPrefix = prefix.some(opt =>
+        getKbdMatchKeysForShift(opt).some(k => k.startsWith(bufUpper) && k.length > bufUpper.length)
+      );
+      return { exact, prefix, hasLongerPrefix };
+    };
+
+    // 2) Esc: 入力バッファがあれば消去、なければ選択解除（ポップアップを閉じる）
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (kbdCodeBufferRef.current) {
+        clearKbdInputBuffer();
+      } else {
+        setActivePopup(null);
+      }
+      return;
+    }
+
+    // 3) Alt + 矢印キー: ポップアップ内の選択肢を2次元移動
+    if (e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      e.preventDefault();
+      blurFocusedButton();
+      const popupEl = popupRef.current;
+      if (!popupEl) return;
+      const optEls = Array.from(popupEl.querySelectorAll('[data-popup-opt-key]:not([disabled])'));
+      if (optEls.length === 0) return;
+
+      const items = optEls.map((el, idx) => {
+        const r = el.getBoundingClientRect();
+        return {
+          idx,
+          el,
+          key: el.getAttribute('data-popup-opt-key'),
+          cx: (r.left + r.right) / 2,
+          cy: (r.top + r.bottom) / 2,
+          top: r.top,
+          bottom: r.bottom,
+        };
+      });
+
+      const currentIdx = popupFocusedOptionKey ? items.findIndex(it => it.key === popupFocusedOptionKey) : -1;
+      let nextItem = null;
+
+      if (currentIdx < 0) {
+        const curValCode = curType === 'shift' ? shiftData[curStaffId]?.[curDay] : taskData[curStaffId]?.[curDay];
+        nextItem = items.find(it => it.key === curValCode) || items[0];
+      } else {
+        const cur = items[currentIdx];
+        if (e.key === 'ArrowRight') {
+          nextItem = items[(currentIdx + 1) % items.length];
+        } else if (e.key === 'ArrowLeft') {
+          nextItem = items[(currentIdx - 1 + items.length) % items.length];
+        } else if (e.key === 'ArrowDown') {
+          const below = items.filter(it => it.cy > cur.cy + 10);
+          if (below.length > 0) {
+            const minRowY = Math.min(...below.map(it => it.cy));
+            const nextRow = below.filter(it => Math.abs(it.cy - minRowY) < 18);
+            nextRow.sort((a, b) => Math.abs(a.cx - cur.cx) - Math.abs(b.cx - cur.cx));
+            nextItem = nextRow[0];
+          } else {
+            nextItem = items[0];
+          }
+        } else if (e.key === 'ArrowUp') {
+          const above = items.filter(it => it.cy < cur.cy - 10);
+          if (above.length > 0) {
+            const maxRowY = Math.max(...above.map(it => it.cy));
+            const prevRow = above.filter(it => Math.abs(it.cy - maxRowY) < 18);
+            prevRow.sort((a, b) => Math.abs(a.cx - cur.cx) - Math.abs(b.cx - cur.cx));
+            nextItem = prevRow[0];
+          } else {
+            nextItem = items[items.length - 1];
+          }
+        }
+      }
+
+      if (nextItem) {
+        setPopupFocusedOptionKey(nextItem.key);
+        nextItem.el.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
+
+    // 4) Enter: 入力バッファ確定 または Alt選択中ボタンを実行（確定後も同じセルに留まる）
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+      if (kbdCodeBufferRef.current) {
+        e.preventDefault();
+        const { exact, prefix } = matchOptionsByBuffer(kbdCodeBufferRef.current.toUpperCase());
+        const chosen = exact || (prefix.length === 1 ? prefix[0] : null);
+        if (chosen) {
+          handleUpdateCell(curStaffId, curDay, chosen.code, curType);
+        }
+        clearKbdInputBuffer();
+        return;
+      }
+      if (popupFocusedOptionKey) {
+        e.preventDefault();
+        blurFocusedButton();
+        if (popupFocusedOptionKey === '__CLEAR__') {
+          const perm = canTeamAdminClearCell(curStaffId, curDay, curType);
+          if (perm.allowed) {
+            handleUpdateCell(curStaffId, curDay, null, curType);
+          }
+        } else if (popupFocusedOptionKey === '__BELL__') {
+          handleToggleBell(curStaffId, curDay);
+        } else if (popupFocusedOptionKey === '__LEADER__') {
+          handleToggleManualLeader(curStaffId, curDay);
+        } else {
+          const targetOpt = availableOpts.find(o => o.code === popupFocusedOptionKey);
+          if (targetOpt) {
+            handleUpdateCell(curStaffId, curDay, targetOpt.code, curType);
+          }
+        }
+        return;
+      }
+      return;
+    }
+
+    // 5) 通常の矢印キー（修飾キーなし）: セル移動
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      e.preventDefault();
+      if (!isDailyMode) {
+        // 月間全体表: 左右＝日付移動 / 上下＝1.A案（同じ職員のシフト⇔タスクを1段ずつ上下して次職員へ）
+        const canEditMonthly = (d, t) => {
+          if (t === 'shift') return !isSunday(year, month, d) || hasKoushutsuShiftDef;
+          return true;
+        };
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const step = e.key === 'ArrowRight' ? 1 : -1;
+          let nextDay = curDay + step;
+          while (nextDay >= 1 && nextDay <= daysInMonth) {
+            if (canEditMonthly(nextDay, curType)) {
+              focusCellByKey(curStaffId, nextDay, curType);
+              return;
+            }
+            nextDay += step;
+          }
+        } else {
+          // 1.A案: 職員リストを [shift, task, shift, task, ...] の1次元行配列として上下移動
+          const rows = [];
+          displayStaffList.forEach(s => {
+            rows.push({ staffId: s.id, type: 'shift' });
+            rows.push({ staffId: s.id, type: 'task' });
+          });
+          const curIdx = rows.findIndex(r => r.staffId === curStaffId && r.type === curType);
+          if (curIdx >= 0) {
+            const step = e.key === 'ArrowDown' ? 1 : -1;
+            let idx = curIdx + step;
+            while (idx >= 0 && idx < rows.length) {
+              const cand = rows[idx];
+              if (canEditMonthly(curDay, cand.type)) {
+                if (focusCellByKey(cand.staffId, curDay, cand.type)) return;
+              }
+              idx += step;
+            }
+          }
+        }
+      } else {
+        // 施設別表示: 左右＝同職員のシフト⇔タスク / 上下＝画面表示順の上下職員
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const nextType = e.key === 'ArrowRight' ? 'task' : 'shift';
+          if (nextType !== curType) {
+            focusCellByKey(curStaffId, curDay, nextType);
+          }
+        } else {
+          const sameTypeEls = Array.from(
+            document.querySelectorAll(`[data-kbd-cell="daily"][data-cell-type="${curType}"]`)
+          );
+          const curIdx = sameTypeEls.findIndex(
+            el => el.getAttribute('data-staff-id') === String(curStaffId) && Number(el.getAttribute('data-day')) === curDay
+          );
+          if (curIdx >= 0) {
+            const nextIdx = curIdx + (e.key === 'ArrowDown' ? 1 : -1);
+            if (nextIdx >= 0 && nextIdx < sameTypeEls.length) {
+              const targetEl = sameTypeEls[nextIdx];
+              const nextStaffId = targetEl.getAttribute('data-staff-id');
+              const nextDayNum = Number(targetEl.getAttribute('data-day'));
+              if (nextStaffId && nextDayNum) {
+                focusCellByKey(nextStaffId, nextDayNum, curType);
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    // 6) Backspace / Delete: バッファ1文字削除、またはセルクリア（同じセルに留まる）
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'Backspace' || e.key === 'Delete')) {
+      e.preventDefault();
+      if (e.key === 'Backspace' && kbdCodeBufferRef.current) {
+        const nextBuf = kbdCodeBufferRef.current.slice(0, -1);
+        kbdCodeBufferRef.current = nextBuf;
+        setKbdCodeBuffer(nextBuf);
+        if (!nextBuf && kbdCodeTimerRef.current) {
+          clearTimeout(kbdCodeTimerRef.current);
+          kbdCodeTimerRef.current = null;
+        }
+        return;
+      }
+      clearKbdInputBuffer();
+      if (!(curType === 'task' && isSunday(year, month, curDay))) {
+        const perm = canTeamAdminClearCell(curStaffId, curDay, curType);
+        if (perm.allowed) {
+          handleUpdateCell(curStaffId, curDay, null, curType);
+        }
+      }
+      return;
+    }
+
+    // 7) 英数字・記号キー: シフト／タスクコード直接入力（2.B案: 確定後も同じセルに留まる）
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1 && e.key !== ' ') {
+      // 日曜タスク欄は緊急待機番のみのため B キーでベルON/OFF切替
+      if (curType === 'task' && isSunday(year, month, curDay)) {
+        if (e.key.toUpperCase() === 'B') {
+          e.preventDefault();
+          handleToggleBell(curStaffId, curDay);
+        }
+        return;
+      }
+
+      const ch = e.key.toUpperCase();
+      let candidateBuf = (kbdCodeBufferRef.current + ch).toUpperCase();
+      let res = matchOptionsByBuffer(candidateBuf);
+
+      // バッファ連結で候補が0件になった場合、今回押した1文字だけで再判定（タイプミス後の入力直し対応）
+      if (res.prefix.length === 0 && kbdCodeBufferRef.current) {
+        candidateBuf = ch;
+        res = matchOptionsByBuffer(candidateBuf);
+      }
+
+      if (res.prefix.length === 0) {
+        clearKbdInputBuffer();
+        return;
+      }
+
+      e.preventDefault();
+      blurFocusedButton();
+      if (kbdCodeTimerRef.current) {
+        clearTimeout(kbdCodeTimerRef.current);
+        kbdCodeTimerRef.current = null;
+      }
+
+      if (res.exact && !res.hasLongerPrefix) {
+        // 唯一の一致 → 待ち時間ゼロで即反映し、同じセルに留まる
+        handleUpdateCell(curStaffId, curDay, res.exact.code, curType);
+        clearKbdInputBuffer();
+        setPopupFocusedOptionKey(res.exact.code);
+      } else if (res.exact && res.hasLongerPrefix) {
+        // 完全一致しつつより長い候補もある場合（例: A と A2）→ 短時間待機後に自動確定
+        kbdCodeBufferRef.current = candidateBuf;
+        setKbdCodeBuffer(candidateBuf);
+        const exactCode = res.exact.code;
+        kbdCodeTimerRef.current = setTimeout(() => {
+          handleUpdateCell(curStaffId, curDay, exactCode, curType);
+          kbdCodeBufferRef.current = '';
+          setKbdCodeBuffer('');
+          setPopupFocusedOptionKey(exactCode);
+          kbdCodeTimerRef.current = null;
+        }, 500);
+      } else {
+        // 複数文字コードの途中入力（例: Z → Z1/Z2 待ち、3 → 3F 待ち）
+        kbdCodeBufferRef.current = candidateBuf;
+        setKbdCodeBuffer(candidateBuf);
+        kbdCodeTimerRef.current = setTimeout(() => {
+          kbdCodeBufferRef.current = '';
+          setKbdCodeBuffer('');
+          kbdCodeTimerRef.current = null;
+        }, 1500);
+      }
+    }
   };
 
   const renderPrintScheduleSheet = () => {
@@ -12400,6 +12897,10 @@ ${messageText}`;
                             {/* シフト表示・変更ボタン（管理固定・本人入力アイコン付き） */}
                             <button
                               type="button"
+                              data-kbd-cell={isShiftEditable ? 'daily' : undefined}
+                              data-staff-id={isShiftEditable ? staff.id : undefined}
+                              data-day={isShiftEditable ? d : undefined}
+                              data-cell-type={isShiftEditable ? 'shift' : undefined}
                               disabled={!isShiftEditable}
                               onClick={(e) => {
                                 if (isShiftEditable) {
@@ -12442,6 +12943,10 @@ ${messageText}`;
                             {(hasTaskOrBell || isTaskEditable) ? (
                               <button
                                 type="button"
+                                data-kbd-cell={isTaskEditable ? 'daily' : undefined}
+                                data-staff-id={isTaskEditable ? staff.id : undefined}
+                                data-day={isTaskEditable ? d : undefined}
+                                data-cell-type={isTaskEditable ? 'task' : undefined}
                                 disabled={!isTaskEditable}
                                 onClick={(e) => {
                                   if (isTaskEditable) {
@@ -13336,7 +13841,11 @@ ${messageText}`;
                               <td key={day} className={`border-b border-r text-center p-0 ${useAdminTallRow ? 'h-[58px]' : 'h-11'} relative ${cellBg}`}>
                                 <div className="w-full h-full flex flex-col">
                                   {/* シフト表示部分(上段)：管理者表示は全行を希望変更バッジ表示時の高さに固定 */}
-                                  <div 
+                                  <div
+                                    data-kbd-cell={isShiftEditable ? 'monthly' : undefined}
+                                    data-staff-id={isShiftEditable ? staff.id : undefined}
+                                    data-day={isShiftEditable ? day : undefined}
+                                    data-cell-type={isShiftEditable ? 'shift' : undefined}
                                     className={`${useAdminTallRow ? 'flex-1 min-h-[36px]' : 'h-1/2'} relative flex items-center justify-center border-b border-gray-100 transition 
                                       ${hasLog ? 'bg-yellow-100 ring-2 ring-inset ring-orange-400 z-10 hover:bg-yellow-100' : ''} 
                                       ${!hasLog && hasPendingReq ? 'bg-amber-50 ring-2 ring-inset ring-amber-400 z-10 hover:bg-amber-100' : ''}
@@ -13370,6 +13879,10 @@ ${messageText}`;
                                   
                                   {/* タスク表示部分(下段) */}
                                   <div
+                                    data-kbd-cell={isTaskEditable ? 'monthly' : undefined}
+                                    data-staff-id={isTaskEditable ? staff.id : undefined}
+                                    data-day={isTaskEditable ? day : undefined}
+                                    data-cell-type={isTaskEditable ? 'task' : undefined}
                                     className={`${useAdminTallRow ? 'h-[22px] shrink-0' : 'h-1/2'} relative flex items-center justify-center transition
                                       ${isTaskEditable ? 'cursor-pointer' : ''}
                                       ${activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'task'
@@ -14228,12 +14741,13 @@ ${messageText}`;
                 return (
                   <button
                     type="button"
+                    data-popup-opt-key="__LEADER__"
                     onClick={() => { handleToggleManualLeader(activePopup.staffId, activePopup.day); setActivePopup(null); }}
                     className={`mb-2.5 w-full py-2 px-3 rounded-lg border text-xs font-bold flex items-center justify-between transition shrink-0 ${
                       isManualOn
                         ? `${lightBg} border-blue-400 text-gray-900 shadow-xs hover:brightness-95`
                         : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
-                    }`}
+                    } ${popupFocusedOptionKey === '__LEADER__' ? 'ring-2 ring-blue-600 ring-offset-1' : ''}`}
                     title="3クールにリーダー不在時など、入っているシフト内容を変えずにリーダー色付けを手動でON/OFFします"
                   >
                     <span className="flex items-center gap-1.5">
@@ -14251,12 +14765,13 @@ ${messageText}`;
                 return (
                   <button
                     type="button"
+                    data-popup-opt-key="__BELL__"
                     onClick={() => { handleToggleBell(activePopup.staffId, activePopup.day); setActivePopup(null); }}
                     className={`mb-2.5 w-full py-2 px-3 rounded-lg border text-xs font-bold flex items-center justify-between transition shrink-0 ${
                       isBellActive
                         ? 'bg-orange-200 border-orange-400 text-orange-900 hover:bg-orange-300 shadow-xs'
                         : 'bg-orange-50/70 border-orange-200 text-orange-800 hover:bg-orange-100'
-                    }`}
+                    } ${popupFocusedOptionKey === '__BELL__' ? 'ring-2 ring-blue-600 ring-offset-1' : ''}`}
                     title="入っているタスク内容を変えずにタスク欄の背景色（オレンジ）だけをON/OFFします"
                   >
                     <span className="flex items-center gap-1.5">
@@ -14269,15 +14784,58 @@ ${messageText}`;
                   </button>
                 );
               })()}
+              {/* 管理者キーボードコード入力中インジケータ */}
+              {appUser.role === 'admin' && kbdCodeBuffer && (() => {
+                const bufUpper = kbdCodeBuffer.toUpperCase();
+                const matchList = popupOptions.filter(opt => {
+                  const isMeLocked =
+                    activePopup.type === 'shift' &&
+                    Boolean(popupStaff) &&
+                    isMeShiftDef(opt.code, shiftDefs, categoryDefs) &&
+                    !isMeTeamMember(popupStaff);
+                  if (isMeLocked) return false;
+                  const keys = getKbdMatchKeysForShift(opt);
+                  return keys.some(k => k.startsWith(bufUpper));
+                });
+                return (
+                  <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-[11px] flex items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span className="font-bold text-blue-800 shrink-0">入力:</span>
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-blue-300 font-mono font-extrabold text-blue-900">
+                        {kbdCodeBuffer}
+                      </span>
+                      {matchList.length > 0 && (
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {matchList.slice(0, 4).map(opt => (
+                            <span
+                              key={opt.code}
+                              className="px-1 py-0.5 rounded bg-white/90 border border-blue-200 text-[10px] font-bold text-gray-700"
+                            >
+                              {getKbdDisplayCodeForShift(opt)}:{opt.label}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-blue-600 shrink-0">Enter確定</span>
+                  </div>
+                );
+              })()}
               {/* PC時は4列、スマホ時は4～6列に調整。クリアボタンは全体管理者・個人・または自班が入力したセルのみ表示。 */}
               {!(activePopup.type === 'task' && isSunday(year, month, activePopup.day)) ? (
                 <>
-                  <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-4 gap-2 overflow-y-auto flex-1 min-h-0 max-h-[40vh] md:max-h-[45vh] p-1">
+                  <div
+                    className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-4 gap-2 overflow-y-auto flex-1 min-h-0 max-h-[40vh] md:max-h-[45vh] p-1"
+                  >
                     {teamClearPerm.allowed && (
                       <button
+                        type="button"
+                        data-popup-opt-key="__CLEAR__"
                         onClick={() => { handleUpdateCell(activePopup.staffId, activePopup.day, null, activePopup.type); setActivePopup(null); }}
-                        className="h-12 md:h-9 text-xs text-red-500 border border-red-200 bg-red-50 rounded hover:bg-red-100 flex items-center justify-center font-bold"
-                        title={appUser.role === 'admin' && popupReqCode ? 'セルを空欄にします（個人の希望履歴・理由は保持されます）' : 'クリア'}
+                        className={`h-12 md:h-9 text-xs text-red-500 border border-red-200 bg-red-50 rounded hover:bg-red-100 flex items-center justify-center font-bold transition ${
+                          popupFocusedOptionKey === '__CLEAR__' ? 'ring-2 ring-blue-600 ring-offset-1' : ''
+                        }`}
+                        title={appUser.role === 'admin' && popupReqCode ? 'セルを空欄にします（個人の希望履歴・理由は保持されます）' : 'クリア（Delete / Backspace）'}
                       >
                         クリア
                       </button>
@@ -14295,10 +14853,14 @@ ${messageText}`;
                         Boolean(popupStaff) &&
                         isAiAssignableFacilityShiftDef(shift.code, shiftDefs, categoryDefs) &&
                         !isShiftAllowedForStaff(popupStaff, shift.code);
+                      const kbdHintCode = getKbdDisplayCodeForShift(shift);
+                      const isFocusedOpt = popupFocusedOptionKey === shift.code;
+                      const isCurrentOpt = popupCurrentCode === shift.code;
                       return (
                         <button
                           key={shift.code}
                           type="button"
+                          data-popup-opt-key={isMeLockedShiftOption ? undefined : shift.code}
                           disabled={isMeLockedShiftOption}
                           onClick={() => {
                             if (isMeLockedShiftOption) return;
@@ -14317,13 +14879,19 @@ ${messageText}`;
                               : isRestrictedShiftOption
                                 ? 'bg-gray-100 border-gray-200 text-gray-400 hover:bg-gray-200/70'
                                 : `${shift.text} hover:bg-gray-50`
+                          } ${
+                            isFocusedOpt
+                              ? 'ring-2 ring-blue-600 ring-offset-1 bg-blue-50/70 border-blue-400'
+                              : isCurrentOpt && !isMeLockedShiftOption
+                                ? 'bg-blue-50/40 border-blue-300'
+                                : ''
                           }`}
                           title={
                             isMeLockedShiftOption
                               ? `${shift.label}（ME班（オペ班）のみ設定可能）`
                               : isRestrictedShiftOption
-                                ? `${shift.label}（制限・除外対象 / クリックで設定可能）`
-                                : shift.label
+                                ? `${shift.label}（制限・除外対象 / コード: ${kbdHintCode}）`
+                                : `${shift.label}（コード: ${kbdHintCode}）`
                           }
                         >
                           {shift.label}
@@ -14341,6 +14909,11 @@ ${messageText}`;
                 <p className="text-[11px] text-gray-500 text-center py-2 shrink-0">
                   日曜日のタスク欄は緊急待機番の色付けのみ設定可能です
                 </p>
+              )}
+              {appUser.role === 'admin' && (
+                <div className="hidden md:flex items-center justify-between gap-2 mt-2 pt-1.5 border-t border-gray-100 text-[10px] text-gray-400 shrink-0 select-none">
+                  <span>↑↓←→:移動 / 英数:コード入力 / Alt+矢印+Enter:選択 / Del:クリア / Esc:閉</span>
+                </div>
               )}
             </div>
           );
