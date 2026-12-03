@@ -11963,7 +11963,7 @@ ${messageText}`;
                                   !isScheduleFinalized && reqShiftCode && !isClearedOffHope ? 'bg-pink-50/60' : 'bg-transparent'} 
                                 ${isEditable ? 'cursor-pointer hover:bg-blue-50/40' : ''}`}
                             >
-                              {!isScheduleFinalized && reqReason && !isClearedOffHope && (
+                              {!isScheduleFinalized && reqReason && (
                                 <MessageSquare size={9} className="absolute top-1 right-1 text-pink-500 fill-pink-100 pointer-events-none" />
                               )}
                               {shift ? (
