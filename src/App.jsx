@@ -12466,10 +12466,12 @@ ${messageText}`;
                                 {appUser.role === 'admin' && reqTaskCode && (
                                   <span className={`absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full pointer-events-none ${tCode !== reqTaskCode ? 'bg-pink-600' : 'bg-pink-400'}`} />
                                 )}
-                                {hasBell && <Bell size={10} className="text-orange-700 shrink-0" />}
-                                <span className={tDef ? tDef.text : hasBell ? 'text-orange-900 text-[10px]' : reqTaskDef && !tDef ? 'text-pink-600 text-[9px]' : 'text-gray-400 font-normal text-[10px]'}>
-                                  {tDef ? tDef.label : hasBell ? '待機' : reqTaskDef ? reqTaskDef.label : '+業務'}
-                                </span>
+                                {hasBell && <Bell size={tDef ? 10 : 13} className="text-orange-700 shrink-0" />}
+                                {(tDef || !hasBell) && (
+                                  <span className={tDef ? tDef.text : reqTaskDef ? 'text-pink-600 text-[9px]' : 'text-gray-400 font-normal text-[10px]'}>
+                                    {tDef ? tDef.label : reqTaskDef ? reqTaskDef.label : '+業務'}
+                                  </span>
+                                )}
                               </button>
                             ) : (
                               <span className="min-w-[36px] sm:min-w-[40px] text-center text-[10px] text-gray-300 select-none">
