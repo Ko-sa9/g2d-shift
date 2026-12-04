@@ -11396,6 +11396,7 @@ ${messageText}`;
     if (e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       e.preventDefault();
       blurFocusedButton();
+      clearKbdInputBuffer();
       const popupEl = popupRef.current;
       if (!popupEl) return;
       const optEls = Array.from(popupEl.querySelectorAll('[data-popup-opt-key]:not([disabled])'));
@@ -11460,12 +11461,22 @@ ${messageText}`;
     if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
       if (kbdCodeBufferRef.current) {
         e.preventDefault();
-        const { exact, prefix } = matchOptionsByBuffer(kbdCodeBufferRef.current.toUpperCase());
+        blurFocusedButton();
+        const bufUpper = kbdCodeBufferRef.current.toUpperCase();
+        if (curType === 'task' && isSunday(year, month, curDay)) {
+          if (bufUpper === 'B') {
+            handleToggleBell(curStaffId, curDay);
+            clearKbdInputBuffer();
+          }
+          return;
+        }
+        const { exact, prefix } = matchOptionsByBuffer(bufUpper);
         const chosen = exact || (prefix.length === 1 ? prefix[0] : null);
         if (chosen) {
           handleUpdateCell(curStaffId, curDay, chosen.code, curType);
+          setPopupFocusedOptionKey(chosen.code);
+          clearKbdInputBuffer();
         }
-        clearKbdInputBuffer();
         return;
       }
       if (popupFocusedOptionKey) {
@@ -11567,9 +11578,12 @@ ${messageText}`;
         const nextBuf = kbdCodeBufferRef.current.slice(0, -1);
         kbdCodeBufferRef.current = nextBuf;
         setKbdCodeBuffer(nextBuf);
-        if (!nextBuf && kbdCodeTimerRef.current) {
-          clearTimeout(kbdCodeTimerRef.current);
-          kbdCodeTimerRef.current = null;
+        if (nextBuf) {
+          const res = matchOptionsByBuffer(nextBuf.toUpperCase());
+          const previewOpt = res.exact || (res.prefix.length === 1 ? res.prefix[0] : null);
+          setPopupFocusedOptionKey(previewOpt ? previewOpt.code : null);
+        } else {
+          setPopupFocusedOptionKey(null);
         }
         return;
       }
@@ -11583,32 +11597,8 @@ ${messageText}`;
       return;
     }
 
-    // 7) 英数字・記号キー: シフト／タスクコード直接入力（2.B案: 確定後も同じセルに留まる）
+    // 7) 英数字・記号キー: シフト／タスクコード入力バッファに蓄積し、Enter押下で確定反映（確定後も同じセルに留まる）
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1 && e.key !== ' ') {
-      // 日曜タスク欄は緊急待機番のみのため B キーでベルON/OFF切替
-      if (curType === 'task' && isSunday(year, month, curDay)) {
-        if (e.key.toUpperCase() === 'B') {
-          e.preventDefault();
-          handleToggleBell(curStaffId, curDay);
-        }
-        return;
-      }
-
-      const ch = e.key.toUpperCase();
-      let candidateBuf = (kbdCodeBufferRef.current + ch).toUpperCase();
-      let res = matchOptionsByBuffer(candidateBuf);
-
-      // バッファ連結で候補が0件になった場合、今回押した1文字だけで再判定（タイプミス後の入力直し対応）
-      if (res.prefix.length === 0 && kbdCodeBufferRef.current) {
-        candidateBuf = ch;
-        res = matchOptionsByBuffer(candidateBuf);
-      }
-
-      if (res.prefix.length === 0) {
-        clearKbdInputBuffer();
-        return;
-      }
-
       e.preventDefault();
       blurFocusedButton();
       if (kbdCodeTimerRef.current) {
@@ -11616,33 +11606,19 @@ ${messageText}`;
         kbdCodeTimerRef.current = null;
       }
 
-      if (res.exact && !res.hasLongerPrefix) {
-        // 唯一の一致 → 待ち時間ゼロで即反映し、同じセルに留まる
-        handleUpdateCell(curStaffId, curDay, res.exact.code, curType);
-        clearKbdInputBuffer();
-        setPopupFocusedOptionKey(res.exact.code);
-      } else if (res.exact && res.hasLongerPrefix) {
-        // 完全一致しつつより長い候補もある場合（例: A と A2）→ 短時間待機後に自動確定
-        kbdCodeBufferRef.current = candidateBuf;
-        setKbdCodeBuffer(candidateBuf);
-        const exactCode = res.exact.code;
-        kbdCodeTimerRef.current = setTimeout(() => {
-          handleUpdateCell(curStaffId, curDay, exactCode, curType);
-          kbdCodeBufferRef.current = '';
-          setKbdCodeBuffer('');
-          setPopupFocusedOptionKey(exactCode);
-          kbdCodeTimerRef.current = null;
-        }, 500);
-      } else {
-        // 複数文字コードの途中入力（例: Z → Z1/Z2 待ち、3 → 3F 待ち）
-        kbdCodeBufferRef.current = candidateBuf;
-        setKbdCodeBuffer(candidateBuf);
-        kbdCodeTimerRef.current = setTimeout(() => {
-          kbdCodeBufferRef.current = '';
-          setKbdCodeBuffer('');
-          kbdCodeTimerRef.current = null;
-        }, 1500);
+      const ch = e.key.toUpperCase();
+      const nextBuf = (kbdCodeBufferRef.current + ch).slice(0, 8);
+      kbdCodeBufferRef.current = nextBuf;
+      setKbdCodeBuffer(nextBuf);
+
+      if (curType === 'task' && isSunday(year, month, curDay)) {
+        setPopupFocusedOptionKey(nextBuf === 'B' ? '__BELL__' : null);
+        return;
       }
+
+      const res = matchOptionsByBuffer(nextBuf);
+      const previewOpt = res.exact || (res.prefix.length === 1 ? res.prefix[0] : null);
+      setPopupFocusedOptionKey(previewOpt ? previewOpt.code : null);
     }
   };
 
@@ -14787,24 +14763,51 @@ ${messageText}`;
               {/* 管理者キーボードコード入力中インジケータ */}
               {appUser.role === 'admin' && kbdCodeBuffer && (() => {
                 const bufUpper = kbdCodeBuffer.toUpperCase();
-                const matchList = popupOptions.filter(opt => {
-                  const isMeLocked =
-                    activePopup.type === 'shift' &&
-                    Boolean(popupStaff) &&
-                    isMeShiftDef(opt.code, shiftDefs, categoryDefs) &&
-                    !isMeTeamMember(popupStaff);
-                  if (isMeLocked) return false;
-                  const keys = getKbdMatchKeysForShift(opt);
-                  return keys.some(k => k.startsWith(bufUpper));
-                });
+                const isSunTaskCell = activePopup.type === 'task' && isSunday(year, month, activePopup.day);
+                const matchList = isSunTaskCell
+                  ? []
+                  : popupOptions.filter(opt => {
+                      const isMeLocked =
+                        activePopup.type === 'shift' &&
+                        Boolean(popupStaff) &&
+                        isMeShiftDef(opt.code, shiftDefs, categoryDefs) &&
+                        !isMeTeamMember(popupStaff);
+                      if (isMeLocked) return false;
+                      const keys = getKbdMatchKeysForShift(opt);
+                      return keys.some(k => k.startsWith(bufUpper));
+                    });
+                const exactOpt =
+                  matchList.find(opt => getKbdDisplayCodeForShift(opt).trim().toUpperCase() === bufUpper) ||
+                  matchList.find(opt => getKbdMatchKeysForShift(opt).includes(bufUpper)) ||
+                  (matchList.length === 1 ? matchList[0] : null);
+                const isSunBellMatch = isSunTaskCell && bufUpper === 'B';
+                const hasAnyMatch = isSunBellMatch || matchList.length > 0;
                 return (
-                  <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-[11px] flex items-center justify-between gap-2 shrink-0">
+                  <div
+                    className={`mb-2 px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 shrink-0 ${
+                      hasAnyMatch ? 'bg-blue-50 border-blue-200' : 'bg-rose-50 border-rose-200'
+                    }`}
+                  >
                     <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                      <span className="font-bold text-blue-800 shrink-0">入力:</span>
-                      <span className="px-1.5 py-0.5 rounded bg-white border border-blue-300 font-mono font-extrabold text-blue-900">
+                      <span className={`font-bold shrink-0 ${hasAnyMatch ? 'text-blue-800' : 'text-rose-700'}`}>
+                        入力:
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded bg-white border font-mono font-extrabold ${
+                          hasAnyMatch ? 'border-blue-300 text-blue-900' : 'border-rose-300 text-rose-700'
+                        }`}
+                      >
                         {kbdCodeBuffer}
                       </span>
-                      {matchList.length > 0 && (
+                      {isSunBellMatch ? (
+                        <span className="px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-bold text-orange-800">
+                          → 緊急待機番 切替
+                        </span>
+                      ) : exactOpt ? (
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-blue-300 text-[10px] font-extrabold text-blue-900">
+                          → <span className={exactOpt.text}>{exactOpt.label}</span>
+                        </span>
+                      ) : matchList.length > 0 ? (
                         <div className="flex items-center gap-1 flex-wrap">
                           {matchList.slice(0, 4).map(opt => (
                             <span
@@ -14815,9 +14818,13 @@ ${messageText}`;
                             </span>
                           ))}
                         </div>
+                      ) : (
+                        <span className="text-[10px] font-bold text-rose-600">該当なし（BS/Escで取消）</span>
                       )}
                     </div>
-                    <span className="text-[10px] text-blue-600 shrink-0">Enter確定</span>
+                    {(exactOpt || isSunBellMatch) && (
+                      <span className="text-[10px] font-bold text-blue-700 shrink-0">Enterで反映</span>
+                    )}
                   </div>
                 );
               })()}
@@ -14912,7 +14919,7 @@ ${messageText}`;
               )}
               {appUser.role === 'admin' && (
                 <div className="hidden md:flex items-center justify-between gap-2 mt-2 pt-1.5 border-t border-gray-100 text-[10px] text-gray-400 shrink-0 select-none">
-                  <span>↑↓←→:移動 / 英数:コード入力 / Alt+矢印+Enter:選択 / Del:クリア / Esc:閉</span>
+                  <span>↑↓←→:移動 / 英数+Enter:コード入力 / Alt+矢印+Enter:選択 / Del:クリア / Esc:閉</span>
                 </div>
               )}
             </div>
