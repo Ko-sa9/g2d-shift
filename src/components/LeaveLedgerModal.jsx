@@ -1,0 +1,1318 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Printer,
+  Save,
+  BookOpen,
+  Users,
+  FileText,
+  Sparkles,
+  AlertTriangle,
+  Check,
+  Loader2,
+} from 'lucide-react';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import {
+  formatLeaveDays,
+  roundHalf,
+  getFiscalYearMonths,
+  LEAVE_SCOPE_OPTIONS,
+  REGULAR_GRANT_PRESETS,
+  PARTTIME_TENURE_LABELS,
+  PARTTIME_GRANT_PRESETS,
+  resolveStaffLedgerEntry,
+  computeFiscalYearLeaveSummary,
+} from '../utils/leaveLedger';
+
+const FISCAL_MONTH_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
+
+export default function LeaveLedgerModal({
+  isOpen,
+  onClose,
+  initialFiscalYear,
+  staffList = [],
+  shiftDefs = {},
+  categoryDefs = {},
+  clinicClosedDays = [],
+  helpers = {},
+  currentFiscalYear,
+  currentSchedulesById = {},
+  currentLedgerDoc = null,
+  db,
+  appId,
+  isEditable = false,
+  onNotify,
+}) {
+  const [fiscalYear, setFiscalYear] = useState(initialFiscalYear);
+  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'sheet'
+  const [selectedStaffId, setSelectedStaffId] = useState('');
+  const [onlyUnmetFiveDays, setOnlyUnmetFiveDays] = useState(false);
+  const [showPresetGuide, setShowPresetGuide] = useState(false);
+  const [presetPickerStaffId, setPresetPickerStaffId] = useState(null);
+  const [specialEditStaffId, setSpecialEditStaffId] = useState(null);
+
+  const [fetchedLedgerDoc, setFetchedLedgerDoc] = useState(null);
+  const [fetchedSchedulesById, setFetchedSchedulesById] = useState({});
+  const [isLoadingFY, setIsLoadingFY] = useState(false);
+
+  const [draftEntries, setDraftEntries] = useState({});
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [printMode, setPrintMode] = useState('single'); // 'single' | 'all'
+
+  // モーダルを開いたときに年度・選択職員を初期化
+  useEffect(() => {
+    if (!isOpen) return;
+    setFiscalYear(initialFiscalYear);
+    setPresetPickerStaffId(null);
+    setSpecialEditStaffId(null);
+    setIsDirty(false);
+  }, [isOpen, initialFiscalYear]);
+
+  const isViewingCurrentFY = fiscalYear === currentFiscalYear;
+
+  // 別年度を選んだ場合のみ Firestore からその年度の台帳マスタ＆12ヶ月スケジュールを取得
+  useEffect(() => {
+    if (!isOpen || !db || !appId) return;
+    if (isViewingCurrentFY) {
+      setIsLoadingFY(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingFY(true);
+    const fyMonths = getFiscalYearMonths(fiscalYear);
+    const ledgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${fiscalYear}`);
+
+    Promise.all([
+      getDoc(ledgerRef).catch(() => null),
+      ...fyMonths.map(({ scheduleId }) =>
+        getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId))
+          .then((snap) => ({ scheduleId, data: snap.exists() ? snap.data() : null }))
+          .catch(() => ({ scheduleId, data: null }))
+      ),
+    ])
+      .then(([ledgerSnap, ...schedResults]) => {
+        if (cancelled) return;
+        setFetchedLedgerDoc(ledgerSnap && ledgerSnap.exists() ? ledgerSnap.data() : null);
+        const nextMap = {};
+        schedResults.forEach(({ scheduleId, data }) => {
+          if (data) nextMap[scheduleId] = data;
+        });
+        setFetchedSchedulesById(nextMap);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingFY(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, db, appId, fiscalYear, isViewingCurrentFY]);
+
+  const baseLedgerDoc = isViewingCurrentFY ? currentLedgerDoc : fetchedLedgerDoc;
+  const activeSchedulesById = isViewingCurrentFY ? currentSchedulesById : fetchedSchedulesById;
+
+  // 編集用ドラフトの初期化（年度切替 or Firestore同期時、未編集状態なら最新化）
+  useEffect(() => {
+    if (!isOpen) return;
+    if (isDirty) return;
+    const nextDraft = {};
+    staffList.forEach((s) => {
+      nextDraft[s.id] = resolveStaffLedgerEntry(s, baseLedgerDoc);
+    });
+    setDraftEntries(nextDraft);
+  }, [isOpen, staffList, baseLedgerDoc, fiscalYear, isDirty]);
+
+  // ドラフト反映後の仮想 ledgerDoc を用いてリアルタイム再計算
+  const effectiveLedgerDoc = useMemo(
+    () => ({
+      ...(baseLedgerDoc || {}),
+      fiscalYear,
+      staffEntries: draftEntries,
+    }),
+    [baseLedgerDoc, fiscalYear, draftEntries]
+  );
+
+  const summary = useMemo(
+    () =>
+      computeFiscalYearLeaveSummary({
+        fiscalYear,
+        staffList,
+        schedulesById: activeSchedulesById,
+        ledgerDoc: effectiveLedgerDoc,
+        shiftDefs,
+        categoryDefs,
+        clinicClosedDays,
+        helpers,
+      }),
+    [fiscalYear, staffList, activeSchedulesById, effectiveLedgerDoc, shiftDefs, categoryDefs, clinicClosedDays, helpers]
+  );
+
+  const managedStaffList = useMemo(
+    () => staffList.filter((s) => summary.byStaff[s.id]?.entry?.scope !== 'excluded'),
+    [staffList, summary]
+  );
+
+  // 個人台帳タブのデフォルト選択職員を保証
+  useEffect(() => {
+    if (!isOpen) return;
+    const targetList = managedStaffList.length > 0 ? managedStaffList : staffList;
+    if (targetList.length === 0) return;
+    if (!selectedStaffId || !targetList.some((s) => s.id === selectedStaffId)) {
+      setSelectedStaffId(targetList[0].id);
+    }
+  }, [isOpen, managedStaffList, staffList, selectedStaffId]);
+
+  const unmetFiveDayCount = useMemo(
+    () =>
+      managedStaffList.filter((s) => {
+        const st = summary.byStaff[s.id];
+        return st && st.requiresFiveDays && !st.fiveDayMet;
+      }).length,
+    [managedStaffList, summary]
+  );
+
+  const filteredListStaff = useMemo(() => {
+    if (!onlyUnmetFiveDays) return staffList;
+    return staffList.filter((s) => {
+      const st = summary.byStaff[s.id];
+      return st && st.entry.scope !== 'excluded' && st.requiresFiveDays && !st.fiveDayMet;
+    });
+  }, [staffList, onlyUnmetFiveDays, summary]);
+
+  const updateDraftEntry = (staffId, updater) => {
+    setDraftEntries((prev) => {
+      const current = prev[staffId] || resolveStaffLedgerEntry(staffList.find((s) => s.id === staffId), baseLedgerDoc);
+      const nextVal = typeof updater === 'function' ? updater(current) : { ...current, ...updater };
+      return { ...prev, [staffId]: nextVal };
+    });
+    setIsDirty(true);
+  };
+
+  const handleSaveLedger = async () => {
+    if (!isEditable || !db || !appId || isSaving) return;
+    setIsSaving(true);
+    try {
+      const normalizedEntries = {};
+      staffList.forEach((s) => {
+        const raw = draftEntries[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc);
+        normalizedEntries[s.id] = {
+          scope: raw.scope || 'fulltime',
+          accumulated: roundHalf(Math.max(0, Number(raw.accumulated) || 0)),
+          carryOver: roundHalf(Math.max(0, Number(raw.carryOver) || 0)),
+          granted: roundHalf(Math.max(0, Number(raw.granted) || 0)),
+          initialUsedAdjustment: roundHalf(Math.max(0, Number(raw.initialUsedAdjustment) || 0)),
+          specialAllowances: {
+            tokkyu: raw.specialAllowances?.tokkyu === '' || raw.specialAllowances?.tokkyu === null || raw.specialAllowances?.tokkyu === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.tokkyu) || 0)),
+            einen: raw.specialAllowances?.einen === '' || raw.specialAllowances?.einen === null || raw.specialAllowances?.einen === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.einen) || 0)),
+            refresh: raw.specialAllowances?.refresh === '' || raw.specialAllowances?.refresh === null || raw.specialAllowances?.refresh === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.refresh) || 0)),
+            travel: raw.specialAllowances?.travel === '' || raw.specialAllowances?.travel === null || raw.specialAllowances?.travel === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.travel) || 0)),
+          },
+          note: String(raw.note || '').trim(),
+        };
+      });
+
+      const payload = {
+        fiscalYear,
+        staffEntries: normalizedEntries,
+        confirmStamps: baseLedgerDoc?.confirmStamps || {},
+        updatedAt: new Date().toISOString(),
+      };
+      const ledgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${fiscalYear}`);
+      await setDoc(ledgerRef, payload);
+      if (!isViewingCurrentFY) {
+        setFetchedLedgerDoc(payload);
+      }
+      setIsDirty(false);
+      onNotify?.(`${fiscalYear}年度の年休付与設定を保存しました`);
+    } catch (err) {
+      console.error('Leave ledger save error:', err);
+      alert('年休付与設定の保存に失敗しました。通信状態をご確認ください。');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleChangeFiscalYear = (delta) => {
+    if (isDirty) {
+      const ok = window.confirm('保存していない変更があります。破棄して年度を切り替えますか？');
+      if (!ok) return;
+    }
+    setIsDirty(false);
+    setPresetPickerStaffId(null);
+    setSpecialEditStaffId(null);
+    setFiscalYear((prev) => prev + delta);
+  };
+
+  const handleTriggerPrint = (mode) => {
+    setPrintMode(mode);
+    setTimeout(() => {
+      window.print();
+    }, 60);
+  };
+
+  if (!isOpen) return null;
+
+  // 紙台帳レイアウトの1名分レンダラー（画面表示とA4印刷で共通利用）
+  const renderStaffLedgerCard = (staff, compactForPrint = false) => {
+    const st = summary.byStaff[staff.id];
+    if (!st) return null;
+    const { entry } = st;
+    const allowanceBadges = [];
+    if (entry.specialAllowances.einen !== null) allowanceBadges.push(`永年${formatLeaveDays(entry.specialAllowances.einen)}`);
+    if (entry.specialAllowances.tokkyu !== null) allowanceBadges.push(`特休${formatLeaveDays(entry.specialAllowances.tokkyu)}`);
+    if (entry.specialAllowances.refresh !== null) allowanceBadges.push(`リフレ${formatLeaveDays(entry.specialAllowances.refresh)}`);
+    if (entry.specialAllowances.travel !== null) allowanceBadges.push(`旅行${formatLeaveDays(entry.specialAllowances.travel)}`);
+
+    const maxMonthCells = Math.max(
+      10,
+      ...FISCAL_MONTH_ORDER.map((m) => (st.monthlyPaidCells[m] || []).length)
+    );
+    const dayColIndexes = Array.from({ length: maxMonthCells }, (_, i) => i);
+
+    const rowHeightClass = compactForPrint ? 'h-[20px]' : 'h-[26px]';
+    const fontSizeClass = compactForPrint ? 'text-[9.5px]' : 'text-[11px]';
+
+    const formatSpecialDate = (ev) =>
+      `${ev.month}/${ev.day}${ev.days === 0.5 ? '(半)' : ''}`;
+
+    const tokkyuList = st.specialEvents.tokkyu || [];
+    const sekkyuList = st.specialEvents.sekkyu || [];
+    const einenList = st.specialEvents.einen || [];
+    const refreshList = st.specialEvents.refresh || [];
+    const travelList = st.specialEvents.travel || [];
+
+    return (
+      <div
+        className={`bg-white border-2 border-gray-800 text-gray-900 select-none ${
+          compactForPrint ? 'p-1.5' : 'p-2.5 rounded-lg shadow-sm'
+        }`}
+      >
+        {/* 上部ヘッダー（紙台帳の氏名・特別枠見出し） */}
+        <div className="flex items-center justify-between gap-2 pb-1 mb-1 border-b-2 border-gray-800">
+          <div className="flex items-baseline gap-2 flex-wrap">
+            <span className={`${compactForPrint ? 'text-xs' : 'text-base'} font-extrabold tracking-wide`}>
+              {staff.name}
+            </span>
+            <span className="text-[10px] text-gray-600 font-bold">
+              （{LEAVE_SCOPE_OPTIONS.find((o) => o.value === entry.scope)?.label || '正職員'}）
+            </span>
+            {allowanceBadges.length > 0 && (
+              <span className={`${compactForPrint ? 'text-[9.5px]' : 'text-xs'} font-bold text-gray-800`}>
+                {allowanceBadges.map((b) => `(${b})`).join(' ')}
+              </span>
+            )}
+          </div>
+          <div className={`flex items-center gap-2 ${compactForPrint ? 'text-[9px]' : 'text-[11px]'} font-bold`}>
+            <span className="text-gray-600">{fiscalYear}年度</span>
+            <span className="px-1.5 py-0.5 rounded border border-emerald-400 bg-emerald-50 text-emerald-900">
+              通常残 {formatLeaveDays(st.regularRem)}/{formatLeaveDays(st.regularTotal)}
+            </span>
+            {st.requiresFiveDays && (
+              <span
+                className={`px-1.5 py-0.5 rounded border ${
+                  st.fiveDayMet
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-amber-400 bg-amber-50 text-amber-800'
+                }`}
+              >
+                {st.fiveDayMet ? '年5日達成' : `年5日 あと${formatLeaveDays(st.fiveDayRemaining)}日`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* メイン表（左端内訳＋4〜3月×斜線0.5日対応マス＋月計） */}
+        <table className={`w-full border-collapse table-fixed ${fontSizeClass}`}>
+          <thead>
+            <tr className="bg-gray-100">
+              <th className="border border-gray-700 w-[64px] py-0.5 text-center font-bold text-[10px]">
+                保有内訳
+              </th>
+              <th className="border border-gray-700 w-[26px] py-0.5 text-center font-bold">
+                月
+              </th>
+              <th
+                colSpan={maxMonthCells}
+                className="border border-gray-700 py-0.5 text-center font-bold"
+              >
+                年次有給休暇 取得日（半休0.5日は斜線分割：左上＝1回目／右下＝2回目）
+              </th>
+              <th className="border border-gray-700 w-[40px] py-0.5 text-center font-bold bg-amber-100">
+                計
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {FISCAL_MONTH_ORDER.map((m, mIdx) => {
+              const cells = st.monthlyPaidCells[m] || [];
+              const mTotal = st.monthlyPaidTotals[m] || 0;
+              return (
+                <tr key={m} className={rowHeightClass}>
+                  {mIdx === 0 && (
+                    <td
+                      rowSpan={12}
+                      className="border border-gray-700 align-middle text-center px-1 py-1 bg-slate-50/60"
+                    >
+                      <div className="flex flex-col items-center justify-between h-full gap-1 leading-tight">
+                        <div className="text-center">
+                          <div className="text-[9px] text-gray-500 font-bold">積立</div>
+                          <div className="font-extrabold text-gray-800">{formatLeaveDays(entry.accumulated)}</div>
+                        </div>
+                        <div className="text-[9px] text-gray-400">＋</div>
+                        <div className="text-center">
+                          <div className="text-[9px] text-gray-500 font-bold">前年度</div>
+                          <div className="font-extrabold text-gray-800">{formatLeaveDays(entry.carryOver)}</div>
+                        </div>
+                        <div className="text-[9px] text-gray-400">＋</div>
+                        <div className="text-center">
+                          <div className="text-[9px] text-gray-500 font-bold">今年度</div>
+                          <div className="font-extrabold text-gray-800">{formatLeaveDays(entry.granted)}</div>
+                        </div>
+                        <div className="mt-0.5 pt-1 border-t border-gray-400 w-full flex flex-col items-center">
+                          <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-full border-2 border-red-500 text-red-700 font-extrabold text-[10px] leading-none">
+                            {formatLeaveDays(st.grandTotal)}
+                          </span>
+                          <span className="text-[8.5px] text-gray-500 mt-0.5">日</span>
+                        </div>
+                      </div>
+                    </td>
+                  )}
+                  <td className="border border-gray-700 text-center font-bold bg-gray-50">
+                    {m}
+                  </td>
+                  {dayColIndexes.map((colIdx) => {
+                    const cell = cells[colIdx];
+                    if (!cell) {
+                      return <td key={colIdx} className="border border-gray-400 bg-white" />;
+                    }
+                    if (cell.type === 'full') {
+                      return (
+                        <td
+                          key={colIdx}
+                          title={`${m}/${cell.day}（${cell.shiftLabel}：1日）`}
+                          className="border border-gray-500 text-center font-bold text-gray-900 bg-white"
+                        >
+                          {cell.day}
+                        </td>
+                      );
+                    }
+                    // 半休（0.5日）斜線分割セル
+                    return (
+                      <td
+                        key={colIdx}
+                        title={
+                          cell.bottomDay
+                            ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5日)`
+                            : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日)`
+                        }
+                        className="border border-gray-500 p-0 relative overflow-hidden bg-white"
+                      >
+                        <div
+                          className="w-full h-full relative"
+                          style={{
+                            backgroundImage:
+                              'linear-gradient(to top left, transparent calc(50% - 0.6px), #64748b 50%, transparent calc(50% + 0.6px))',
+                          }}
+                        >
+                          <span
+                            className={`absolute top-0 left-0.5 font-bold leading-none text-blue-900 ${
+                              compactForPrint ? 'text-[8px]' : 'text-[9px]'
+                            }`}
+                          >
+                            {cell.topDay}
+                          </span>
+                          {cell.bottomDay && (
+                            <span
+                              className={`absolute bottom-0 right-0.5 font-bold leading-none text-blue-900 ${
+                                compactForPrint ? 'text-[8px]' : 'text-[9px]'
+                              }`}
+                            >
+                              {cell.bottomDay}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    );
+                  })}
+                  <td className="border border-gray-700 text-center font-extrabold bg-amber-50 text-gray-900">
+                    {mTotal > 0 ? formatLeaveDays(mTotal) : ''}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+
+        {/* 下段：その他特別休暇（特休・永年休・旅行 / 積休・リフレ） */}
+        <div className={`mt-1 border border-gray-700 divide-y divide-gray-700 ${compactForPrint ? 'text-[9px]' : 'text-[10.5px]'}`}>
+          {/* 1段目：特休 / 永年休 / 旅行 */}
+          <div className="grid grid-cols-12">
+            <div className="col-span-6 flex items-stretch border-r border-gray-700">
+              <div className="w-[46px] shrink-0 bg-red-50/70 border-r border-gray-700 font-bold text-red-800 flex items-center justify-center px-1 py-0.5">
+                特休
+              </div>
+              <div className="flex-1 px-1.5 py-0.5 flex items-center flex-wrap gap-1 min-h-[22px]">
+                {tokkyuList.length > 0 ? (
+                  tokkyuList.map((ev, idx) => (
+                    <span
+                      key={idx}
+                      className="px-1 py-0.2 rounded bg-rose-50 border border-rose-200 font-bold text-gray-800"
+                      title={ev.shiftLabel}
+                    >
+                      {formatSpecialDate(ev)}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-gray-300">-</span>
+                )}
+                {entry.specialAllowances.tokkyu !== null && (
+                  <span className="ml-auto text-[9px] text-gray-500 font-bold">
+                    計{formatLeaveDays(st.specialCounts.tokkyu)}/{formatLeaveDays(entry.specialAllowances.tokkyu)}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="col-span-3 flex items-stretch border-r border-gray-700">
+              <div className="w-[42px] shrink-0 bg-gray-100 border-r border-gray-700 font-bold text-gray-800 flex items-center justify-center px-1 py-0.5">
+                永年休
+              </div>
+              <div className="flex-1 px-1 py-0.5 flex items-center flex-wrap gap-1">
+                {einenList.length > 0 ? (
+                  einenList.map((ev, idx) => (
+                    <span key={idx} className="px-1 rounded bg-indigo-50 border border-indigo-200 font-bold">
+                      {formatSpecialDate(ev)}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-gray-300">-</span>
+                )}
+              </div>
+            </div>
+            <div className="col-span-3 flex items-stretch">
+              <div className="w-[34px] shrink-0 bg-emerald-50 border-r border-gray-700 font-bold text-emerald-800 flex items-center justify-center px-1 py-0.5">
+                旅行
+              </div>
+              <div className="flex-1 px-1 py-0.5 flex items-center flex-wrap gap-1">
+                {travelList.length > 0 ? (
+                  travelList.map((ev, idx) => (
+                    <span key={idx} className="px-1 rounded bg-emerald-50 border border-emerald-200 font-bold">
+                      {formatSpecialDate(ev)}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-gray-300">-</span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 2段目：積休 / リフレ */}
+          <div className="grid grid-cols-12">
+            <div className="col-span-8 flex items-stretch border-r border-gray-700">
+              <div className="w-[46px] shrink-0 bg-gray-100 border-r border-gray-700 font-bold text-gray-800 flex items-center justify-center px-1 py-0.5">
+                積休
+              </div>
+              <div className="flex-1 px-1.5 py-0.5 flex items-center flex-wrap gap-1 min-h-[22px]">
+                {sekkyuList.length > 0 ? (
+                  sekkyuList.map((ev, idx) => (
+                    <span key={idx} className="px-1 rounded bg-slate-100 border border-slate-300 font-bold">
+                      {formatSpecialDate(ev)}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-gray-300">-</span>
+                )}
+                <span className="ml-auto text-[9px] text-gray-500 font-bold">
+                  積立残 {formatLeaveDays(st.remAccumulated)}/{formatLeaveDays(entry.accumulated)}
+                </span>
+              </div>
+            </div>
+            <div className="col-span-4 flex items-stretch">
+              <div className="w-[42px] shrink-0 bg-amber-50 border-r border-gray-700 font-bold text-red-700 flex items-center justify-center px-1 py-0.5">
+                リフレ
+              </div>
+              <div className="flex-1 px-1 py-0.5 flex items-center flex-wrap gap-1">
+                {refreshList.length > 0 ? (
+                  refreshList.map((ev, idx) => (
+                    <span key={idx} className="px-1 rounded bg-amber-50 border border-amber-200 font-bold">
+                      {formatSpecialDate(ev)}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-gray-300">-</span>
+                )}
+                {entry.specialAllowances.refresh !== null && (
+                  <span className="ml-auto text-[9px] text-gray-500 font-bold">
+                    {formatLeaveDays(st.specialCounts.refresh)}/{formatLeaveDays(entry.specialAllowances.refresh)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* フッター集計サマリー */}
+        <div
+          className={`mt-1 flex flex-wrap items-center justify-between gap-2 text-gray-700 ${
+            compactForPrint ? 'text-[8.5px]' : 'text-[10.5px]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span>
+              年度取得計: <strong>{formatLeaveDays(st.paidUsedTotal)}日</strong>
+              {entry.initialUsedAdjustment > 0 && (
+                <span className="text-gray-500">
+                  （シフト{formatLeaveDays(st.paidUsedFromSchedules)}＋期初調整{formatLeaveDays(entry.initialUsedAdjustment)}）
+                </span>
+              )}
+            </span>
+            <span>
+              前年度残: <strong>{formatLeaveDays(st.remCarryOver)}/{formatLeaveDays(entry.carryOver)}</strong>
+            </span>
+            <span>
+              今年度残: <strong>{formatLeaveDays(st.remGranted)}/{formatLeaveDays(entry.granted)}</strong>
+            </span>
+            <span>
+              総残: <strong>{formatLeaveDays(st.grandRem)}/{formatLeaveDays(st.grandTotal)}</strong>
+            </span>
+          </div>
+          {entry.note && <span className="text-gray-500 truncate max-w-[220px]">備考: {entry.note}</span>}
+        </div>
+      </div>
+    );
+  };
+
+  const selectedStaff =
+    staffList.find((s) => s.id === selectedStaffId) || managedStaffList[0] || staffList[0] || null;
+  const sheetStaffOrder = managedStaffList.length > 0 ? managedStaffList : staffList;
+  const selectedSheetIdx = selectedStaff ? sheetStaffOrder.findIndex((s) => s.id === selectedStaff.id) : -1;
+
+  // A4縦・2名/ページの印刷ページ配列
+  const printPages = [];
+  if (printMode === 'single' && selectedStaff) {
+    printPages.push([selectedStaff]);
+  } else {
+    for (let i = 0; i < managedStaffList.length; i += 2) {
+      printPages.push(managedStaffList.slice(i, i + 2));
+    }
+  }
+
+  return (
+    <>
+      <style>{`
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: 8mm;
+          }
+          #leave-ledger-print-root {
+            display: block !important;
+          }
+          #leave-ledger-print-root * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .leave-print-page {
+            page-break-after: always;
+            break-after: page;
+          }
+          .leave-print-page:last-child {
+            page-break-after: auto;
+            break-after: auto;
+          }
+        }
+      `}</style>
+
+      {/* モーダル本体（印刷時は非表示） */}
+      <div
+        className="fixed inset-0 bg-black/50 flex items-center justify-center z-[115] p-2 sm:p-4 print:hidden"
+        onClick={() => {
+          if (isDirty) {
+            const ok = window.confirm('保存していない変更があります。閉じてもよろしいですか？');
+            if (!ok) return;
+          }
+          onClose();
+        }}
+      >
+        <div
+          className="bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* ヘッダー */}
+          <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <BookOpen size={19} className="text-emerald-700" />
+                <h3 className="font-bold text-gray-800 text-sm sm:text-base">年間休暇管理簿</h3>
+              </div>
+              <div className="inline-flex items-center bg-white border border-emerald-300 rounded-lg p-0.5 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => handleChangeFiscalYear(-1)}
+                  className="p-1 hover:bg-emerald-50 rounded text-gray-600"
+                  title="前年度"
+                >
+                  <ChevronLeft size={16} />
+                </button>
+                <span className="px-2 text-xs sm:text-sm font-extrabold text-emerald-900 whitespace-nowrap">
+                  {fiscalYear}年度（{fiscalYear}/4〜{fiscalYear + 1}/3）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleChangeFiscalYear(1)}
+                  className="p-1 hover:bg-emerald-50 rounded text-gray-600"
+                  title="翌年度"
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+              {isLoadingFY && (
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-bold">
+                  <Loader2 size={14} className="animate-spin" /> 読込中...
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex rounded-lg border border-emerald-200 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('list')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
+                    activeTab === 'list'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-gray-600 hover:bg-emerald-50'
+                  }`}
+                >
+                  <Users size={13} />
+                  <span>一覧・付与設定</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('sheet')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
+                    activeTab === 'sheet'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-gray-600 hover:bg-emerald-50'
+                  }`}
+                >
+                  <FileText size={13} />
+                  <span>個人台帳・印刷</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isDirty) {
+                    const ok = window.confirm('保存していない変更があります。閉じてもよろしいですか？');
+                    if (!ok) return;
+                  }
+                  onClose();
+                }}
+                className="p-1.5 text-gray-500 hover:text-gray-700 hover:bg-emerald-100 rounded transition"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* タブ1：一覧・付与設定 */}
+          {activeTab === 'list' && (
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              {/* ツールバー＆未保存通知 */}
+              <div className="px-4 py-2.5 bg-gray-50 border-b flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 flex-wrap text-xs">
+                  <span className="px-2 py-1 rounded bg-white border border-gray-200 font-bold text-gray-700">
+                    管理対象: {managedStaffList.length}名
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOnlyUnmetFiveDays((v) => !v)}
+                    className={`px-2 py-1 rounded border font-bold flex items-center gap-1 transition ${
+                      onlyUnmetFiveDays
+                        ? 'bg-amber-600 text-white border-amber-700'
+                        : unmetFiveDayCount > 0
+                          ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}
+                    title="年10日以上付与されている職員の年5日取得義務達成状況で絞り込み"
+                  >
+                    {unmetFiveDayCount > 0 ? <AlertTriangle size={13} /> : <Check size={13} />}
+                    <span>
+                      年5日未達: {unmetFiveDayCount}名{onlyUnmetFiveDays ? '（絞込中）' : ''}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPresetGuide((v) => !v)}
+                    className={`px-2 py-1 rounded border font-bold flex items-center gap-1 transition ${
+                      showPresetGuide
+                        ? 'bg-indigo-600 text-white border-indigo-700'
+                        : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
+                    }`}
+                  >
+                    <Sparkles size={13} />
+                    <span>就業規則 付与早見表</span>
+                  </button>
+                </div>
+
+                {isEditable && (
+                  <div className="flex items-center gap-2">
+                    {isDirty && (
+                      <span className="text-xs font-bold text-amber-700 bg-amber-50 px-2 py-1 rounded border border-amber-200">
+                        未保存の変更あり
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!isDirty || isSaving}
+                      onClick={handleSaveLedger}
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
+                    >
+                      {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                      <span>{fiscalYear}年度の設定を保存</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 就業規則 付与日数早見表パネル */}
+              {showPresetGuide && (
+                <div className="px-4 py-3 bg-indigo-50/60 border-b border-indigo-200 text-xs space-y-2 shrink-0 overflow-x-auto">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-indigo-900">
+                      就業規則 基準付与日数（各職員の「プリセット」ボタンからも直接入力できます）
+                    </span>
+                    <span className="text-[11px] text-indigo-700">
+                      ※繰越は1年限り／積立は年最大7日・累計上限14日／リフレ最大3日（1〜3月入職者は対象外）
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-gray-700">正職員:</span>
+                    {REGULAR_GRANT_PRESETS.map((p) => (
+                      <span key={p.label} className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-gray-800">
+                        {p.label}: <strong>{p.days}日</strong>
+                      </span>
+                    ))}
+                  </div>
+                  <table className="w-full max-w-3xl border-collapse text-[11px] bg-white border border-indigo-200">
+                    <thead>
+                      <tr className="bg-indigo-100/70">
+                        <th className="border border-indigo-200 px-2 py-1 text-left">パート勤務区分</th>
+                        {PARTTIME_TENURE_LABELS.map((lbl) => (
+                          <th key={lbl} className="border border-indigo-200 px-1.5 py-1 text-center w-12">
+                            {lbl}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {PARTTIME_GRANT_PRESETS.map((row) => (
+                        <tr key={row.id}>
+                          <td className="border border-indigo-200 px-2 py-0.5 font-medium text-gray-700">{row.label}</td>
+                          {row.days.map((d, idx) => (
+                            <td key={idx} className="border border-indigo-200 px-1.5 py-0.5 text-center font-bold text-indigo-900">
+                              {d}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* 職員別 年度年休一覧テーブル */}
+              <div className="flex-1 overflow-auto p-3">
+                <table className="w-full border-separate border-spacing-0 text-xs bg-white border border-gray-200 rounded-lg">
+                  <thead className="sticky top-0 z-20 bg-gray-100 text-gray-700">
+                    <tr>
+                      <th className="sticky left-0 z-30 bg-gray-100 border-b border-r px-2.5 py-2 text-left min-w-[120px]">
+                        職員名
+                      </th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[86px]">区分</th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[76px]" title="積立休暇（累計上限14日）">
+                        積立
+                      </th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[76px]">前年度繰越</th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[112px]">今年度付与</th>
+                      <th
+                        className="border-b border-r px-2 py-2 text-center w-[78px]"
+                        title="年度途中からの導入時に、システム未入力月の年休消化日数を0.5日単位で補正します"
+                      >
+                        期初調整
+                      </th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[76px] bg-blue-50/60">年度取得</th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[98px] bg-emerald-50/70">
+                        通常残 / 可能
+                      </th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[92px]">年5日義務</th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[76px]">積立残</th>
+                      <th className="border-b px-2 py-2 text-left min-w-[155px]">特休・永年・リフレ等</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredListStaff.map((staff) => {
+                      const st = summary.byStaff[staff.id];
+                      if (!st) return null;
+                      const { entry } = st;
+                      const isExcluded = entry.scope === 'excluded';
+                      const isPresetOpen = presetPickerStaffId === staff.id;
+                      const isSpecialOpen = specialEditStaffId === staff.id;
+
+                      return (
+                        <React.Fragment key={staff.id}>
+                          <tr className={`border-b hover:bg-gray-50/80 ${isExcluded ? 'bg-gray-50/60 text-gray-400' : ''}`}>
+                            <td className="sticky left-0 z-10 bg-white border-b border-r px-2.5 py-1.5 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedStaffId(staff.id);
+                                  setActiveTab('sheet');
+                                }}
+                                className="text-left group flex items-center gap-1.5"
+                                title="クリックして個人台帳（紙レイアウト）を開く"
+                              >
+                                <span className="font-bold text-gray-800 group-hover:text-emerald-700 group-hover:underline">
+                                  {staff.name}
+                                </span>
+                                <span className="text-[10px] text-gray-400">{staff.jobTitle}</span>
+                              </button>
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              <select
+                                disabled={!isEditable}
+                                value={entry.scope}
+                                onChange={(e) => {
+                                  const nextScope = e.target.value;
+                                  updateDraftEntry(staff.id, (cur) => ({
+                                    ...cur,
+                                    scope: nextScope,
+                                    ...(nextScope === 'excluded' ? { granted: 0, carryOver: 0, accumulated: 0 } : {}),
+                                  }));
+                                }}
+                                className="border border-gray-300 rounded px-1 py-0.5 text-[11px] bg-white disabled:bg-gray-100"
+                              >
+                                {LEAVE_SCOPE_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max="14"
+                                disabled={!isEditable || isExcluded}
+                                value={entry.accumulated}
+                                onChange={(e) =>
+                                  updateDraftEntry(staff.id, {
+                                    accumulated: e.target.value === '' ? 0 : Number(e.target.value),
+                                  })
+                                }
+                                className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs font-bold disabled:bg-gray-100 disabled:text-gray-400"
+                              />
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max="40"
+                                disabled={!isEditable || isExcluded}
+                                value={entry.carryOver}
+                                onChange={(e) =>
+                                  updateDraftEntry(staff.id, {
+                                    carryOver: e.target.value === '' ? 0 : Number(e.target.value),
+                                  })
+                                }
+                                className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs font-bold disabled:bg-gray-100 disabled:text-gray-400"
+                              />
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              <div className="flex items-center justify-center gap-1">
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  min="0"
+                                  max="40"
+                                  disabled={!isEditable || isExcluded}
+                                  value={entry.granted}
+                                  onChange={(e) =>
+                                    updateDraftEntry(staff.id, {
+                                      granted: e.target.value === '' ? 0 : Number(e.target.value),
+                                    })
+                                  }
+                                  className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs font-bold disabled:bg-gray-100 disabled:text-gray-400"
+                                />
+                                {isEditable && !isExcluded && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPresetPickerStaffId(isPresetOpen ? null : staff.id)}
+                                    className={`px-1 py-0.5 rounded border text-[10px] font-bold transition ${
+                                      isPresetOpen
+                                        ? 'bg-indigo-600 text-white border-indigo-700'
+                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                                    }`}
+                                    title="就業規則プリセットから今年度付与日数を選択"
+                                  >
+                                    表
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max="40"
+                                disabled={!isEditable || isExcluded}
+                                value={entry.initialUsedAdjustment}
+                                onChange={(e) =>
+                                  updateDraftEntry(staff.id, {
+                                    initialUsedAdjustment: e.target.value === '' ? 0 : Number(e.target.value),
+                                  })
+                                }
+                                className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs disabled:bg-gray-100 disabled:text-gray-400"
+                              />
+                            </td>
+
+                            <td className="border-b border-r px-2 py-1 text-center bg-blue-50/30 font-bold text-gray-800">
+                              {isExcluded ? '-' : `${formatLeaveDays(st.paidUsedTotal)}日`}
+                            </td>
+
+                            <td
+                              className="border-b border-r px-2 py-1 text-center bg-emerald-50/40"
+                              title={isExcluded ? '対象外' : st.tooltip}
+                            >
+                              {isExcluded ? (
+                                <span className="text-gray-400">-</span>
+                              ) : (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-extrabold border ${
+                                    st.isRegularOver
+                                      ? 'bg-red-100 text-red-700 border-red-300'
+                                      : 'bg-white text-emerald-900 border-emerald-200'
+                                  }`}
+                                >
+                                  {formatLeaveDays(st.regularRem)}/{formatLeaveDays(st.regularTotal)}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              {isExcluded || !st.requiresFiveDays ? (
+                                <span className="text-[10px] text-gray-400">対象外</span>
+                              ) : st.fiveDayMet ? (
+                                <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                  達成済
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                                  あと{formatLeaveDays(st.fiveDayRemaining)}日
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="border-b border-r px-2 py-1 text-center text-gray-700 font-bold">
+                              {isExcluded ? (
+                                '-'
+                              ) : (
+                                <span className={st.isAccumulatedOver ? 'text-red-600' : ''}>
+                                  {formatLeaveDays(st.remAccumulated)}/{formatLeaveDays(entry.accumulated)}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="border-b px-2 py-1">
+                              <div className="flex items-center justify-between gap-1 flex-wrap">
+                                <div className="flex items-center gap-1 flex-wrap text-[10px]">
+                                  {st.specialCounts.tokkyu > 0 || entry.specialAllowances.tokkyu !== null ? (
+                                    <span className="px-1 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                                      特:{formatLeaveDays(st.specialCounts.tokkyu)}
+                                      {entry.specialAllowances.tokkyu !== null ? `/${formatLeaveDays(entry.specialAllowances.tokkyu)}` : ''}
+                                    </span>
+                                  ) : null}
+                                  {st.specialCounts.einen > 0 || entry.specialAllowances.einen !== null ? (
+                                    <span className="px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">
+                                      永:{formatLeaveDays(st.specialCounts.einen)}
+                                      {entry.specialAllowances.einen !== null ? `/${formatLeaveDays(entry.specialAllowances.einen)}` : ''}
+                                    </span>
+                                  ) : null}
+                                  {st.specialCounts.refresh > 0 || entry.specialAllowances.refresh !== null ? (
+                                    <span className="px-1 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                                      リ:{formatLeaveDays(st.specialCounts.refresh)}
+                                      {entry.specialAllowances.refresh !== null ? `/${formatLeaveDays(entry.specialAllowances.refresh)}` : ''}
+                                    </span>
+                                  ) : null}
+                                  {st.specialCounts.travel > 0 || entry.specialAllowances.travel !== null ? (
+                                    <span className="px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                                      旅:{formatLeaveDays(st.specialCounts.travel)}
+                                      {entry.specialAllowances.travel !== null ? `/${formatLeaveDays(entry.specialAllowances.travel)}` : ''}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {isEditable && !isExcluded && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSpecialEditStaffId(isSpecialOpen ? null : staff.id)}
+                                    className="px-1.5 py-0.5 rounded border border-gray-300 bg-white hover:bg-gray-100 text-[10px] font-bold text-gray-600 shrink-0"
+                                  >
+                                    {isSpecialOpen ? '閉じる' : '枠設定'}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* 付与プリセット選択インライン行 */}
+                          {isPresetOpen && isEditable && (
+                            <tr className="bg-indigo-50/70">
+                              <td colSpan={11} className="border-b px-4 py-2.5 text-xs space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-bold text-indigo-900">
+                                    {staff.name}さんの今年度付与日数をプリセットから選択
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPresetPickerStaffId(null)}
+                                    className="text-xs text-gray-500 hover:text-gray-800"
+                                  >
+                                    閉じる
+                                  </button>
+                                </div>
+                                {entry.scope === 'fulltime' ? (
+                                  <div className="flex flex-wrap gap-2">
+                                    {REGULAR_GRANT_PRESETS.map((p) => (
+                                      <button
+                                        key={p.label}
+                                        type="button"
+                                        onClick={() => {
+                                          updateDraftEntry(staff.id, { granted: p.days });
+                                          setPresetPickerStaffId(null);
+                                        }}
+                                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-600 hover:text-white border border-indigo-300 font-bold text-indigo-900 transition"
+                                      >
+                                        {p.label}：{p.days}日
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="overflow-x-auto">
+                                    <table className="border-collapse text-[11px] bg-white border border-indigo-200">
+                                      <thead>
+                                        <tr className="bg-indigo-100/70">
+                                          <th className="border border-indigo-200 px-2 py-1 text-left">パート区分</th>
+                                          {PARTTIME_TENURE_LABELS.map((lbl) => (
+                                            <th key={lbl} className="border border-indigo-200 px-2 py-1 text-center">
+                                              {lbl}
+                                            </th>
+                                          ))}
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {PARTTIME_GRANT_PRESETS.map((row) => (
+                                          <tr key={row.id}>
+                                            <td className="border border-indigo-200 px-2 py-1 font-medium text-gray-700">
+                                              {row.label}
+                                            </td>
+                                            {row.days.map((d, idx) => (
+                                              <td key={idx} className="border border-indigo-200 p-0.5 text-center">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    updateDraftEntry(staff.id, { granted: d });
+                                                    setPresetPickerStaffId(null);
+                                                  }}
+                                                  className="w-full py-1 px-2 rounded hover:bg-indigo-600 hover:text-white font-bold text-indigo-900 transition"
+                                                >
+                                                  {d}
+                                                </button>
+                                              </td>
+                                            ))}
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+
+                          {/* 特別休暇付与枠＆備考インライン編集行 */}
+                          {isSpecialOpen && isEditable && (
+                            <tr className="bg-emerald-50/50">
+                              <td colSpan={11} className="border-b px-4 py-2.5 text-xs">
+                                <div className="flex flex-wrap items-center gap-3">
+                                  <span className="font-bold text-emerald-900">{staff.name} 特別休暇 付与枠（空欄は枠なし）:</span>
+                                  {[
+                                    { key: 'tokkyu', label: '特休(子看等)' },
+                                    { key: 'einen', label: '永年休' },
+                                    { key: 'refresh', label: 'リフレ' },
+                                    { key: 'travel', label: '旅行' },
+                                  ].map(({ key, label }) => (
+                                    <label key={key} className="flex items-center gap-1">
+                                      <span className="text-gray-700 font-bold">{label}</span>
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        min="0"
+                                        max="30"
+                                        placeholder="未設定"
+                                        value={entry.specialAllowances?.[key] ?? ''}
+                                        onChange={(e) => {
+                                          const rawVal = e.target.value;
+                                          updateDraftEntry(staff.id, (cur) => ({
+                                            ...cur,
+                                            specialAllowances: {
+                                              ...(cur.specialAllowances || {}),
+                                              [key]: rawVal === '' ? null : Number(rawVal),
+                                            },
+                                          }));
+                                        }}
+                                        className="w-16 border border-gray-300 rounded px-1.5 py-0.5 text-right bg-white font-bold"
+                                      />
+                                    </label>
+                                  ))}
+                                  <label className="flex items-center gap-1 flex-1 min-w-[180px]">
+                                    <span className="text-gray-700 font-bold shrink-0">備考</span>
+                                    <input
+                                      type="text"
+                                      value={entry.note || ''}
+                                      onChange={(e) => updateDraftEntry(staff.id, { note: e.target.value })}
+                                      placeholder="例: 1月入職のためリフレ対象外"
+                                      className="flex-1 border border-gray-300 rounded px-2 py-0.5 bg-white"
+                                    />
+                                  </label>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* タブ2：個人台帳・印刷 */}
+          {activeTab === 'sheet' && (
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="px-4 py-2.5 bg-gray-50 border-b flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={selectedSheetIdx <= 0}
+                    onClick={() => {
+                      if (selectedSheetIdx > 0) setSelectedStaffId(sheetStaffOrder[selectedSheetIdx - 1].id);
+                    }}
+                    className="p-1.5 rounded border border-gray-300 bg-white hover:bg-gray-100 disabled:opacity-35"
+                    title="前の職員"
+                  >
+                    <ChevronLeft size={15} />
+                  </button>
+                  <select
+                    value={selectedStaff?.id || ''}
+                    onChange={(e) => setSelectedStaffId(e.target.value)}
+                    className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm font-bold bg-white min-w-[160px]"
+                  >
+                    {sheetStaffOrder.map((s) => {
+                      const st = summary.byStaff[s.id];
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {s.name}（残 {st ? formatLeaveDays(st.regularRem) : '-'}/{st ? formatLeaveDays(st.regularTotal) : '-'}）
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={selectedSheetIdx < 0 || selectedSheetIdx >= sheetStaffOrder.length - 1}
+                    onClick={() => {
+                      if (selectedSheetIdx >= 0 && selectedSheetIdx < sheetStaffOrder.length - 1) {
+                        setSelectedStaffId(sheetStaffOrder[selectedSheetIdx + 1].id);
+                      }
+                    }}
+                    className="p-1.5 rounded border border-gray-300 bg-white hover:bg-gray-100 disabled:opacity-35"
+                    title="次の職員"
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={!selectedStaff}
+                    onClick={() => handleTriggerPrint('single')}
+                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-gray-100 text-gray-800 border border-gray-300 font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
+                  >
+                    <Printer size={14} />
+                    <span>この1名をA4印刷</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={managedStaffList.length === 0}
+                    onClick={() => handleTriggerPrint('all')}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition"
+                  >
+                    <Printer size={14} />
+                    <span>全員を一括印刷（A4縦・2名/頁）</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-auto p-4 bg-gray-100">
+                {selectedStaff ? (
+                  <div className="max-w-4xl mx-auto space-y-3">
+                    {renderStaffLedgerCard(selectedStaff, false)}
+                    <p className="text-[11px] text-gray-500 text-center">
+                      ※シフト表の入力（4月〜翌3月）および「一覧・付与設定」タブの値がリアルタイムに反映されています。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="p-8 text-center text-gray-500 text-sm">表示対象の職員がいません。</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* A4 印刷専用シート（通常表示時は hidden、印刷時のみ block） */}
+      <div id="leave-ledger-print-root" className="hidden bg-white">
+        {printPages.map((pair, pageIdx) => (
+          <div key={pageIdx} className="leave-print-page space-y-4">
+            <div className="flex items-center justify-between text-[10px] text-gray-600 border-b border-gray-300 pb-0.5">
+              <span className="font-bold">
+                {fiscalYear}年度 年間休暇管理簿（{fiscalYear}年4月〜{fiscalYear + 1}年3月）
+              </span>
+              <span>
+                {pageIdx + 1} / {printPages.length} ページ
+              </span>
+            </div>
+            {pair.map((stf) => (
+              <div key={stf.id}>{renderStaffLedgerCard(stf, true)}</div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}

@@ -1,14 +1,25 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, RefreshCw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp } from 'lucide-react';
+import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, RefreshCw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen } from 'lucide-react';
 import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport';
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
 import { validateShiftCode, migrateMasterDataShiftCode, migrateScheduleDocShiftCode } from './utils/shiftCodeMigration';
+import {
+  formatLeaveDays,
+  roundHalf,
+  getFiscalYear,
+  getFiscalYearMonths,
+  SPECIAL_LEAVE_TYPES,
+  resolveShiftLeaveConfig,
+  resolveCellLeaveEffect,
+  computeFiscalYearLeaveSummary,
+} from './utils/leaveLedger';
 import { WheelTimeInput, WheelDurationInput } from './components/WheelTimePicker';
 import AnnualSundayBellModal from './components/AnnualSundayBellModal';
+import LeaveLedgerModal from './components/LeaveLedgerModal';
 import { buildUndoHistoryKey, loadUndoHistory, saveUndoHistory, deleteUndoHistory, clearAllUndoHistories } from './utils/undoHistoryStorage';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs } from 'firebase/firestore';
+import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
 // ------------------------------------------------------------------
@@ -688,34 +699,6 @@ const getRoleTotalTargetInfo = (taskDef, categoryDefs = {}) => {
           ? `要${mwfTotal}`
           : `要:月水金${mwfTotal}/火木土${ttsTotal}`,
   };
-};
-
-// 年間の有休（年休・有給）に該当するシフト定義かどうかを判定
-const isAnnualPaidLeaveShiftDef = (def, categoryDefs = {}) => {
-  if (!def) return false;
-  if (getEffectiveShiftType(def, categoryDefs) !== 'shift') return false;
-  const lbl = String(def.label || '').trim();
-  if (lbl.includes('年休') || lbl.includes('有休') || lbl.includes('有給') || lbl === '有' || lbl === '年') {
-    return true;
-  }
-  if (def.code === 'Y' && getCategoryKindById(def.category, categoryDefs) === 'off') {
-    return true;
-  }
-  return false;
-};
-
-// 振休（振替休日・代休）に該当するシフト定義かどうかを判定
-const isFurikyuShiftDef = (def, categoryDefs = {}) => {
-  if (!def) return false;
-  if (getEffectiveShiftType(def, categoryDefs) !== 'shift') return false;
-  const lbl = String(def.label || '').trim();
-  if (lbl.includes('振休') || lbl.includes('代休') || lbl === '振' || lbl === '代') {
-    return true;
-  }
-  if (def.code === 'H' && getCategoryKindById(def.category, categoryDefs) === 'off') {
-    return true;
-  }
-  return false;
 };
 
 const isLeaderHighlightTargetFacility = (cat) => {
@@ -2157,8 +2140,11 @@ export default function WorkScheduleApp() {
   const [taskData, setTaskData] = useState({});
   const [bellData, setBellData] = useState({}); // カテゴリ1: 緊急待機番(ベル)のタスク欄背景色フラグ
   const [leaderData, setLeaderData] = useState({}); // カテゴリ1: 3クールにリーダー不在時などの手動リーダー背景色フラグ
+  const [halfDayModes, setHalfDayModes] = useState({}); // 半日出勤シフトの扱い切替 ('paid' | 'furikyu_use' | 'furikyu_earn')
   const [userInputs, setUserInputs] = useState({}); // ★追加：個人が入力した箇所を記憶するリスト
   const [isScheduleFinalized, setIsScheduleFinalized] = useState(false); // ★追加：当月シフトの確定（公開）フラグ
+  const [fiscalYearSchedulesById, setFiscalYearSchedulesById] = useState({}); // 年度横断（4月〜翌3月）スケジュールキャッシュ
+  const [fiscalYearLedgerDoc, setFiscalYearLedgerDoc] = useState(null); // 当該年度の年休付与マスタ (leaveLedgers/fy_{fy})
 
   const [changeLogs, setChangeLogs] = useState([]); // ★追加：変更ログ用
   // カテゴリ3(B案): 確定後（締切後）の勤務交換(A⇔B)・休み変更申請リスト
@@ -2199,6 +2185,8 @@ export default function WorkScheduleApp() {
   const [showPrintModal, setShowPrintModal] = useState(false);
   // 年間日曜待機番予定表モーダル用状態
   const [showAnnualBellModal, setShowAnnualBellModal] = useState(false);
+  // 年間休暇管理簿モーダル用状態
+  const [showLeaveLedgerModal, setShowLeaveLedgerModal] = useState(false);
   const [printPaperSize, setPrintPaperSize] = useState('A4');
   const [printOrientation, setPrintOrientation] = useState('portrait');
   const [printFitMode, setPrintFitMode] = useState('auto'); // 'auto' | 'manual'
@@ -2493,6 +2481,7 @@ export default function WorkScheduleApp() {
     setTaskData({});
     setBellData({});
     setLeaderData({});
+    setHalfDayModes({});
     setUserInputs({});
     setChangeRequests([]);
     setIsScheduleFinalized(false);
@@ -2512,6 +2501,7 @@ export default function WorkScheduleApp() {
           setTaskData(data.tasks || {});
           setBellData(data.bells || {});
           setLeaderData(data.leaders || {});
+          setHalfDayModes(data.halfDayModes || {});
           setUserInputs(data.userInputs || {}); // ★追加: 保護リストを読み込む
           setChangeRequests(Array.isArray(data.changeRequests) ? data.changeRequests : []);
           setIsScheduleFinalized(Boolean(data.isFinalized));
@@ -2520,6 +2510,7 @@ export default function WorkScheduleApp() {
           setTaskData({});
           setBellData({});
           setLeaderData({});
+          setHalfDayModes({});
           setUserInputs({});
           setChangeRequests([]);
           setIsScheduleFinalized(false);
@@ -2557,6 +2548,50 @@ export default function WorkScheduleApp() {
     };
   }, [authUser, year, month]);
 
+  // 年度横断（4月〜翌3月）の年休付与マスタ購読＆12ヶ月スケジュール読込
+  const activeFiscalYear = getFiscalYear(year, month);
+  useEffect(() => {
+    if (!authUser) return;
+    let cancelled = false;
+    const ledgerDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${activeFiscalYear}`);
+    const unsubLedger = onSnapshot(
+      ledgerDocRef,
+      (snap) => {
+        if (cancelled) return;
+        setFiscalYearLedgerDoc(snap.exists() ? snap.data() : null);
+      },
+      (err) => {
+        console.error('Leave ledger load error:', err);
+      }
+    );
+
+    const fyMonths = getFiscalYearMonths(activeFiscalYear);
+    Promise.all(
+      fyMonths.map(({ scheduleId }) =>
+        getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId))
+          .then((snap) => ({ scheduleId, data: snap.exists() ? snap.data() : null }))
+          .catch(() => ({ scheduleId, data: null }))
+      )
+    ).then((results) => {
+      if (cancelled) return;
+      const nextMap = {};
+      results.forEach(({ scheduleId, data }) => {
+        if (data) {
+          nextMap[scheduleId] = {
+            shifts: data.shifts || {},
+            halfDayModes: data.halfDayModes || {},
+          };
+        }
+      });
+      setFiscalYearSchedulesById(nextMap);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubLedger();
+    };
+  }, [authUser, activeFiscalYear]);
+
   // ★追加：変更ログを監視・取得する処理
   useEffect(() => {
     if (!authUser) return;
@@ -2576,14 +2611,15 @@ export default function WorkScheduleApp() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [aiMessages]);
 
-// ★引数に newUserInputs / newBells / newLeaders / newChangeRequests を追加し、デフォルト値として現在の状態を維持します
+// ★引数に newUserInputs / newBells / newLeaders / newChangeRequests / newHalfDayModes を追加し、デフォルト値として現在の状態を維持します
   const saveSchedule = async (
     newShifts,
     newTasks,
     newUserInputs = userInputs,
     newBells = bellData,
     newLeaders = leaderData,
-    newChangeRequests = changeRequests
+    newChangeRequests = changeRequests,
+    newHalfDayModes = halfDayModes
   ) => {
     if (!authUser) return;
     const scheduleId = `schedule_${year}_${month}`;
@@ -2592,7 +2628,7 @@ export default function WorkScheduleApp() {
     const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
     
     try {
-      // ★ userInputs / bells / leaders / changeRequests も一緒に保存します
+      // ★ userInputs / bells / leaders / changeRequests / halfDayModes も一緒に保存します
       await updateDoc(scheduleDocRef, {
         shifts: newShifts,
         tasks: newTasks,
@@ -2600,6 +2636,7 @@ export default function WorkScheduleApp() {
         bells: newBells,
         leaders: newLeaders,
         changeRequests: newChangeRequests,
+        halfDayModes: newHalfDayModes,
       });
     } catch (e) {
       if (e.code === 'not-found') {
@@ -2610,6 +2647,7 @@ export default function WorkScheduleApp() {
           bells: newBells,
           leaders: newLeaders,
           changeRequests: newChangeRequests,
+          halfDayModes: newHalfDayModes,
           isFinalized: isScheduleFinalized,
         });
       } else {
@@ -3683,6 +3721,26 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         }
       }
 
+      // シフトクリアまたは半日出勤シフト以外への変更時は halfDayModes の該当セルも自動解除
+      let nextHalfDayModes = halfDayModes;
+      if (halfDayModes[staffId]?.[day]) {
+        const nextDefForHalf = toolCode ? shiftDefs[toolCode] : null;
+        const nextLeaveCfg = resolveShiftLeaveConfig(nextDefForHalf, categoryDefs, {
+          getEffectiveShiftType,
+          getCategoryKindById,
+          isKoushutsuShiftDef,
+          isNonWorkOrKoushutsuShiftDef,
+        });
+        if (!nextLeaveCfg.isHalfWorkShift) {
+          nextHalfDayModes = { ...halfDayModes };
+          const staffH = { ...(nextHalfDayModes[staffId] || {}) };
+          delete staffH[day];
+          if (Object.keys(staffH).length > 0) nextHalfDayModes[staffId] = staffH;
+          else delete nextHalfDayModes[staffId];
+          setHalfDayModes(nextHalfDayModes);
+        }
+      }
+
       if (hasAnyUserInputMetadata(entry)) {
         nextUserInputs[staffId][day] = entry;
       } else {
@@ -3691,7 +3749,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
 
       setShiftData(nextShifts);
       setUserInputs(nextUserInputs); // ★追加
-      saveSchedule(nextShifts, taskData, nextUserInputs, bellData, nextLeaders); // ★引数追加
+      saveSchedule(nextShifts, taskData, nextUserInputs, bellData, nextLeaders, changeRequests, nextHalfDayModes); // ★引数追加
     } else {
       if (appUser.role === 'admin') {
         const changedTask = (toolCode || null) !== (currentTaskBefore || null);
@@ -3876,6 +3934,46 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     setLeaderData(nextLeaders);
     setUserInputs(nextUserInputs);
     saveSchedule(shiftData, taskData, nextUserInputs, bellData, nextLeaders);
+  };
+
+  // 半日出勤シフト（E/H/O/Z1等）の「年(半年休) / 振(半振休) / 振休発生(+0.5)」切替ハンドラ
+  const handleSetHalfDayMode = (staffId, day, nextMode) => {
+    if (!appUser || appUser.role !== 'admin') return;
+    if (isSunday(year, month, day)) return;
+    const code = shiftData[staffId]?.[day];
+    const def = code ? shiftDefs[code] : null;
+    const cfg = resolveShiftLeaveConfig(def, categoryDefs, {
+      getEffectiveShiftType,
+      getCategoryKindById,
+      isKoushutsuShiftDef,
+      isNonWorkOrKoushutsuShiftDef,
+    });
+    if (!cfg.isHalfWorkShift) return;
+
+    const isHol = isHoliday(year, month, day, clinicClosedDays);
+    const defaultMode = isHol ? 'furikyu_earn' : 'paid';
+    const targetStaff = staffList.find(s => s.id === staffId);
+    const modeLabel = (m) => (m === 'furikyu_use' ? '振休(-0.5)' : m === 'furikyu_earn' ? '振休発生(+0.5)' : '年休(-0.5)');
+    const prevMode = halfDayModes[staffId]?.[day] || defaultMode;
+    if (prevMode === nextMode) return;
+
+    recordAdminUndoSnapshot(null, {
+      label: `${targetStaff?.name || '職員'}（${month}/${day}）半日扱い切替`,
+      detail: `${modeLabel(prevMode)} → ${modeLabel(nextMode)}`,
+    });
+
+    const nextHalfModes = { ...halfDayModes };
+    const staffMap = { ...(nextHalfModes[staffId] || {}) };
+    if (nextMode === defaultMode) {
+      delete staffMap[day];
+    } else {
+      staffMap[day] = nextMode;
+    }
+    if (Object.keys(staffMap).length > 0) nextHalfModes[staffId] = staffMap;
+    else delete nextHalfModes[staffId];
+
+    setHalfDayModes(nextHalfModes);
+    saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, changeRequests, nextHalfModes);
   };
 
   const handleCellClick = (e, staffId, day, type) => {
@@ -4415,6 +4513,12 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         effType === 'shift' && catKind === 'off'
           ? resolveOffSubType(target, categoryDefs) || 'regular_off'
           : target.offSubType,
+      ...resolveShiftLeaveConfig(target, categoryDefs, {
+        getEffectiveShiftType,
+        getCategoryKindById,
+        isKoushutsuShiftDef,
+        isNonWorkOrKoushutsuShiftDef,
+      }),
       facilityTargets: getRoleFacilityTargets(target, categoryDefs),
       originalCode: code,
     });
@@ -4473,6 +4577,10 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         delete cleanShift.offSubType;
       }
       delete cleanShift.facilityTargets;
+      cleanShift.isHalfWorkShift = Boolean(cleanShift.isHalfWorkShift);
+      cleanShift.paidLeaveDays = Number(cleanShift.paidLeaveDays) || 0;
+      cleanShift.furikyuUseDays = Number(cleanShift.furikyuUseDays) || 0;
+      cleanShift.specialLeaveType = cleanShift.specialLeaveType || '';
     } else {
       const normalizedTargets = getRoleFacilityTargets(cleanShift, categoryDefs);
       if (Object.keys(normalizedTargets).length > 0) {
@@ -4482,6 +4590,10 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       }
       delete cleanShift.shiftSlot;
       delete cleanShift.offSubType;
+      delete cleanShift.isHalfWorkShift;
+      delete cleanShift.paidLeaveDays;
+      delete cleanShift.furikyuUseDays;
+      delete cleanShift.specialLeaveType;
     }
 
     const prevDef = oldCode ? newDefs[oldCode] : newDefs[nextCode];
@@ -10064,47 +10176,111 @@ ${messageText}`;
     return Array.isArray(adminSettings.clinicClosedDays) ? adminSettings.clinicClosedDays : [];
   }, [adminSettings.clinicClosedDays]);
 
-  // 各職員の当月における祝日・休診日（年末年始等）出勤による振休発生数と振休取得数・残数を集計
+  // 休暇集計ユーティリティ共通ヘルパー
+  const leaveCalcHelpers = useMemo(
+    () => ({
+      getEffectiveShiftType,
+      getCategoryKindById,
+      isKoushutsuShiftDef,
+      isNonWorkOrKoushutsuShiftDef,
+      getDaysInMonth,
+      isSunday,
+      isHoliday,
+    }),
+    []
+  );
+
+  // 当月を含む当該年度12ヶ月スケジュール（当月分はリアルタイム編集中ステートで上書きマージ）
+  const mergedFiscalYearSchedulesById = useMemo(() => {
+    const currentId = `schedule_${year}_${month}`;
+    const base = { ...fiscalYearSchedulesById };
+    if (loadedScheduleId === currentId) {
+      base[currentId] = {
+        shifts: shiftData,
+        halfDayModes,
+      };
+    }
+    return base;
+  }, [fiscalYearSchedulesById, year, month, loadedScheduleId, shiftData, halfDayModes]);
+
+  // 年度横断（4月〜翌3月）の職員別 年休・積立・特休集計
+  const fiscalYearLeaveSummary = useMemo(
+    () =>
+      computeFiscalYearLeaveSummary({
+        fiscalYear: activeFiscalYear,
+        staffList,
+        schedulesById: mergedFiscalYearSchedulesById,
+        ledgerDoc: fiscalYearLedgerDoc,
+        shiftDefs,
+        categoryDefs,
+        clinicClosedDays,
+        helpers: leaveCalcHelpers,
+      }),
+    [
+      activeFiscalYear,
+      staffList,
+      mergedFiscalYearSchedulesById,
+      fiscalYearLedgerDoc,
+      shiftDefs,
+      categoryDefs,
+      clinicClosedDays,
+      leaveCalcHelpers,
+    ]
+  );
+
+  // 各職員の当月における祝日・休診日出勤による振休発生数と振休取得数・残数を0.5日単位で集計
   const staffFurikyuStats = useMemo(() => {
     const result = {};
     staffList.forEach(staff => {
-      const workedHolidayDays = [];
-      const usedFurikyuDays = [];
+      const workedHolidayEntries = [];
+      const usedFurikyuEntries = [];
+      let earned = 0;
+      let used = 0;
       daysArray.forEach(day => {
         if (isSunday(year, month, day)) return;
         const code = shiftData[staff.id]?.[day];
         const def = code ? shiftDefs[code] : null;
         if (!def || getEffectiveShiftType(def, categoryDefs) !== 'shift') return;
         const isHolOrClosed = isHoliday(year, month, day, clinicClosedDays);
-        if (isHolOrClosed && !isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) {
-          workedHolidayDays.push(day);
+        const eff = resolveCellLeaveEffect({
+          shiftDef: def,
+          categoryDefs,
+          isHolidayOrClosed: isHolOrClosed,
+          isSunday: false,
+          halfDayMode: halfDayModes[staff.id]?.[day] || null,
+          helpers: leaveCalcHelpers,
+        });
+        if (eff.furikyuEarned > 0) {
+          earned = roundHalf(earned + eff.furikyuEarned);
+          workedHolidayEntries.push(
+            eff.furikyuEarned === 0.5 ? `${month}/${day}(0.5)` : `${month}/${day}`
+          );
         }
-        if (isFurikyuShiftDef(def, categoryDefs)) {
-          usedFurikyuDays.push(day);
+        if (eff.furikyuUsed > 0) {
+          used = roundHalf(used + eff.furikyuUsed);
+          usedFurikyuEntries.push(
+            eff.furikyuUsed === 0.5 ? `${month}/${day}(0.5)` : `${month}/${day}`
+          );
         }
       });
-      const earned = workedHolidayDays.length;
-      const used = usedFurikyuDays.length;
-      const rem = Math.max(0, earned - used);
+      const rem = roundHalf(Math.max(0, earned - used));
       const isOver = used > earned;
-      const workedStr = workedHolidayDays.map(d => `${month}/${d}`).join(', ');
-      const usedStr = usedFurikyuDays.map(d => `${month}/${d}`).join(', ');
+      const workedStr = workedHolidayEntries.join(', ');
+      const usedStr = usedFurikyuEntries.join(', ');
       const tooltip =
         earned === 0 && used === 0
           ? '当月の祝日・休診日出勤および振休取得はありません'
-          : `祝日・休診日出勤: ${earned}回${workedStr ? `（${workedStr}）` : ''} / 振休取得: ${used}回${usedStr ? `（${usedStr}）` : ''} / 残: ${rem}回${isOver ? `（${used - earned}回超過）` : ''}`;
+          : `振休発生: ${formatLeaveDays(earned)}日${workedStr ? `（${workedStr}）` : ''} / 振休消化: ${formatLeaveDays(used)}日${usedStr ? `（${usedStr}）` : ''} / 残: ${formatLeaveDays(rem)}日${isOver ? `（${formatLeaveDays(used - earned)}日超過）` : ''}`;
       result[staff.id] = {
         earned,
         used,
         rem,
         isOver,
-        workedHolidayDays,
-        usedFurikyuDays,
         tooltip,
       };
     });
     return result;
-  }, [staffList, daysArray, year, month, shiftData, shiftDefs, categoryDefs, clinicClosedDays]);
+  }, [staffList, daysArray, year, month, shiftData, halfDayModes, shiftDefs, categoryDefs, clinicClosedDays, leaveCalcHelpers]);
 
   const hasKoushutsuShiftDef = useMemo(() => {
     return Object.values(shiftDefs).some(s => isKoushutsuShiftDef(s, categoryDefs));
@@ -10867,6 +11043,7 @@ ${messageText}`;
     userInputs: JSON.parse(JSON.stringify(snap?.userInputs || {})),
     bells: JSON.parse(JSON.stringify(snap?.bells || {})),
     leaders: JSON.parse(JSON.stringify(snap?.leaders || {})),
+    halfDayModes: JSON.parse(JSON.stringify(snap?.halfDayModes || {})),
   });
 
   useEffect(() => {
@@ -10876,8 +11053,9 @@ ${messageText}`;
       userInputs,
       bells: bellData,
       leaders: leaderData,
+      halfDayModes,
     };
-  }, [shiftData, taskData, userInputs, bellData, leaderData]);
+  }, [shiftData, taskData, userInputs, bellData, leaderData, halfDayModes]);
 
   const commitUndoHistory = (nextHistory) => {
     undoHistoryRef.current = nextHistory;
@@ -10963,7 +11141,8 @@ ${messageText}`;
     setUserInputs(restored.userInputs);
     setBellData(restored.bells);
     setLeaderData(restored.leaders);
-    saveSchedule(restored.shifts, restored.tasks, restored.userInputs, restored.bells, restored.leaders);
+    setHalfDayModes(restored.halfDayModes || {});
+    saveSchedule(restored.shifts, restored.tasks, restored.userInputs, restored.bells, restored.leaders, changeRequests, restored.halfDayModes || {});
   };
 
   const handleUndoSchedule = () => {
@@ -11234,6 +11413,7 @@ ${messageText}`;
       showTargetCountModal ||
       showPrintModal ||
       showAnnualBellModal ||
+      showLeaveLedgerModal ||
       showUndoHistoryModal ||
       showSettingsModal ||
       showAutoFillModal ||
@@ -11741,6 +11921,17 @@ ${messageText}`;
                   const reqTaskCode = printShowMarks ? getUserRequestedTask(staff.id, day) : null;
                   const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                   const teamShiftLock = printShowMarks ? getTeamLockedShiftSource(staff.id, day) : null;
+                  const printHalfEffect = shift
+                    ? resolveCellLeaveEffect({
+                        shiftDef: shift,
+                        categoryDefs,
+                        isHolidayOrClosed: isHoliday(year, month, day, clinicClosedDays),
+                        isSunday: isSun,
+                        halfDayMode: halfDayModes[staff.id]?.[day] || null,
+                        helpers: leaveCalcHelpers,
+                      })
+                    : null;
+                  const showPrintHalfFuri = Boolean(printHalfEffect?.isExplicitFurikyuHalfUse);
                   const shiftBg = autoShiftHighlight
                     ? autoShiftHighlight.bgClass
                     : isSun
@@ -11768,6 +11959,11 @@ ${messageText}`;
                           {shift ? (
                             <span className={`font-bold text-[10px] leading-none ${shift.text}`}>{shift.label}</span>
                           ) : null}
+                          {showPrintHalfFuri && (
+                            <span className="absolute bottom-0 right-0 px-[1.5px] rounded-tl bg-amber-100 text-amber-800 border-l border-t border-amber-300 text-[6.5px] font-extrabold leading-none">
+                              振
+                            </span>
+                          )}
                         </div>
                         <div className={`relative h-[16px] flex items-center justify-center ${taskBg}`}>
                           {printShowMarks && reqTaskCode && (
@@ -11840,7 +12036,7 @@ ${messageText}`;
   return (
     <>
       <div
-        className={`flex flex-col h-screen bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal ? 'print:hidden' : ''}`}
+        className={`flex flex-col h-screen bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal || showLeaveLedgerModal ? 'print:hidden' : ''}`}
         onClick={() => {
           if (popupJustDraggedRef.current) {
             popupJustDraggedRef.current = false;
@@ -12079,6 +12275,18 @@ ${messageText}`;
                  className="flex items-center justify-center w-9 h-9 bg-orange-50 hover:bg-orange-100 text-orange-700 rounded transition font-bold border border-orange-300 shadow-sm shrink-0"
                >
                  <Bell size={17} />
+               </button>
+               <button
+                 type="button"
+                 onClick={() => { hideHeaderTooltip(); setShowLeaveLedgerModal(true); }}
+                 onMouseEnter={(e) => showHeaderTooltip(e, `${activeFiscalYear}年度 年間休暇管理簿（年休付与・残数・A4印刷）`)}
+                 onMouseLeave={hideHeaderTooltip}
+                 onFocus={(e) => showHeaderTooltip(e, `${activeFiscalYear}年度 年間休暇管理簿（年休付与・残数・A4印刷）`)}
+                 onBlur={hideHeaderTooltip}
+                 aria-label="年間休暇管理簿"
+                 className="flex items-center justify-center w-9 h-9 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded transition font-bold border border-emerald-300 shadow-sm shrink-0"
+               >
+                 <BookOpen size={17} />
                </button>
              </>
            ) : (
@@ -12731,6 +12939,19 @@ ${messageText}`;
                       const furikyuStat = staffFurikyuStats[staff.id] || { earned: 0, used: 0, rem: 0, isOver: false, tooltip: '' };
                       const isFurikyuTarget = staff.jobTitle !== 'パート' && staff.jobTitle !== '顧問';
                       const showFurikyuBadge = isFurikyuTarget && (furikyuStat.earned > 0 || furikyuStat.used > 0);
+                      const leaveStat = fiscalYearLeaveSummary.byStaff[staff.id] || null;
+                      const showPaidLeaveBadge = Boolean(leaveStat && leaveStat.entry.scope !== 'excluded');
+                      const dailyHalfEffect = sDef
+                        ? resolveCellLeaveEffect({
+                            shiftDef: sDef,
+                            categoryDefs,
+                            isHolidayOrClosed: isHoliday(year, month, d, clinicClosedDays),
+                            isSunday: isSun,
+                            halfDayMode: halfDayModes[staff.id]?.[d] || null,
+                            helpers: leaveCalcHelpers,
+                          })
+                        : null;
+                      const showDailyHalfFuri = Boolean(dailyHalfEffect?.isExplicitFurikyuHalfUse);
                       const partContractBadge = getPartTimeWeeklyContractRange(staff);
 
                       return (
@@ -12781,6 +13002,18 @@ ${messageText}`;
                                   {`3ｸｰﾙ:${remCool3Count}/${cool3Badge.rangeText}`}
                                 </span>
                               )}
+                              {appUser.role === 'admin' && showPaidLeaveBadge && (
+                                <span
+                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                    leaveStat.isRegularOver
+                                      ? 'bg-red-50 text-red-700 border-red-300'
+                                      : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  }`}
+                                  title={leaveStat.tooltip}
+                                >
+                                  {`有休:${formatLeaveDays(leaveStat.regularRem)}/${formatLeaveDays(leaveStat.regularTotal)}`}
+                                </span>
+                              )}
                               {appUser.role === 'admin' && showFurikyuBadge && (
                                 <span
                                   className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
@@ -12792,7 +13025,7 @@ ${messageText}`;
                                   }`}
                                   title={furikyuStat.tooltip}
                                 >
-                                  {`振休:${furikyuStat.rem}/${furikyuStat.earned}`}
+                                  {`振休:${formatLeaveDays(furikyuStat.rem)}/${formatLeaveDays(furikyuStat.earned)}`}
                                 </span>
                               )}
                               {appUser.role === 'admin' && partContractBadge && (
@@ -12913,6 +13146,14 @@ ${messageText}`;
                               <span className={sDef ? sDef.text : 'text-gray-400 font-normal text-[10px]'}>
                                 {sDef ? sDef.label : appUser.role === 'admin' ? '未割当' : '-'}
                               </span>
+                              {showDailyHalfFuri && (
+                                <span
+                                  className="absolute bottom-[1px] right-[1px] px-[2px] rounded bg-amber-100 text-amber-800 border border-amber-300 text-[7.5px] font-extrabold leading-none pointer-events-none"
+                                  title="半日出勤＋半日振休消化（-0.5日）"
+                                >
+                                  振
+                                </span>
+                              )}
                             </button>
 
                             {/* タスク（業務）表示・変更ボタン（管理固定・本人入力アイコン付き） */}
@@ -13740,6 +13981,17 @@ ${messageText}`;
                             const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                             const teamShiftLock = appUser.role === 'admin' ? getTeamLockedShiftSource(staff.id, day) : null;
                             const isSun = isSunday(year, month, day);
+                            const monthlyHalfEffect = shift
+                              ? resolveCellLeaveEffect({
+                                  shiftDef: shift,
+                                  categoryDefs,
+                                  isHolidayOrClosed: isHoliday(year, month, day, clinicClosedDays),
+                                  isSunday: isSun,
+                                  halfDayMode: halfDayModes[staff.id]?.[day] || null,
+                                  helpers: leaveCalcHelpers,
+                                })
+                              : null;
+                            const showMonthlyHalfFuri = Boolean(monthlyHalfEffect?.isExplicitFurikyuHalfUse);
                             const isTaskEditable = (!isSun && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id))) || (isSun && appUser.role === 'admin');
                             const isShiftEditable = (!isSun || hasKoushutsuShiftDef) && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id));
                             
@@ -13851,6 +14103,14 @@ ${messageText}`;
                                         {shift.label}
                                       </span>
                                     ) : null}
+                                    {showMonthlyHalfFuri && (
+                                      <span
+                                        className="absolute bottom-[1px] right-[1px] px-[2px] rounded bg-amber-100 text-amber-800 border border-amber-300 text-[7.5px] font-extrabold leading-none pointer-events-none"
+                                        title="半日出勤＋半日振休消化（-0.5日）"
+                                      >
+                                        振
+                                      </span>
+                                    )}
                                   </div>
                                   
                                   {/* タスク表示部分(下段) */}
@@ -14249,24 +14509,22 @@ ${messageText}`;
                 );
                 const maxStreakPopup = Number(adminSettings.maxConsecutiveWorkDays) || 5;
 
-                // 3クール残数/可能数 ＆ 年間有休残数/可能数（※有休管理機能未実装のためデフォルト20日ベース）
+                // 3クール残数/可能数 ＆ 年度横断の年間有休実残数/可能数
                 let usedCool3 = 0;
-                let usedPaidLeaveInMonth = 0;
                 daysArray.forEach(dIdx => {
                   if (isSunday(year, month, dIdx)) return;
                   const c = shiftData[popupStaff.id]?.[dIdx];
                   const def = c ? shiftDefs[c] : null;
                   if (!def) return;
                   if (isCool3ShiftDef(def, categoryDefs)) usedCool3++;
-                  if (isAnnualPaidLeaveShiftDef(def, categoryDefs)) usedPaidLeaveInMonth++;
                 });
                 const maxCool3 = Number(popupStaff.maxCool3 ?? 5);
                 const minCool3 = Number(popupStaff.minCool3 ?? 0);
                 const remCool3 = Math.max(0, maxCool3 - usedCool3);
                 const isCool3Over = usedCool3 > maxCool3;
 
-                const annualPaidLeaveMax = Number(popupStaff.annualPaidLeaveDays ?? 20);
-                const remPaidLeave = Math.max(0, annualPaidLeaveMax - usedPaidLeaveInMonth);
+                const popupLeaveStat = fiscalYearLeaveSummary.byStaff[popupStaff.id] || null;
+                const showPopupPaidLeave = Boolean(popupLeaveStat && popupLeaveStat.entry.scope !== 'excluded');
                 const popupFurikyu = staffFurikyuStats[popupStaff.id] || {
                   earned: 0,
                   used: 0,
@@ -14291,12 +14549,18 @@ ${messageText}`;
                         >
                           3クール: {remCool3}/{maxCool3}
                         </span>
-                        <span
-                          className="px-1.5 py-0.5 rounded font-bold bg-emerald-50 text-emerald-900 border border-emerald-200"
-                          title="※有休管理機能は未実装のため仮表示（当月の年休取得数を反映・残/可能）"
-                        >
-                          有休: {remPaidLeave}/{annualPaidLeaveMax}
-                        </span>
+                        {showPopupPaidLeave && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold border ${
+                              popupLeaveStat.isRegularOver
+                                ? 'bg-red-100 text-red-700 border-red-300'
+                                : 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                            }`}
+                            title={popupLeaveStat.tooltip}
+                          >
+                            有休: {formatLeaveDays(popupLeaveStat.regularRem)}/{formatLeaveDays(popupLeaveStat.regularTotal)}
+                          </span>
+                        )}
                         {showPopupFurikyu && (
                           <span
                             className={`px-1.5 py-0.5 rounded font-bold border ${
@@ -14310,7 +14574,7 @@ ${messageText}`;
                             }`}
                             title={popupFurikyu.tooltip}
                           >
-                            振休: {popupFurikyu.rem}/{popupFurikyu.earned}
+                            振休: {formatLeaveDays(popupFurikyu.rem)}/{formatLeaveDays(popupFurikyu.earned)}
                           </span>
                         )}
                       </div>
@@ -14734,6 +14998,102 @@ ${messageText}`;
                       {isManualOn ? 'ON' : 'OFF'}
                     </span>
                   </button>
+                );
+              })()}
+              {appUser.role === 'admin' && activePopup.type === 'shift' && !isSunday(year, month, activePopup.day) && (() => {
+                const curDef = popupCurrentCode ? shiftDefs[popupCurrentCode] : null;
+                const isHolCell = isHoliday(year, month, activePopup.day, clinicClosedDays);
+                const halfEff = curDef
+                  ? resolveCellLeaveEffect({
+                      shiftDef: curDef,
+                      categoryDefs,
+                      isHolidayOrClosed: isHolCell,
+                      isSunday: false,
+                      halfDayMode: halfDayModes[activePopup.staffId]?.[activePopup.day] || null,
+                      helpers: leaveCalcHelpers,
+                    })
+                  : null;
+                if (!halfEff?.isHalfWorkShift) return null;
+                const activeMode = halfEff.resolvedHalfDayMode;
+                const furiStat = staffFurikyuStats[activePopup.staffId] || { rem: 0, earned: 0 };
+                return (
+                  <div className="mb-2.5 p-2 rounded-lg border border-amber-200 bg-amber-50/60 space-y-1.5 shrink-0">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-amber-950">
+                        半日シフト（{curDef.label}）の休暇扱い
+                      </span>
+                      <span className="text-[10px] font-bold text-amber-800 bg-white px-1.5 py-0.5 rounded border border-amber-200">
+                        当月振休残: {formatLeaveDays(furiStat.rem)}日
+                      </span>
+                    </div>
+                    {isHolCell ? (
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleSetHalfDayMode(activePopup.staffId, activePopup.day, 'furikyu_earn')}
+                          className={`py-1.5 px-1.5 rounded border text-[11px] font-bold transition ${
+                            activeMode === 'furikyu_earn'
+                              ? 'bg-sky-600 text-white border-sky-700 shadow-xs'
+                              : 'bg-white text-sky-800 border-sky-200 hover:bg-sky-50'
+                          }`}
+                        >
+                          振休発生 +0.5
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetHalfDayMode(activePopup.staffId, activePopup.day, 'paid')}
+                          className={`py-1.5 px-1.5 rounded border text-[11px] font-bold transition ${
+                            activeMode === 'paid'
+                              ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                              : 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50'
+                          }`}
+                        >
+                          年 (-0.5)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetHalfDayMode(activePopup.staffId, activePopup.day, 'furikyu_use')}
+                          className={`py-1.5 px-1.5 rounded border text-[11px] font-bold transition ${
+                            activeMode === 'furikyu_use'
+                              ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                              : 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50'
+                          }`}
+                        >
+                          振 (-0.5)
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSetHalfDayMode(activePopup.staffId, activePopup.day, 'paid')}
+                          className={`py-1.5 px-2 rounded border text-xs font-bold transition ${
+                            activeMode === 'paid'
+                              ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                              : 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50'
+                          }`}
+                        >
+                          年（年休 -0.5日）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetHalfDayMode(activePopup.staffId, activePopup.day, 'furikyu_use')}
+                          className={`py-1.5 px-2 rounded border text-xs font-bold transition ${
+                            activeMode === 'furikyu_use'
+                              ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                              : 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50'
+                          }`}
+                        >
+                          振（振休 -0.5日）
+                        </button>
+                      </div>
+                    )}
+                    <p className="text-[10px] text-amber-900/80 leading-tight">
+                      {isHolCell
+                        ? '※祝日・休診日は標準で「半日休日出勤（振休発生 +0.5日）」として集計されます。'
+                        : '※「振」を選ぶとセル右下に小さく「振」と表示され、年休ではなく振休から0.5日消化します。'}
+                    </p>
+                  </div>
                 );
               })()}
               {appUser.role === 'admin' && activePopup.type === 'task' && (() => {
@@ -15835,6 +16195,105 @@ ${messageText}`;
                                   <strong>※休み・希望カテゴリ（週休1日分として充当）：</strong>このシフトが1日入っている週は、その週の休み1日分として扱われ、残り5日間はAIが出勤シフトを割り当てます。
                                 </div>
                               )}
+
+                              {editEffType === 'shift' && (() => {
+                                const resolvedCfg = resolveShiftLeaveConfig({ ...editingShift, type: editEffType }, categoryDefs, leaveCalcHelpers);
+                                const curIsHalf = Boolean(editingShift.isHalfWorkShift ?? resolvedCfg.isHalfWorkShift);
+                                const curPaid = editingShift.paidLeaveDays !== undefined ? Number(editingShift.paidLeaveDays) : resolvedCfg.paidLeaveDays;
+                                const curFuri = editingShift.furikyuUseDays !== undefined ? Number(editingShift.furikyuUseDays) : resolvedCfg.furikyuUseDays;
+                                const curSpecial = editingShift.specialLeaveType !== undefined ? editingShift.specialLeaveType : resolvedCfg.specialLeaveType;
+                                return (
+                                  <div className="p-3 rounded-lg border border-teal-200 bg-teal-50/30 space-y-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <label className="text-xs font-bold text-teal-900">
+                                        休暇・年休・振休カウント設定（年間休暇管理簿と連動）
+                                      </label>
+                                    </div>
+                                    {(editCatKind === 'facility' || editCatKind === 'me' || editCatKind === 'basic') && (
+                                      <label className="flex items-start gap-2 cursor-pointer text-xs bg-white p-2 rounded border border-teal-200">
+                                        <input
+                                          type="checkbox"
+                                          checked={curIsHalf}
+                                          onChange={(e) => {
+                                            const checked = e.target.checked;
+                                            setEditingShift({
+                                              ...editingShift,
+                                              isHalfWorkShift: checked,
+                                              ...(checked ? { paidLeaveDays: 0, furikyuUseDays: 0 } : {}),
+                                            });
+                                          }}
+                                          className="mt-0.5 rounded text-teal-600"
+                                        />
+                                        <span className="leading-snug">
+                                          <strong className="text-teal-900">半日出勤シフトとして扱う（E / H / O / Z1 等）</strong>
+                                          <span className="block text-[10px] text-gray-500 mt-0.5">
+                                            平日は「年(-0.5) / 振(-0.5)」トグル対象、祝日・休診日は自動で「振休発生(+0.5)」扱いになります。
+                                          </span>
+                                        </span>
+                                      </label>
+                                    )}
+                                    {!curIsHalf && (
+                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                        <div>
+                                          <span className="block text-[11px] font-bold text-gray-600 mb-1">年休消化日数</span>
+                                          <div className="grid grid-cols-3 gap-1">
+                                            {[0, 0.5, 1].map((v) => (
+                                              <button
+                                                key={v}
+                                                type="button"
+                                                onClick={() => setEditingShift({ ...editingShift, paidLeaveDays: v })}
+                                                className={`py-1 rounded border text-xs font-bold transition ${
+                                                  curPaid === v
+                                                    ? 'bg-emerald-600 text-white border-emerald-700'
+                                                    : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
+                                                }`}
+                                              >
+                                                {v === 0 ? '0' : v === 0.5 ? '0.5' : '1.0'}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        </div>
+                                        <div>
+                                          <span className="block text-[11px] font-bold text-gray-600 mb-1">振休消化日数</span>
+                                          <div className="grid grid-cols-3 gap-1">
+                                            {[0, 0.5, 1].map((v) => (
+                                              <button
+                                                key={v}
+                                                type="button"
+                                                onClick={() => setEditingShift({ ...editingShift, furikyuUseDays: v })}
+                                                className={`py-1 rounded border text-xs font-bold transition ${
+                                                  curFuri === v
+                                                    ? 'bg-amber-600 text-white border-amber-700'
+                                                    : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
+                                                }`}
+                                              >
+                                                {v === 0 ? '0' : v === 0.5 ? '0.5' : '1.0'}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        </div>
+                                        <div>
+                                          <span className="block text-[11px] font-bold text-gray-600 mb-1">その他休暇種別</span>
+                                          <select
+                                            value={curSpecial || ''}
+                                            onChange={(e) => setEditingShift({ ...editingShift, specialLeaveType: e.target.value })}
+                                            className="w-full border border-gray-300 rounded px-2 py-1 text-xs bg-white font-bold"
+                                          >
+                                            {SPECIAL_LEAVE_TYPES.map((t) => (
+                                              <option key={t.value} value={t.value}>
+                                                {t.label}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
+                                      </div>
+                                    )}
+                                    <p className="text-[10px] text-gray-500 leading-tight">
+                                      ※「半振/半年」のように1日で年休0.5＋振休0.5を同時消化するシフトは、年休消化=0.5・振休消化=0.5を両方指定できます。
+                                    </p>
+                                  </div>
+                                );
+                              })()}
 
                               <div className="grid grid-cols-2 gap-4 items-start">
                                 <div>
@@ -19439,7 +19898,7 @@ ${messageText}`;
             }
           }
         `}</style>
-        <div id="print-sheet-root" className={`hidden ${showAnnualBellModal ? '' : 'print:block'} bg-white`}>
+        <div id="print-sheet-root" className={`hidden ${showAnnualBellModal || showLeaveLedgerModal ? '' : 'print:block'} bg-white`}>
           <div
             style={{
               width: `${Math.ceil(printMeasuredSize.width * printPaperMetrics.effectiveScale) + 2}px`,
@@ -19472,6 +19931,23 @@ ${messageText}`;
       isEditable={isMasterAdmin}
       db={db}
       appId={appId}
+      onNotify={(msg) => showHeaderNotice(msg, 'success')}
+    />
+    <LeaveLedgerModal
+      isOpen={showLeaveLedgerModal}
+      onClose={() => setShowLeaveLedgerModal(false)}
+      initialFiscalYear={activeFiscalYear}
+      staffList={staffList}
+      shiftDefs={shiftDefs}
+      categoryDefs={categoryDefs}
+      clinicClosedDays={clinicClosedDays}
+      helpers={leaveCalcHelpers}
+      currentFiscalYear={activeFiscalYear}
+      currentSchedulesById={mergedFiscalYearSchedulesById}
+      currentLedgerDoc={fiscalYearLedgerDoc}
+      db={db}
+      appId={appId}
+      isEditable={isMasterAdmin}
       onNotify={(msg) => showHeaderNotice(msg, 'success')}
     />
     {excelMenuAnchor && (

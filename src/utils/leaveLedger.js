@@ -1,0 +1,541 @@
+// 年度別 休暇・年休カウント管理ユーティリティ（4月1日〜翌年3月31日）
+
+export const roundHalf = (val) => {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 2) / 2;
+};
+
+export const formatLeaveDays = (val) => {
+  const r = roundHalf(val);
+  if (Object.is(r, -0)) return '0';
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+};
+
+export const getFiscalYear = (year, month) => {
+  const y = Number(year);
+  const m = Number(month);
+  return m >= 4 ? y : y - 1;
+};
+
+export const getFiscalYearMonths = (fiscalYear) => {
+  const fy = Number(fiscalYear);
+  const list = [];
+  for (let m = 4; m <= 12; m++) {
+    list.push({ year: fy, month: m, scheduleId: `schedule_${fy}_${m}` });
+  }
+  for (let m = 1; m <= 3; m++) {
+    list.push({ year: fy + 1, month: m, scheduleId: `schedule_${fy + 1}_${m}` });
+  }
+  return list;
+};
+
+export const LEAVE_SCOPE_OPTIONS = [
+  { value: 'fulltime', label: '正職員' },
+  { value: 'parttime', label: 'パート' },
+  { value: 'excluded', label: '対象外' },
+];
+
+export const SPECIAL_LEAVE_TYPES = [
+  { value: '', label: 'なし（通常）', shortLabel: '' },
+  { value: 'sekkyu', label: '積休（積立から減算）', shortLabel: '積休' },
+  { value: 'tokkyu', label: '特休（子看・慶弔・看護等）', shortLabel: '特休' },
+  { value: 'einen', label: '永年休', shortLabel: '永年休' },
+  { value: 'refresh', label: 'リフレ（リフレッシュ休暇）', shortLabel: 'リフレ' },
+  { value: 'travel', label: '旅行', shortLabel: '旅行' },
+];
+
+// 就業規則ベース 年次有給休暇 付与日数プリセット（参考選択用）
+export const REGULAR_GRANT_PRESETS = [
+  { label: '初年度（6か月経過）', days: 10 },
+  { label: '2年目', days: 11 },
+  { label: '3年目以降', days: 20 },
+];
+
+export const PARTTIME_TENURE_LABELS = ['初年度', '2年目', '3年目', '4年目', '5年目', '6年目', '7年目〜'];
+
+export const PARTTIME_GRANT_PRESETS = [
+  { id: 'w5', label: '週30h以上 / 週5日以上（年217日〜）', days: [10, 11, 12, 14, 16, 18, 20] },
+  { id: 'w4', label: '週30h未満・週4日（年169〜216日）', days: [7, 8, 9, 10, 12, 13, 15] },
+  { id: 'w3', label: '週30h未満・週3日（年121〜168日）', days: [5, 6, 6, 8, 9, 10, 11] },
+  { id: 'w2', label: '週30h未満・週2日（年73〜120日）', days: [3, 4, 4, 5, 6, 6, 7] },
+  { id: 'w1', label: '週30h未満・週1日（年48〜72日）', days: [1, 2, 2, 2, 3, 3, 3] },
+];
+
+const normalizeHalfStepDay = (val) => {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (num >= 0.75) return 1;
+  if (num >= 0.25) return 0.5;
+  return 0;
+};
+
+const normalizeAsciiToken = (str) =>
+  String(str || '')
+    .trim()
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (s) => String.fromCharCode(s.charCodeAt(0) - 0xfee0))
+    .toUpperCase();
+
+const HALF_WORK_LABEL_TOKENS = new Set(['E', 'H', 'O', 'Z1']);
+
+/**
+ * シフト定義から複合休暇カウント設定を解決する（未設定の既存データはラベル・カテゴリから互換推定）
+ */
+export const resolveShiftLeaveConfig = (def, categoryDefs = {}, helpers = {}) => {
+  const empty = {
+    paidLeaveDays: 0,
+    furikyuUseDays: 0,
+    specialLeaveType: '',
+    isHalfWorkShift: false,
+  };
+  if (!def) return empty;
+
+  const {
+    getEffectiveShiftType,
+    getCategoryKindById,
+    isKoushutsuShiftDef,
+    isNonWorkOrKoushutsuShiftDef,
+  } = helpers;
+
+  const effType = getEffectiveShiftType
+    ? getEffectiveShiftType(def, categoryDefs)
+    : def.type || 'shift';
+  if (effType !== 'shift') return empty;
+
+  const catKind = getCategoryKindById
+    ? getCategoryKindById(def.category, categoryDefs)
+    : categoryDefs?.[def.category]?.kind || '';
+  const lbl = String(def.label || '').trim();
+  const lblNorm = normalizeAsciiToken(lbl);
+  const codeNorm = normalizeAsciiToken(def.code);
+  const isKoushutsu = isKoushutsuShiftDef
+    ? isKoushutsuShiftDef(def, categoryDefs)
+    : lbl.includes('公出');
+  const isNonWork = isNonWorkOrKoushutsuShiftDef
+    ? isNonWorkOrKoushutsuShiftDef(def, categoryDefs)
+    : catKind === 'off' || catKind === 'req' || isKoushutsu;
+
+  // 1) 半日出勤シフト（平日 年/振トグル ＆ 祝日 +0.5日振休発生）
+  let isHalfWorkShift = false;
+  if (typeof def.isHalfWorkShift === 'boolean') {
+    isHalfWorkShift = def.isHalfWorkShift;
+  } else if (!isNonWork && (catKind === 'facility' || catKind === 'me' || catKind === 'basic')) {
+    if (
+      def.shiftSlot === 'half' ||
+      def.time === 'Short' ||
+      HALF_WORK_LABEL_TOKENS.has(lblNorm) ||
+      HALF_WORK_LABEL_TOKENS.has(codeNorm) ||
+      lbl.includes('半')
+    ) {
+      isHalfWorkShift = true;
+    }
+  }
+
+  // 2) 年休消化日数（0 / 0.5 / 1）
+  let paidLeaveDays = 0;
+  if (def.paidLeaveDays !== undefined && def.paidLeaveDays !== null && def.paidLeaveDays !== '') {
+    paidLeaveDays = normalizeHalfStepDay(def.paidLeaveDays);
+  } else if (!isHalfWorkShift) {
+    if (
+      lbl.includes('半年') ||
+      lbl.includes('半休') ||
+      lbl.includes('半有') ||
+      lbl.includes('AM休') ||
+      lbl.includes('PM休') ||
+      lbl.includes('午前休') ||
+      lbl.includes('午後休')
+    ) {
+      paidLeaveDays = 0.5;
+    } else if (
+      lbl.includes('年休') ||
+      lbl.includes('有休') ||
+      lbl.includes('有給') ||
+      lbl === '年' ||
+      lbl === '有' ||
+      (codeNorm === 'Y' && catKind === 'off')
+    ) {
+      paidLeaveDays = 1;
+    }
+  }
+
+  // 3) 振休消化日数（0 / 0.5 / 1）
+  let furikyuUseDays = 0;
+  if (def.furikyuUseDays !== undefined && def.furikyuUseDays !== null && def.furikyuUseDays !== '') {
+    furikyuUseDays = normalizeHalfStepDay(def.furikyuUseDays);
+  } else if (!isHalfWorkShift) {
+    if (lbl.includes('半振') || lbl.includes('半代')) {
+      furikyuUseDays = 0.5;
+    } else if (
+      lbl.includes('振休') ||
+      lbl.includes('代休') ||
+      lbl === '振' ||
+      lbl === '代' ||
+      (codeNorm === 'H' && catKind === 'off')
+    ) {
+      furikyuUseDays = 1;
+    }
+  }
+
+  // 4) その他特別休暇種別
+  let specialLeaveType = '';
+  if (typeof def.specialLeaveType === 'string') {
+    specialLeaveType = def.specialLeaveType;
+  } else if (catKind === 'off' || catKind === 'req') {
+    if (lbl.includes('積休') || lbl.includes('積立')) {
+      specialLeaveType = 'sekkyu';
+    } else if (lbl.includes('永年')) {
+      specialLeaveType = 'einen';
+    } else if (lbl.includes('リフレ') || lbl.includes('ﾘﾌﾚ') || (codeNorm === 'R' && catKind === 'off')) {
+      specialLeaveType = 'refresh';
+    } else if (lbl.includes('旅行')) {
+      specialLeaveType = 'travel';
+    } else if (
+      lbl.includes('特休') ||
+      lbl.includes('特別') ||
+      lbl.includes('子看') ||
+      lbl.includes('看護') ||
+      lbl.includes('慶弔')
+    ) {
+      specialLeaveType = 'tokkyu';
+    }
+  }
+
+  return {
+    paidLeaveDays,
+    furikyuUseDays,
+    specialLeaveType,
+    isHalfWorkShift,
+  };
+};
+
+/**
+ * 特定セル（シフト＋曜日/祝日＋halfDayMode）の年休・振休・特別休暇カウント効果を解決する
+ */
+export const resolveCellLeaveEffect = ({
+  shiftDef,
+  categoryDefs = {},
+  isHolidayOrClosed = false,
+  isSunday = false,
+  halfDayMode = null,
+  helpers = {},
+}) => {
+  const zero = {
+    isHalfWorkShift: false,
+    resolvedHalfDayMode: null,
+    isExplicitFurikyuHalfUse: false,
+    paidLeaveUsed: 0,
+    furikyuEarned: 0,
+    furikyuUsed: 0,
+    specialLeaveType: '',
+    specialLeaveDays: 0,
+  };
+  if (!shiftDef) return zero;
+
+  const { isNonWorkOrKoushutsuShiftDef } = helpers;
+  const cfg = resolveShiftLeaveConfig(shiftDef, categoryDefs, helpers);
+  const isWorkShift = isNonWorkOrKoushutsuShiftDef
+    ? !isNonWorkOrKoushutsuShiftDef(shiftDef, categoryDefs)
+    : true;
+
+  if (cfg.isHalfWorkShift && !isSunday) {
+    const defaultMode = isHolidayOrClosed ? 'furikyu_earn' : 'paid';
+    const mode =
+      halfDayMode === 'paid' || halfDayMode === 'furikyu_use' || halfDayMode === 'furikyu_earn'
+        ? halfDayMode
+        : defaultMode;
+
+    return {
+      isHalfWorkShift: true,
+      resolvedHalfDayMode: mode,
+      isExplicitFurikyuHalfUse: !isHolidayOrClosed && mode === 'furikyu_use',
+      paidLeaveUsed: mode === 'paid' ? 0.5 : 0,
+      furikyuEarned: mode === 'furikyu_earn' ? 0.5 : 0,
+      furikyuUsed: mode === 'furikyu_use' ? 0.5 : 0,
+      specialLeaveType: cfg.specialLeaveType || '',
+      specialLeaveDays: cfg.specialLeaveType ? 0.5 : 0,
+    };
+  }
+
+  const paidLeaveUsed = isSunday ? 0 : cfg.paidLeaveDays;
+  const furikyuUsed = isSunday ? 0 : cfg.furikyuUseDays;
+  const furikyuEarned = !isSunday && isHolidayOrClosed && isWorkShift ? 1 : 0;
+  const specialLeaveType = isSunday ? '' : cfg.specialLeaveType;
+  const specialLeaveDays = specialLeaveType
+    ? paidLeaveUsed === 0.5 || furikyuUsed === 0.5
+      ? 0.5
+      : 1
+    : 0;
+
+  return {
+    isHalfWorkShift: false,
+    resolvedHalfDayMode: null,
+    isExplicitFurikyuHalfUse: false,
+    paidLeaveUsed,
+    furikyuEarned,
+    furikyuUsed,
+    specialLeaveType,
+    specialLeaveDays,
+  };
+};
+
+/**
+ * 職員ごとの年度マスタ設定を解決（未登録時は役職ベースのデフォルト値を返す）
+ */
+export const resolveStaffLedgerEntry = (staff, ledgerDoc = null) => {
+  const saved = ledgerDoc?.staffEntries?.[staff?.id] || null;
+  const defaultScope =
+    staff?.jobTitle === '顧問'
+      ? 'excluded'
+      : staff?.jobTitle === 'パート'
+        ? 'parttime'
+        : 'fulltime';
+  const scope =
+    saved?.scope === 'fulltime' || saved?.scope === 'parttime' || saved?.scope === 'excluded'
+      ? saved.scope
+      : defaultScope;
+
+  const defaultGranted =
+    scope === 'excluded'
+      ? 0
+      : Number.isFinite(Number(staff?.annualPaidLeaveDays))
+        ? roundHalf(Number(staff.annualPaidLeaveDays))
+        : scope === 'parttime'
+          ? 0
+          : 20;
+
+  const parseAllowance = (val) => {
+    if (val === '' || val === null || val === undefined) return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? roundHalf(n) : null;
+  };
+
+  return {
+    scope,
+    accumulated: saved?.accumulated !== undefined && saved?.accumulated !== '' ? roundHalf(Math.max(0, Number(saved.accumulated) || 0)) : 0,
+    carryOver: saved?.carryOver !== undefined && saved?.carryOver !== '' ? roundHalf(Math.max(0, Number(saved.carryOver) || 0)) : 0,
+    granted: saved?.granted !== undefined && saved?.granted !== '' ? roundHalf(Math.max(0, Number(saved.granted) || 0)) : defaultGranted,
+    initialUsedAdjustment:
+      saved?.initialUsedAdjustment !== undefined && saved?.initialUsedAdjustment !== ''
+        ? roundHalf(Math.max(0, Number(saved.initialUsedAdjustment) || 0))
+        : 0,
+    specialAllowances: {
+      tokkyu: parseAllowance(saved?.specialAllowances?.tokkyu),
+      einen: parseAllowance(saved?.specialAllowances?.einen),
+      refresh:
+        saved?.specialAllowances && 'refresh' in saved.specialAllowances
+          ? parseAllowance(saved.specialAllowances.refresh)
+          : scope === 'excluded'
+            ? null
+            : 3,
+      travel: parseAllowance(saved?.specialAllowances?.travel),
+    },
+    note: typeof saved?.note === 'string' ? saved.note : '',
+  };
+};
+
+/**
+ * 1ヶ月の年休イベント配列を紙台帳用の「1日マス配列（0.5日は斜線ペアリング）」に変換
+ */
+export const buildLedgerDayCells = (events = []) => {
+  const cells = [];
+  let openHalfCell = null;
+  events.forEach((ev) => {
+    if (ev.amount >= 1) {
+      cells.push({
+        type: 'full',
+        day: ev.day,
+        shiftLabel: ev.shiftLabel,
+      });
+    } else if (ev.amount > 0) {
+      if (openHalfCell) {
+        openHalfCell.bottomDay = ev.day;
+        openHalfCell.bottomShiftLabel = ev.shiftLabel;
+        openHalfCell = null;
+      } else {
+        const nextCell = {
+          type: 'half',
+          topDay: ev.day,
+          topShiftLabel: ev.shiftLabel,
+          bottomDay: null,
+          bottomShiftLabel: '',
+        };
+        cells.push(nextCell);
+        openHalfCell = nextCell;
+      }
+    }
+  });
+  return cells;
+};
+
+/**
+ * 年度（4月〜翌3月）の全月スケジュールから職員ごとの年休・積立・特休集計を一括計算
+ */
+export const computeFiscalYearLeaveSummary = ({
+  fiscalYear,
+  staffList = [],
+  schedulesById = {},
+  ledgerDoc = null,
+  shiftDefs = {},
+  categoryDefs = {},
+  clinicClosedDays = [],
+  helpers = {},
+}) => {
+  const { getDaysInMonth, isSunday, isHoliday } = helpers;
+  const fyMonths = getFiscalYearMonths(fiscalYear);
+  const byStaff = {};
+
+  staffList.forEach((staff) => {
+    const entry = resolveStaffLedgerEntry(staff, ledgerDoc);
+    const monthlyPaidEvents = {};
+    const monthlyPaidCells = {};
+    const monthlyPaidTotals = {};
+    const specialEvents = {
+      sekkyu: [],
+      tokkyu: [],
+      einen: [],
+      refresh: [],
+      travel: [],
+    };
+    const specialCounts = {
+      sekkyu: 0,
+      tokkyu: 0,
+      einen: 0,
+      refresh: 0,
+      travel: 0,
+    };
+    let paidUsedFromSchedules = 0;
+
+    fyMonths.forEach(({ year: y, month: m, scheduleId }) => {
+      const sched = schedulesById[scheduleId] || null;
+      const staffShifts = sched?.shifts?.[staff.id] || {};
+      const staffHalfModes = sched?.halfDayModes?.[staff.id] || {};
+      const daysCount = getDaysInMonth ? getDaysInMonth(y, m) : new Date(y, m, 0).getDate();
+      const events = [];
+      let monthPaidSum = 0;
+
+      for (let d = 1; d <= daysCount; d++) {
+        const code = staffShifts[d];
+        if (!code) continue;
+        const def = shiftDefs[code];
+        if (!def) continue;
+
+        const isSun = isSunday ? isSunday(y, m, d) : new Date(y, m - 1, d).getDay() === 0;
+        const isHol = isHoliday ? isHoliday(y, m, d, clinicClosedDays) : false;
+        const effect = resolveCellLeaveEffect({
+          shiftDef: def,
+          categoryDefs,
+          isHolidayOrClosed: isHol,
+          isSunday: isSun,
+          halfDayMode: staffHalfModes[d] || null,
+          helpers,
+        });
+
+        if (effect.paidLeaveUsed > 0) {
+          events.push({
+            year: y,
+            month: m,
+            day: d,
+            amount: effect.paidLeaveUsed,
+            shiftCode: code,
+            shiftLabel: def.label || code,
+            isHalfWork: effect.isHalfWorkShift,
+          });
+          monthPaidSum = roundHalf(monthPaidSum + effect.paidLeaveUsed);
+        }
+
+        if (effect.specialLeaveType && specialEvents[effect.specialLeaveType]) {
+          specialEvents[effect.specialLeaveType].push({
+            year: y,
+            month: m,
+            day: d,
+            days: effect.specialLeaveDays,
+            shiftCode: code,
+            shiftLabel: def.label || code,
+          });
+          specialCounts[effect.specialLeaveType] = roundHalf(
+            specialCounts[effect.specialLeaveType] + effect.specialLeaveDays
+          );
+        }
+      }
+
+      monthlyPaidEvents[m] = events;
+      monthlyPaidCells[m] = buildLedgerDayCells(events);
+      monthlyPaidTotals[m] = monthPaidSum;
+      paidUsedFromSchedules = roundHalf(paidUsedFromSchedules + monthPaidSum);
+    });
+
+    const paidUsedTotal = roundHalf(paidUsedFromSchedules + entry.initialUsedAdjustment);
+    // 消化順序：前年度繰越 → 今年度付与
+    const remCarryOver = roundHalf(Math.max(0, entry.carryOver - paidUsedTotal));
+    const overflowToGranted = roundHalf(Math.max(0, paidUsedTotal - entry.carryOver));
+    const remGranted = roundHalf(Math.max(0, entry.granted - overflowToGranted));
+
+    const regularTotal = roundHalf(entry.carryOver + entry.granted);
+    const regularRem = roundHalf(Math.max(0, regularTotal - paidUsedTotal));
+    const isRegularOver = paidUsedTotal > regularTotal;
+
+    const sekkyuUsed = specialCounts.sekkyu;
+    const remAccumulated = roundHalf(Math.max(0, entry.accumulated - sekkyuUsed));
+    const isAccumulatedOver = sekkyuUsed > entry.accumulated;
+
+    const grandTotal = roundHalf(entry.accumulated + entry.carryOver + entry.granted);
+    const grandRem = roundHalf(Math.max(0, grandTotal - paidUsedTotal - sekkyuUsed));
+
+    // 年5日取得義務（管理対象かつ今年度付与10日以上）
+    const requiresFiveDays = entry.scope !== 'excluded' && entry.granted >= 10;
+    const fiveDayRemaining = requiresFiveDays ? roundHalf(Math.max(0, 5 - paidUsedTotal)) : 0;
+    const fiveDayMet = !requiresFiveDays || paidUsedTotal >= 5;
+
+    const tooltipLines = [
+      `${fiscalYear}年度 年休内訳（前年度繰越→今年度付与の順に消化）`,
+      `前年度: ${formatLeaveDays(remCarryOver)}/${formatLeaveDays(entry.carryOver)}`,
+      `今年度: ${formatLeaveDays(remGranted)}/${formatLeaveDays(entry.granted)}`,
+      `積立: ${formatLeaveDays(remAccumulated)}/${formatLeaveDays(entry.accumulated)}`,
+      `総数: ${formatLeaveDays(grandRem)}/${formatLeaveDays(grandTotal)}`,
+      `年度取得計: ${formatLeaveDays(paidUsedTotal)}日${
+        entry.initialUsedAdjustment > 0
+          ? `（シフト ${formatLeaveDays(paidUsedFromSchedules)}日 ＋ 期初調整 ${formatLeaveDays(entry.initialUsedAdjustment)}日）`
+          : ''
+      }`,
+    ];
+    if (requiresFiveDays) {
+      tooltipLines.push(
+        fiveDayMet
+          ? '年5日取得義務: 達成済'
+          : `年5日取得義務: あと ${formatLeaveDays(fiveDayRemaining)}日`
+      );
+    }
+
+    byStaff[staff.id] = {
+      staffId: staff.id,
+      entry,
+      monthlyPaidEvents,
+      monthlyPaidCells,
+      monthlyPaidTotals,
+      paidUsedFromSchedules,
+      paidUsedTotal,
+      remCarryOver,
+      remGranted,
+      regularTotal,
+      regularRem,
+      isRegularOver,
+      sekkyuUsed,
+      remAccumulated,
+      isAccumulatedOver,
+      grandTotal,
+      grandRem,
+      requiresFiveDays,
+      fiveDayRemaining,
+      fiveDayMet,
+      specialEvents,
+      specialCounts,
+      tooltip: tooltipLines.join('\n'),
+    };
+  });
+
+  return {
+    fiscalYear,
+    fyMonths,
+    byStaff,
+  };
+};
