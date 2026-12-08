@@ -677,7 +677,7 @@ export default function LeaveLedgerModal({
         }}
       >
         <div
-          className="bg-white rounded-xl shadow-2xl w-full max-w-[96vw] 2xl:max-w-[1520px] max-h-[92vh] flex flex-col overflow-hidden"
+          className="bg-white rounded-xl shadow-2xl w-full max-w-[1260px] max-h-[92vh] flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* ヘッダー */}
@@ -918,7 +918,7 @@ export default function LeaveLedgerModal({
                       </th>
                       <th className="border-b border-r px-1.5 py-2 text-center w-[84px]">年5日義務</th>
                       <th className="border-b border-r px-1.5 py-2 text-center w-[68px]">積立残</th>
-                      <th className="border-b px-2 py-2 text-left min-w-[290px] whitespace-nowrap">特休・子看・永年・リフレ等</th>
+                      <th className="border-b px-2 py-2 text-left min-w-[260px] whitespace-nowrap">特休・子看・永年・リフレ等</th>
                     </tr>
                   </thead>
                   <tbody>
