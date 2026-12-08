@@ -188,20 +188,20 @@ export const resolveShiftLeaveConfig = (def, categoryDefs = {}, helpers = {}) =>
 
   // 4) その他特別休暇種別
   let specialLeaveType = '';
-  if (typeof def.specialLeaveType === 'string') {
+  if (typeof def.specialLeaveType === 'string' && def.specialLeaveType !== '') {
     specialLeaveType = def.specialLeaveType;
-  } else if (catKind === 'off' || catKind === 'req') {
-    if (lbl.includes('積休') || lbl.includes('積立')) {
+  } else if (def.specialLeaveType !== '' && catKind !== 'facility' && catKind !== 'me') {
+    if (lbl.includes('積休') || lbl.includes('積立') || lbl === '積') {
       specialLeaveType = 'sekkyu';
-    } else if (lbl.includes('子看') || lbl.includes('看護')) {
+    } else if (lbl.includes('子看') || lbl.includes('看護') || lbl === '子') {
       specialLeaveType = 'kango';
-    } else if (lbl.includes('結婚') || lbl.includes('結休')) {
+    } else if (lbl.includes('結婚') || lbl.includes('結休') || lbl === '結') {
       specialLeaveType = 'kekkon';
-    } else if (lbl.includes('永年')) {
+    } else if (lbl.includes('永年') || lbl === '永') {
       specialLeaveType = 'einen';
-    } else if (lbl.includes('リフレ') || lbl.includes('ﾘﾌﾚ') || (codeNorm === 'R' && catKind === 'off')) {
+    } else if (lbl.includes('リフレ') || lbl.includes('ﾘﾌﾚ') || lbl === 'リ' || (codeNorm === 'R' && catKind === 'off')) {
       specialLeaveType = 'refresh';
-    } else if (lbl.includes('旅行')) {
+    } else if (lbl.includes('旅行') || lbl === '旅' || lbl.includes('旅休')) {
       specialLeaveType = 'travel';
     } else if (
       lbl.includes('特休') ||
@@ -210,6 +210,11 @@ export const resolveShiftLeaveConfig = (def, categoryDefs = {}, helpers = {}) =>
       lbl.includes('忌引')
     ) {
       specialLeaveType = 'tokkyu';
+    }
+  } else if (def.specialLeaveType === '' && catKind !== 'facility' && catKind !== 'me') {
+    // 以前の設定保存で空文字が残った既存シフトでも、明確な特別休暇名なら自動救済
+    if (lbl.includes('旅行') || lbl === '旅' || lbl.includes('旅休')) {
+      specialLeaveType = 'travel';
     }
   }
 
@@ -342,7 +347,12 @@ export const resolveStaffLedgerEntry = (staff, ledgerDoc = null) => {
           : scope === 'excluded'
             ? null
             : 3,
-      travel: parseAllowance(saved?.specialAllowances?.travel),
+      travel:
+        saved?.specialAllowances && 'travel' in saved.specialAllowances
+          ? parseAllowance(saved.specialAllowances.travel)
+          : scope === 'excluded'
+            ? null
+            : 1,
     },
     note: typeof saved?.note === 'string' ? saved.note : '',
   };

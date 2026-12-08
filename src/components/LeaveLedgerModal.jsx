@@ -279,8 +279,8 @@ export default function LeaveLedgerModal({
     );
     const dayColIndexes = Array.from({ length: maxMonthCells }, (_, i) => i);
 
-    const rowHeightClass = compactForPrint ? 'h-[20px]' : 'h-[26px]';
-    const fontSizeClass = compactForPrint ? 'text-[9.5px]' : 'text-[11px]';
+    const rowHeightClass = compactForPrint ? 'h-[23px]' : 'h-[36px]';
+    const fontSizeClass = compactForPrint ? 'text-[10px]' : 'text-xs';
 
     const formatSpecialDate = (ev) =>
       `${ev.month}/${ev.day}${ev.days === 0.5 ? '(半)' : ''}`;
@@ -406,13 +406,15 @@ export default function LeaveLedgerModal({
                         <td
                           key={colIdx}
                           title={`${m}/${cell.day}（${cell.shiftLabel}：1日）`}
-                          className="border border-gray-500 text-center font-bold text-gray-900 bg-white"
+                          className={`border border-gray-500 text-center font-extrabold text-gray-900 bg-white ${
+                            compactForPrint ? 'text-[10.5px]' : 'text-xs sm:text-sm'
+                          }`}
                         >
                           {cell.day}
                         </td>
                       );
                     }
-                    // 半休（0.5日）斜線分割セル
+                    // 半休（0.5日）右上→左下の斜線分割セル（1回目=左上 / 2回目=右下）
                     return (
                       <td
                         key={colIdx}
@@ -421,26 +423,28 @@ export default function LeaveLedgerModal({
                             ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5日)`
                             : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日)`
                         }
-                        className="border border-gray-500 p-0 relative overflow-hidden bg-white"
+                        className="border border-gray-500 p-0 bg-white align-middle"
                       >
-                        <div
-                          className="w-full h-full relative"
-                          style={{
-                            backgroundImage:
-                              'linear-gradient(to top left, transparent calc(50% - 0.6px), #64748b 50%, transparent calc(50% + 0.6px))',
-                          }}
-                        >
+                        <div className={`w-full relative overflow-hidden ${compactForPrint ? 'h-[23px]' : 'h-[36px]'}`}>
+                          <svg
+                            className="absolute inset-0 w-full h-full pointer-events-none"
+                            preserveAspectRatio="none"
+                            viewBox="0 0 100 100"
+                            aria-hidden="true"
+                          >
+                            <line x1="100" y1="0" x2="0" y2="100" stroke="#64748b" strokeWidth="2.5" />
+                          </svg>
                           <span
-                            className={`absolute top-0 left-0.5 font-bold leading-none text-blue-900 ${
-                              compactForPrint ? 'text-[8px]' : 'text-[9px]'
+                            className={`absolute font-extrabold leading-none text-blue-900 ${
+                              compactForPrint ? 'top-[1px] left-[2px] text-[9.5px]' : 'top-[2px] left-[4px] text-[11px] sm:text-xs'
                             }`}
                           >
                             {cell.topDay}
                           </span>
                           {cell.bottomDay && (
                             <span
-                              className={`absolute bottom-0 right-0.5 font-bold leading-none text-blue-900 ${
-                                compactForPrint ? 'text-[8px]' : 'text-[9px]'
+                              className={`absolute font-extrabold leading-none text-blue-900 ${
+                                compactForPrint ? 'bottom-[1px] right-[2px] text-[9.5px]' : 'bottom-[2px] right-[4px] text-[11px] sm:text-xs'
                               }`}
                             >
                               {cell.bottomDay}
@@ -673,7 +677,7 @@ export default function LeaveLedgerModal({
         }}
       >
         <div
-          className="bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden"
+          className="bg-white rounded-xl shadow-2xl w-full max-w-[96vw] 2xl:max-w-[1520px] max-h-[92vh] flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           {/* ヘッダー */}
@@ -792,6 +796,34 @@ export default function LeaveLedgerModal({
                     <Sparkles size={13} />
                     <span>就業規則 付与早見表</span>
                   </button>
+                  {isEditable && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftEntries((prev) => {
+                          const next = { ...prev };
+                          staffList.forEach((s) => {
+                            const cur = next[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc);
+                            if (cur.scope !== 'excluded') {
+                              next[s.id] = {
+                                ...cur,
+                                specialAllowances: {
+                                  ...(cur.specialAllowances || {}),
+                                  travel: 1,
+                                },
+                              };
+                            }
+                          });
+                          return next;
+                        });
+                        setIsDirty(true);
+                      }}
+                      className="px-2 py-1 rounded border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-bold transition"
+                      title="管理対象（正職員・パート）全員の旅行枠を1日に一括設定します（保存ボタンで確定）"
+                    >
+                      対象者へ旅行1日を一括設定
+                    </button>
+                  )}
                 </div>
 
                 {isEditable && (
@@ -865,28 +897,28 @@ export default function LeaveLedgerModal({
                 <table className="w-full border-separate border-spacing-0 text-xs bg-white border border-gray-200 rounded-lg">
                   <thead className="sticky top-0 z-20 bg-gray-100 text-gray-700">
                     <tr>
-                      <th className="sticky left-0 z-30 bg-gray-100 border-b border-r px-2.5 py-2 text-left min-w-[120px]">
+                      <th className="sticky left-0 z-30 bg-gray-100 border-b border-r px-2.5 py-2 text-left min-w-[116px]">
                         職員名
                       </th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[86px]">区分</th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[112px]">今年度付与</th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[76px]">前年度繰越</th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[76px]" title="積立休暇（累計上限14日）">
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[76px]">区分</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[98px]">今年度付与</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[70px]">前年度繰越</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[66px]" title="積立休暇（累計上限14日）">
                         積立
                       </th>
                       <th
-                        className="border-b border-r px-2 py-2 text-center w-[78px]"
+                        className="border-b border-r px-1.5 py-2 text-center w-[70px]"
                         title="年度途中からの導入時に、システム未入力月の年休消化日数を0.5日単位で補正します"
                       >
                         期初調整
                       </th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[76px] bg-blue-50/60">年度取得</th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[98px] bg-emerald-50/70">
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[68px] bg-blue-50/60">年度取得</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[92px] bg-emerald-50/70">
                         通常残 / 可能
                       </th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[92px]">年5日義務</th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[76px]">積立残</th>
-                      <th className="border-b px-2 py-2 text-left min-w-[170px]">特休・子看・永年・リフレ等</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[84px]">年5日義務</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[68px]">積立残</th>
+                      <th className="border-b px-2 py-2 text-left min-w-[290px] whitespace-nowrap">特休・子看・永年・リフレ等</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -967,7 +999,7 @@ export default function LeaveLedgerModal({
                                     }`}
                                     title="就業規則プリセットから今年度付与日数を選択"
                                   >
-                                    表
+                                    ▼
                                   </button>
                                 )}
                               </div>
@@ -1071,9 +1103,9 @@ export default function LeaveLedgerModal({
                               )}
                             </td>
 
-                            <td className="border-b px-2 py-1">
-                              <div className="flex items-center justify-between gap-1 flex-wrap">
-                                <div className="flex items-center gap-1 flex-wrap text-[10px]">
+                            <td className="border-b px-2 py-1 whitespace-nowrap">
+                              <div className="flex items-center justify-between gap-2 flex-nowrap">
+                                <div className="flex items-center gap-1 flex-nowrap text-[10px]">
                                   {[
                                     { key: 'refresh', short: 'リ', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
                                     { key: 'kango', short: '子', cls: 'bg-pink-50 text-pink-800 border-pink-200' },
@@ -1088,7 +1120,7 @@ export default function LeaveLedgerModal({
                                       <span
                                         key={key}
                                         title={sp.tooltip}
-                                        className={`px-1 py-0.2 rounded border font-bold ${
+                                        className={`px-1 py-0.2 rounded border font-bold whitespace-nowrap ${
                                           sp.isOver ? 'bg-red-100 text-red-700 border-red-300' : cls
                                         }`}
                                       >
@@ -1103,7 +1135,7 @@ export default function LeaveLedgerModal({
                                   <button
                                     type="button"
                                     onClick={() => setSpecialEditStaffId(isSpecialOpen ? null : staff.id)}
-                                    className="px-1.5 py-0.5 rounded border border-gray-300 bg-white hover:bg-gray-100 text-[10px] font-bold text-gray-600 shrink-0"
+                                    className="px-1.5 py-0.5 rounded border border-gray-300 bg-white hover:bg-gray-100 text-[10px] font-bold text-gray-600 shrink-0 whitespace-nowrap"
                                   >
                                     {isSpecialOpen ? '閉じる' : '枠設定'}
                                   </button>
@@ -1217,14 +1249,17 @@ export default function LeaveLedgerModal({
                                     {
                                       key: 'travel',
                                       label: '旅行',
-                                      presets: [],
+                                      presets: [
+                                        { lbl: '1', val: 1, title: '毎年標準: 1日' },
+                                        { lbl: 'なし', val: null, title: '対象外（付与なし・空欄）' },
+                                      ],
                                     },
                                     {
                                       key: 'refresh',
                                       label: 'リフレ',
                                       presets: [
                                         { lbl: '3', val: 3, title: '標準: 3日' },
-                                        { lbl: '外', val: null, title: '対象外（空欄）' },
+                                        { lbl: 'なし', val: null, title: '対象外（1〜3月入職者など・付与なし）' },
                                       ],
                                     },
                                     {
@@ -1367,7 +1402,7 @@ export default function LeaveLedgerModal({
 
               <div className="flex-1 overflow-auto p-4 bg-gray-100">
                 {selectedStaff ? (
-                  <div className="max-w-4xl mx-auto space-y-3">
+                  <div className="max-w-5xl mx-auto space-y-3">
                     {renderStaffLedgerCard(selectedStaff, false)}
                     <p className="text-[11px] text-gray-500 text-center">
                       ※シフト表の入力（4月〜翌3月）および「一覧・付与設定」タブの値がリアルタイムに反映されています。

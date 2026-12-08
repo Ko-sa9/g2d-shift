@@ -2595,6 +2595,19 @@ export default function WorkScheduleApp() {
     };
   }, [authUser, activeFiscalYear]);
 
+  // 同一年度内で月を移動しても直前の編集内容が12ヶ月キャッシュに即反映されるよう同期
+  useEffect(() => {
+    const currentId = `schedule_${year}_${month}`;
+    if (loadedScheduleId !== currentId) return;
+    setFiscalYearSchedulesById((prev) => ({
+      ...prev,
+      [currentId]: {
+        shifts: shiftData,
+        halfDayModes,
+      },
+    }));
+  }, [year, month, loadedScheduleId, shiftData, halfDayModes]);
+
   // ★追加：変更ログを監視・取得する処理
   useEffect(() => {
     if (!authUser) return;
