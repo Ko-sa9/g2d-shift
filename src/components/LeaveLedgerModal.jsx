@@ -196,6 +196,8 @@ export default function LeaveLedgerModal({
     if (!isEditable || !db || !appId || isSaving) return;
     setIsSaving(true);
     try {
+      const normAllowance = (v) =>
+        v === '' || v === null || v === undefined ? null : roundHalf(Math.max(0, Number(v) || 0));
       const normalizedEntries = {};
       staffList.forEach((s) => {
         const raw = draftEntries[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc);
@@ -206,10 +208,12 @@ export default function LeaveLedgerModal({
           granted: roundHalf(Math.max(0, Number(raw.granted) || 0)),
           initialUsedAdjustment: roundHalf(Math.max(0, Number(raw.initialUsedAdjustment) || 0)),
           specialAllowances: {
-            tokkyu: raw.specialAllowances?.tokkyu === '' || raw.specialAllowances?.tokkyu === null || raw.specialAllowances?.tokkyu === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.tokkyu) || 0)),
-            einen: raw.specialAllowances?.einen === '' || raw.specialAllowances?.einen === null || raw.specialAllowances?.einen === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.einen) || 0)),
-            refresh: raw.specialAllowances?.refresh === '' || raw.specialAllowances?.refresh === null || raw.specialAllowances?.refresh === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.refresh) || 0)),
-            travel: raw.specialAllowances?.travel === '' || raw.specialAllowances?.travel === null || raw.specialAllowances?.travel === undefined ? null : roundHalf(Math.max(0, Number(raw.specialAllowances.travel) || 0)),
+            kango: normAllowance(raw.specialAllowances?.kango),
+            kekkon: normAllowance(raw.specialAllowances?.kekkon),
+            tokkyu: normAllowance(raw.specialAllowances?.tokkyu),
+            einen: normAllowance(raw.specialAllowances?.einen),
+            refresh: normAllowance(raw.specialAllowances?.refresh),
+            travel: normAllowance(raw.specialAllowances?.travel),
           },
           note: String(raw.note || '').trim(),
         };
@@ -262,10 +266,12 @@ export default function LeaveLedgerModal({
     if (!st) return null;
     const { entry } = st;
     const allowanceBadges = [];
-    if (entry.specialAllowances.einen !== null) allowanceBadges.push(`永年${formatLeaveDays(entry.specialAllowances.einen)}`);
-    if (entry.specialAllowances.tokkyu !== null) allowanceBadges.push(`特休${formatLeaveDays(entry.specialAllowances.tokkyu)}`);
-    if (entry.specialAllowances.refresh !== null) allowanceBadges.push(`リフレ${formatLeaveDays(entry.specialAllowances.refresh)}`);
-    if (entry.specialAllowances.travel !== null) allowanceBadges.push(`旅行${formatLeaveDays(entry.specialAllowances.travel)}`);
+    if (entry.specialAllowances.einen !== null && entry.specialAllowances.einen > 0) allowanceBadges.push(`永年${formatLeaveDays(entry.specialAllowances.einen)}`);
+    if (entry.specialAllowances.kango !== null && entry.specialAllowances.kango > 0) allowanceBadges.push(`子${formatLeaveDays(entry.specialAllowances.kango)}`);
+    if (entry.specialAllowances.kekkon !== null && entry.specialAllowances.kekkon > 0) allowanceBadges.push(`結${formatLeaveDays(entry.specialAllowances.kekkon)}`);
+    if (entry.specialAllowances.tokkyu !== null && entry.specialAllowances.tokkyu > 0) allowanceBadges.push(`特休${formatLeaveDays(entry.specialAllowances.tokkyu)}`);
+    if (entry.specialAllowances.refresh !== null && entry.specialAllowances.refresh > 0) allowanceBadges.push(`リフレ${formatLeaveDays(entry.specialAllowances.refresh)}`);
+    if (entry.specialAllowances.travel !== null && entry.specialAllowances.travel > 0) allowanceBadges.push(`旅行${formatLeaveDays(entry.specialAllowances.travel)}`);
 
     const maxMonthCells = Math.max(
       10,
@@ -278,8 +284,14 @@ export default function LeaveLedgerModal({
 
     const formatSpecialDate = (ev) =>
       `${ev.month}/${ev.day}${ev.days === 0.5 ? '(半)' : ''}`;
+    const formatTokkyuDate = (ev) => {
+      const halfSuffix = ev.days === 0.5 ? '半' : '';
+      if (ev.specialType === 'kango') return `${ev.month}/${ev.day}(子${halfSuffix})`;
+      if (ev.specialType === 'kekkon') return `${ev.month}/${ev.day}(結${halfSuffix})`;
+      return `${ev.month}/${ev.day}(${ev.shiftLabel}${halfSuffix})`;
+    };
 
-    const tokkyuList = st.specialEvents.tokkyu || [];
+    const combinedTokkyuList = st.combinedTokkyuEvents || [];
     const sekkyuList = st.specialEvents.sekkyu || [];
     const einenList = st.specialEvents.einen || [];
     const refreshList = st.specialEvents.refresh || [];
@@ -456,24 +468,36 @@ export default function LeaveLedgerModal({
                 特休
               </div>
               <div className="flex-1 px-1.5 py-0.5 flex items-center flex-wrap gap-1 min-h-[22px]">
-                {tokkyuList.length > 0 ? (
-                  tokkyuList.map((ev, idx) => (
+                {combinedTokkyuList.length > 0 ? (
+                  combinedTokkyuList.map((ev, idx) => (
                     <span
                       key={idx}
-                      className="px-1 py-0.2 rounded bg-rose-50 border border-rose-200 font-bold text-gray-800"
+                      className={`px-1 py-0.2 rounded border font-bold text-gray-800 ${
+                        ev.specialType === 'kango'
+                          ? 'bg-pink-50 border-pink-200'
+                          : ev.specialType === 'kekkon'
+                            ? 'bg-rose-50 border-rose-300'
+                            : 'bg-gray-50 border-gray-300'
+                      }`}
                       title={ev.shiftLabel}
                     >
-                      {formatSpecialDate(ev)}
+                      {formatTokkyuDate(ev)}
                     </span>
                   ))
                 ) : (
                   <span className="text-gray-300">-</span>
                 )}
-                {entry.specialAllowances.tokkyu !== null && (
-                  <span className="ml-auto text-[9px] text-gray-500 font-bold">
-                    計{formatLeaveDays(st.specialCounts.tokkyu)}/{formatLeaveDays(entry.specialAllowances.tokkyu)}
-                  </span>
-                )}
+                <div className="ml-auto flex items-center gap-1.5 text-[9px] text-gray-500 font-bold">
+                  {entry.specialAllowances.kango !== null && entry.specialAllowances.kango > 0 && (
+                    <span>子:{formatLeaveDays(st.specialCounts.kango)}/{formatLeaveDays(entry.specialAllowances.kango)}</span>
+                  )}
+                  {entry.specialAllowances.kekkon !== null && entry.specialAllowances.kekkon > 0 && (
+                    <span>結:{formatLeaveDays(st.specialCounts.kekkon)}/{formatLeaveDays(entry.specialAllowances.kekkon)}</span>
+                  )}
+                  {entry.specialAllowances.tokkyu !== null && entry.specialAllowances.tokkyu > 0 && (
+                    <span>他:{formatLeaveDays(st.specialCounts.tokkyu)}/{formatLeaveDays(entry.specialAllowances.tokkyu)}</span>
+                  )}
+                </div>
               </div>
             </div>
             <div className="col-span-3 flex items-stretch border-r border-gray-700">
@@ -490,6 +514,11 @@ export default function LeaveLedgerModal({
                 ) : (
                   <span className="text-gray-300">-</span>
                 )}
+                {entry.specialAllowances.einen !== null && entry.specialAllowances.einen > 0 && (
+                  <span className="ml-auto text-[9px] text-gray-500 font-bold">
+                    {formatLeaveDays(st.specialCounts.einen)}/{formatLeaveDays(entry.specialAllowances.einen)}
+                  </span>
+                )}
               </div>
             </div>
             <div className="col-span-3 flex items-stretch">
@@ -505,6 +534,11 @@ export default function LeaveLedgerModal({
                   ))
                 ) : (
                   <span className="text-gray-300">-</span>
+                )}
+                {entry.specialAllowances.travel !== null && entry.specialAllowances.travel > 0 && (
+                  <span className="ml-auto text-[9px] text-gray-500 font-bold">
+                    {formatLeaveDays(st.specialCounts.travel)}/{formatLeaveDays(entry.specialAllowances.travel)}
+                  </span>
                 )}
               </div>
             </div>
@@ -835,11 +869,11 @@ export default function LeaveLedgerModal({
                         職員名
                       </th>
                       <th className="border-b border-r px-2 py-2 text-center w-[86px]">区分</th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[112px]">今年度付与</th>
+                      <th className="border-b border-r px-2 py-2 text-center w-[76px]">前年度繰越</th>
                       <th className="border-b border-r px-2 py-2 text-center w-[76px]" title="積立休暇（累計上限14日）">
                         積立
                       </th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[76px]">前年度繰越</th>
-                      <th className="border-b border-r px-2 py-2 text-center w-[112px]">今年度付与</th>
                       <th
                         className="border-b border-r px-2 py-2 text-center w-[78px]"
                         title="年度途中からの導入時に、システム未入力月の年休消化日数を0.5日単位で補正します"
@@ -852,7 +886,7 @@ export default function LeaveLedgerModal({
                       </th>
                       <th className="border-b border-r px-2 py-2 text-center w-[92px]">年5日義務</th>
                       <th className="border-b border-r px-2 py-2 text-center w-[76px]">積立残</th>
-                      <th className="border-b px-2 py-2 text-left min-w-[155px]">特休・永年・リフレ等</th>
+                      <th className="border-b px-2 py-2 text-left min-w-[170px]">特休・子看・永年・リフレ等</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -907,40 +941,6 @@ export default function LeaveLedgerModal({
                             </td>
 
                             <td className="border-b border-r px-1.5 py-1 text-center">
-                              <input
-                                type="number"
-                                step="0.5"
-                                min="0"
-                                max="14"
-                                disabled={!isEditable || isExcluded}
-                                value={entry.accumulated}
-                                onChange={(e) =>
-                                  updateDraftEntry(staff.id, {
-                                    accumulated: e.target.value === '' ? 0 : Number(e.target.value),
-                                  })
-                                }
-                                className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs font-bold disabled:bg-gray-100 disabled:text-gray-400"
-                              />
-                            </td>
-
-                            <td className="border-b border-r px-1.5 py-1 text-center">
-                              <input
-                                type="number"
-                                step="0.5"
-                                min="0"
-                                max="40"
-                                disabled={!isEditable || isExcluded}
-                                value={entry.carryOver}
-                                onChange={(e) =>
-                                  updateDraftEntry(staff.id, {
-                                    carryOver: e.target.value === '' ? 0 : Number(e.target.value),
-                                  })
-                                }
-                                className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs font-bold disabled:bg-gray-100 disabled:text-gray-400"
-                              />
-                            </td>
-
-                            <td className="border-b border-r px-1.5 py-1 text-center">
                               <div className="flex items-center justify-center gap-1">
                                 <input
                                   type="number"
@@ -971,6 +971,40 @@ export default function LeaveLedgerModal({
                                   </button>
                                 )}
                               </div>
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max="40"
+                                disabled={!isEditable || isExcluded}
+                                value={entry.carryOver}
+                                onChange={(e) =>
+                                  updateDraftEntry(staff.id, {
+                                    carryOver: e.target.value === '' ? 0 : Number(e.target.value),
+                                  })
+                                }
+                                className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs font-bold disabled:bg-gray-100 disabled:text-gray-400"
+                              />
+                            </td>
+
+                            <td className="border-b border-r px-1.5 py-1 text-center">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max="14"
+                                disabled={!isEditable || isExcluded}
+                                value={entry.accumulated}
+                                onChange={(e) =>
+                                  updateDraftEntry(staff.id, {
+                                    accumulated: e.target.value === '' ? 0 : Number(e.target.value),
+                                  })
+                                }
+                                className="w-14 border border-gray-300 rounded px-1 py-0.5 text-right text-xs font-bold disabled:bg-gray-100 disabled:text-gray-400"
+                              />
                             </td>
 
                             <td className="border-b border-r px-1.5 py-1 text-center">
@@ -1040,30 +1074,30 @@ export default function LeaveLedgerModal({
                             <td className="border-b px-2 py-1">
                               <div className="flex items-center justify-between gap-1 flex-wrap">
                                 <div className="flex items-center gap-1 flex-wrap text-[10px]">
-                                  {st.specialCounts.tokkyu > 0 || entry.specialAllowances.tokkyu !== null ? (
-                                    <span className="px-1 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold">
-                                      特:{formatLeaveDays(st.specialCounts.tokkyu)}
-                                      {entry.specialAllowances.tokkyu !== null ? `/${formatLeaveDays(entry.specialAllowances.tokkyu)}` : ''}
-                                    </span>
-                                  ) : null}
-                                  {st.specialCounts.einen > 0 || entry.specialAllowances.einen !== null ? (
-                                    <span className="px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">
-                                      永:{formatLeaveDays(st.specialCounts.einen)}
-                                      {entry.specialAllowances.einen !== null ? `/${formatLeaveDays(entry.specialAllowances.einen)}` : ''}
-                                    </span>
-                                  ) : null}
-                                  {st.specialCounts.refresh > 0 || entry.specialAllowances.refresh !== null ? (
-                                    <span className="px-1 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold">
-                                      リ:{formatLeaveDays(st.specialCounts.refresh)}
-                                      {entry.specialAllowances.refresh !== null ? `/${formatLeaveDays(entry.specialAllowances.refresh)}` : ''}
-                                    </span>
-                                  ) : null}
-                                  {st.specialCounts.travel > 0 || entry.specialAllowances.travel !== null ? (
-                                    <span className="px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
-                                      旅:{formatLeaveDays(st.specialCounts.travel)}
-                                      {entry.specialAllowances.travel !== null ? `/${formatLeaveDays(entry.specialAllowances.travel)}` : ''}
-                                    </span>
-                                  ) : null}
+                                  {[
+                                    { key: 'refresh', short: 'リ', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+                                    { key: 'kango', short: '子', cls: 'bg-pink-50 text-pink-800 border-pink-200' },
+                                    { key: 'einen', short: '永', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+                                    { key: 'kekkon', short: '結', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+                                    { key: 'travel', short: '旅', cls: 'bg-teal-50 text-teal-700 border-teal-200' },
+                                    { key: 'tokkyu', short: '他', cls: 'bg-gray-100 text-gray-700 border-gray-300' },
+                                  ].map(({ key, short, cls }) => {
+                                    const sp = st.specialStats?.[key];
+                                    if (!sp || !sp.shouldShowBadge) return null;
+                                    return (
+                                      <span
+                                        key={key}
+                                        title={sp.tooltip}
+                                        className={`px-1 py-0.2 rounded border font-bold ${
+                                          sp.isOver ? 'bg-red-100 text-red-700 border-red-300' : cls
+                                        }`}
+                                      >
+                                        {sp.hasAllowance
+                                          ? `${short}:${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
+                                          : `${short}:取${formatLeaveDays(sp.used)}`}
+                                      </span>
+                                    );
+                                  })}
                                 </div>
                                 {isEditable && !isExcluded && (
                                   <button
@@ -1156,23 +1190,57 @@ export default function LeaveLedgerModal({
                           {/* 特別休暇付与枠＆備考インライン編集行 */}
                           {isSpecialOpen && isEditable && (
                             <tr className="bg-emerald-50/50">
-                              <td colSpan={11} className="border-b px-4 py-2.5 text-xs">
+                              <td colSpan={11} className="border-b px-4 py-2.5 text-xs space-y-2">
                                 <div className="flex flex-wrap items-center gap-3">
-                                  <span className="font-bold text-emerald-900">{staff.name} 特別休暇 付与枠（空欄は枠なし）:</span>
+                                  <span className="font-bold text-emerald-900">
+                                    {staff.name} 特別休暇 付与枠（空欄＝対象外／未設定）:
+                                  </span>
                                   {[
-                                    { key: 'tokkyu', label: '特休(子看等)' },
-                                    { key: 'einen', label: '永年休' },
-                                    { key: 'refresh', label: 'リフレ' },
-                                    { key: 'travel', label: '旅行' },
-                                  ].map(({ key, label }) => (
-                                    <label key={key} className="flex items-center gap-1">
+                                    {
+                                      key: 'kango',
+                                      label: '子看',
+                                      presets: [
+                                        { lbl: '5', val: 5, title: '小3まで1人: 5日' },
+                                        { lbl: '10', val: 10, title: '小3まで2人以上: 10日' },
+                                      ],
+                                    },
+                                    {
+                                      key: 'einen',
+                                      label: '永年休',
+                                      presets: [{ lbl: '5', val: 5, title: '10・20・30周年: 5日' }],
+                                    },
+                                    {
+                                      key: 'kekkon',
+                                      label: '結婚',
+                                      presets: [{ lbl: '5', val: 5, title: '結婚休暇: 5日' }],
+                                    },
+                                    {
+                                      key: 'travel',
+                                      label: '旅行',
+                                      presets: [],
+                                    },
+                                    {
+                                      key: 'refresh',
+                                      label: 'リフレ',
+                                      presets: [
+                                        { lbl: '3', val: 3, title: '標準: 3日' },
+                                        { lbl: '外', val: null, title: '対象外（空欄）' },
+                                      ],
+                                    },
+                                    {
+                                      key: 'tokkyu',
+                                      label: '他特休',
+                                      presets: [],
+                                    },
+                                  ].map(({ key, label, presets }) => (
+                                    <div key={key} className="flex items-center gap-1 bg-white px-2 py-1 rounded border border-emerald-200">
                                       <span className="text-gray-700 font-bold">{label}</span>
                                       <input
                                         type="number"
                                         step="0.5"
                                         min="0"
                                         max="30"
-                                        placeholder="未設定"
+                                        placeholder="-"
                                         value={entry.specialAllowances?.[key] ?? ''}
                                         onChange={(e) => {
                                           const rawVal = e.target.value;
@@ -1184,20 +1252,39 @@ export default function LeaveLedgerModal({
                                             },
                                           }));
                                         }}
-                                        className="w-16 border border-gray-300 rounded px-1.5 py-0.5 text-right bg-white font-bold"
+                                        className="w-12 border border-gray-300 rounded px-1 py-0.5 text-right bg-white font-bold"
                                       />
-                                    </label>
+                                      {presets.map((p) => (
+                                        <button
+                                          key={p.lbl}
+                                          type="button"
+                                          title={p.title}
+                                          onClick={() =>
+                                            updateDraftEntry(staff.id, (cur) => ({
+                                              ...cur,
+                                              specialAllowances: {
+                                                ...(cur.specialAllowances || {}),
+                                                [key]: p.val,
+                                              },
+                                            }))
+                                          }
+                                          className="px-1 py-0.5 rounded bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-800 border border-emerald-200 text-[10px] font-bold transition"
+                                        >
+                                          {p.lbl}
+                                        </button>
+                                      ))}
+                                    </div>
                                   ))}
-                                  <label className="flex items-center gap-1 flex-1 min-w-[180px]">
-                                    <span className="text-gray-700 font-bold shrink-0">備考</span>
-                                    <input
-                                      type="text"
-                                      value={entry.note || ''}
-                                      onChange={(e) => updateDraftEntry(staff.id, { note: e.target.value })}
-                                      placeholder="例: 1月入職のためリフレ対象外"
-                                      className="flex-1 border border-gray-300 rounded px-2 py-0.5 bg-white"
-                                    />
-                                  </label>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="text-gray-700 font-bold shrink-0">備考</span>
+                                  <input
+                                    type="text"
+                                    value={entry.note || ''}
+                                    onChange={(e) => updateDraftEntry(staff.id, { note: e.target.value })}
+                                    placeholder="例: 小3まで子2人(子看10日)、10周年永年5日、1月入職のためリフレ対象外"
+                                    className="flex-1 max-w-xl border border-gray-300 rounded px-2 py-0.5 bg-white"
+                                  />
                                 </div>
                               </td>
                             </tr>

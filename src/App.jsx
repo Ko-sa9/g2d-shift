@@ -9,6 +9,7 @@ import {
   getFiscalYear,
   getFiscalYearMonths,
   SPECIAL_LEAVE_TYPES,
+  SPECIAL_LEAVE_BADGE_META,
   resolveShiftLeaveConfig,
   resolveCellLeaveEffect,
   computeFiscalYearLeaveSummary,
@@ -2187,6 +2188,8 @@ export default function WorkScheduleApp() {
   const [showAnnualBellModal, setShowAnnualBellModal] = useState(false);
   // 年間休暇管理簿モーダル用状態
   const [showLeaveLedgerModal, setShowLeaveLedgerModal] = useState(false);
+  // 個人カレンダーの年休内訳（スマホ向けタップ開閉）
+  const [showPersonalLeaveDetail, setShowPersonalLeaveDetail] = useState(false);
   const [printPaperSize, setPrintPaperSize] = useState('A4');
   const [printOrientation, setPrintOrientation] = useState('portrait');
   const [printFitMode, setPrintFitMode] = useState('auto'); // 'auto' | 'manual'
@@ -12500,6 +12503,112 @@ ${messageText}`;
                     ※日付数字をタップするとその日の「施設別」が開きます
                   </span>
                 </div>
+                {(() => {
+                  const myLeaveStat = fiscalYearLeaveSummary.byStaff[appUser.id] || null;
+                  if (!myLeaveStat || myLeaveStat.entry.scope === 'excluded') return null;
+                  const myFurikyu = staffFurikyuStats[appUser.id] || { earned: 0, used: 0, rem: 0, isOver: false, tooltip: '' };
+                  const showMyFurikyu =
+                    appUser.jobTitle !== 'パート' &&
+                    appUser.jobTitle !== '顧問' &&
+                    (myFurikyu.earned > 0 || myFurikyu.used > 0);
+                  const visibleSpecials = SPECIAL_LEAVE_BADGE_META.map((meta) => ({
+                    meta,
+                    sp: myLeaveStat.specialStats?.[meta.key],
+                  })).filter(({ sp }) => sp && sp.shouldShowBadge);
+                  return (
+                    <div className="px-3 sm:px-4 py-1.5 bg-emerald-50/40 border-b border-emerald-100 space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap text-[10px] sm:text-[11px]">
+                        <span className="font-bold text-emerald-800/80 shrink-0 text-[10px]">
+                          {activeFiscalYear}年度:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShowPersonalLeaveDetail((prev) => !prev);
+                          }}
+                          title={`${myLeaveStat.tooltip}\n（タップで内訳を開閉）`}
+                          className={`px-1.5 py-0.5 rounded font-bold border inline-flex items-center gap-1 transition cursor-pointer ${
+                            myLeaveStat.isRegularOver
+                              ? 'bg-red-100 text-red-700 border-red-300'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-300'
+                          }`}
+                        >
+                          <span>
+                            有休: {formatLeaveDays(myLeaveStat.regularRem)}/{formatLeaveDays(myLeaveStat.regularTotal)}
+                          </span>
+                          <span className="text-[9px] opacity-70">{showPersonalLeaveDetail ? '▲' : '▼'}</span>
+                        </button>
+                        {myLeaveStat.entry.accumulated > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold border ${
+                              myLeaveStat.isAccumulatedOver
+                                ? 'bg-red-100 text-red-700 border-red-300'
+                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                            }`}
+                            title={`積立休暇: 残 ${formatLeaveDays(myLeaveStat.remAccumulated)}日 / 保有 ${formatLeaveDays(myLeaveStat.entry.accumulated)}日`}
+                          >
+                            積立: {formatLeaveDays(myLeaveStat.remAccumulated)}/{formatLeaveDays(myLeaveStat.entry.accumulated)}
+                          </span>
+                        )}
+                        {showMyFurikyu && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold border ${
+                              myFurikyu.isOver
+                                ? 'bg-red-100 text-red-700 border-red-300'
+                                : myFurikyu.rem > 0
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : 'bg-sky-50 text-sky-900 border-sky-200'
+                            }`}
+                            title={myFurikyu.tooltip}
+                          >
+                            振休: {formatLeaveDays(myFurikyu.rem)}/{formatLeaveDays(myFurikyu.earned)}
+                          </span>
+                        )}
+                        {visibleSpecials.map(({ meta, sp }) => (
+                          <span
+                            key={meta.key}
+                            title={sp.tooltip}
+                            className={`px-1.5 py-0.5 rounded font-bold border ${
+                              sp.isOver ? 'bg-red-100 text-red-700 border-red-300' : meta.colorClass
+                            }`}
+                          >
+                            {sp.hasAllowance
+                              ? `${meta.label}: ${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
+                              : `${meta.label}: 取${formatLeaveDays(sp.used)}`}
+                          </span>
+                        ))}
+                      </div>
+                      {showPersonalLeaveDetail && (
+                        <div className="pt-1 border-t border-emerald-200/70 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-gray-700">
+                          <span>
+                            前年度: <strong>{formatLeaveDays(myLeaveStat.remCarryOver)}/{formatLeaveDays(myLeaveStat.entry.carryOver)}</strong>
+                          </span>
+                          <span>
+                            今年度: <strong>{formatLeaveDays(myLeaveStat.remGranted)}/{formatLeaveDays(myLeaveStat.entry.granted)}</strong>
+                          </span>
+                          <span>
+                            積立: <strong>{formatLeaveDays(myLeaveStat.remAccumulated)}/{formatLeaveDays(myLeaveStat.entry.accumulated)}</strong>
+                          </span>
+                          <span>
+                            総数: <strong>{formatLeaveDays(myLeaveStat.grandRem)}/{formatLeaveDays(myLeaveStat.grandTotal)}</strong>
+                          </span>
+                          {myLeaveStat.requiresFiveDays && (
+                            <span
+                              className={`font-bold ${
+                                myLeaveStat.fiveDayMet ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {myLeaveStat.fiveDayMet
+                                ? '年5日義務: 達成済'
+                                : `年5日義務: あと${formatLeaveDays(myLeaveStat.fiveDayRemaining)}日`}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {!isScheduleFinalized && (
                   <div className="px-4 py-1.5 bg-white border-b flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-gray-500">
                     <span>※日付横の「休○」は現在の休み希望人数（パート除く）</span>
@@ -13028,6 +13137,23 @@ ${messageText}`;
                                   {`振休:${formatLeaveDays(furikyuStat.rem)}/${formatLeaveDays(furikyuStat.earned)}`}
                                 </span>
                               )}
+                              {appUser.role === 'admin' && showPaidLeaveBadge && SPECIAL_LEAVE_BADGE_META.map((meta) => {
+                                const sp = leaveStat.specialStats?.[meta.key];
+                                if (!sp || !sp.shouldShowBadge) return null;
+                                return (
+                                  <span
+                                    key={meta.key}
+                                    className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                      sp.isOver ? 'bg-red-50 text-red-700 border-red-300' : meta.colorClass
+                                    }`}
+                                    title={sp.tooltip}
+                                  >
+                                    {sp.hasAllowance
+                                      ? `${meta.shortLabel}:${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
+                                      : `${meta.shortLabel}:取${formatLeaveDays(sp.used)}`}
+                                  </span>
+                                );
+                              })}
                               {appUser.role === 'admin' && partContractBadge && (
                                 <span
                                   className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-tight shrink-0"
@@ -14577,6 +14703,23 @@ ${messageText}`;
                             振休: {formatLeaveDays(popupFurikyu.rem)}/{formatLeaveDays(popupFurikyu.earned)}
                           </span>
                         )}
+                        {showPopupPaidLeave && SPECIAL_LEAVE_BADGE_META.map((meta) => {
+                          const sp = popupLeaveStat.specialStats?.[meta.key];
+                          if (!sp || !sp.shouldShowBadge) return null;
+                          return (
+                            <span
+                              key={meta.key}
+                              className={`px-1.5 py-0.5 rounded font-bold border ${
+                                sp.isOver ? 'bg-red-100 text-red-700 border-red-300' : meta.colorClass
+                              }`}
+                              title={sp.tooltip}
+                            >
+                              {sp.hasAllowance
+                                ? `${meta.label}: ${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
+                                : `${meta.label}: 取${formatLeaveDays(sp.used)}`}
+                            </span>
+                          );
+                        })}
                       </div>
                       <button
                         type="button"

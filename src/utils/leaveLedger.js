@@ -39,10 +39,20 @@ export const LEAVE_SCOPE_OPTIONS = [
 export const SPECIAL_LEAVE_TYPES = [
   { value: '', label: 'なし（通常）', shortLabel: '' },
   { value: 'sekkyu', label: '積休（積立から減算）', shortLabel: '積休' },
-  { value: 'tokkyu', label: '特休（子看・慶弔・看護等）', shortLabel: '特休' },
+  { value: 'kango', label: '子看（子の看護休暇・特休欄に(子)表示）', shortLabel: '子看' },
+  { value: 'kekkon', label: '結婚（結婚休暇・特休欄に(結)表示）', shortLabel: '結婚' },
+  { value: 'tokkyu', label: 'その他特休（慶弔・忌引等）', shortLabel: '特休' },
   { value: 'einen', label: '永年休', shortLabel: '永年休' },
   { value: 'refresh', label: 'リフレ（リフレッシュ休暇）', shortLabel: 'リフレ' },
   { value: 'travel', label: '旅行', shortLabel: '旅行' },
+];
+
+export const SPECIAL_LEAVE_BADGE_META = [
+  { key: 'refresh', label: 'リフレ', shortLabel: 'リ', colorClass: 'bg-amber-50 text-amber-800 border-amber-200' },
+  { key: 'kango', label: '子', shortLabel: '子', colorClass: 'bg-pink-50 text-pink-800 border-pink-200' },
+  { key: 'einen', label: '永', shortLabel: '永', colorClass: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+  { key: 'kekkon', label: '結', shortLabel: '結', colorClass: 'bg-rose-50 text-rose-800 border-rose-200' },
+  { key: 'travel', label: '旅', shortLabel: '旅', colorClass: 'bg-teal-50 text-teal-800 border-teal-200' },
 ];
 
 // 就業規則ベース 年次有給休暇 付与日数プリセット（参考選択用）
@@ -183,6 +193,10 @@ export const resolveShiftLeaveConfig = (def, categoryDefs = {}, helpers = {}) =>
   } else if (catKind === 'off' || catKind === 'req') {
     if (lbl.includes('積休') || lbl.includes('積立')) {
       specialLeaveType = 'sekkyu';
+    } else if (lbl.includes('子看') || lbl.includes('看護')) {
+      specialLeaveType = 'kango';
+    } else if (lbl.includes('結婚') || lbl.includes('結休')) {
+      specialLeaveType = 'kekkon';
     } else if (lbl.includes('永年')) {
       specialLeaveType = 'einen';
     } else if (lbl.includes('リフレ') || lbl.includes('ﾘﾌﾚ') || (codeNorm === 'R' && catKind === 'off')) {
@@ -192,9 +206,8 @@ export const resolveShiftLeaveConfig = (def, categoryDefs = {}, helpers = {}) =>
     } else if (
       lbl.includes('特休') ||
       lbl.includes('特別') ||
-      lbl.includes('子看') ||
-      lbl.includes('看護') ||
-      lbl.includes('慶弔')
+      lbl.includes('慶弔') ||
+      lbl.includes('忌引')
     ) {
       specialLeaveType = 'tokkyu';
     }
@@ -319,6 +332,8 @@ export const resolveStaffLedgerEntry = (staff, ledgerDoc = null) => {
         ? roundHalf(Math.max(0, Number(saved.initialUsedAdjustment) || 0))
         : 0,
     specialAllowances: {
+      kango: parseAllowance(saved?.specialAllowances?.kango),
+      kekkon: parseAllowance(saved?.specialAllowances?.kekkon),
       tokkyu: parseAllowance(saved?.specialAllowances?.tokkyu),
       einen: parseAllowance(saved?.specialAllowances?.einen),
       refresh:
@@ -391,6 +406,8 @@ export const computeFiscalYearLeaveSummary = ({
     const monthlyPaidTotals = {};
     const specialEvents = {
       sekkyu: [],
+      kango: [],
+      kekkon: [],
       tokkyu: [],
       einen: [],
       refresh: [],
@@ -398,11 +415,14 @@ export const computeFiscalYearLeaveSummary = ({
     };
     const specialCounts = {
       sekkyu: 0,
+      kango: 0,
+      kekkon: 0,
       tokkyu: 0,
       einen: 0,
       refresh: 0,
       travel: 0,
     };
+    const combinedTokkyuEvents = [];
     let paidUsedFromSchedules = 0;
 
     fyMonths.forEach(({ year: y, month: m, scheduleId }) => {
@@ -444,17 +464,26 @@ export const computeFiscalYearLeaveSummary = ({
         }
 
         if (effect.specialLeaveType && specialEvents[effect.specialLeaveType]) {
-          specialEvents[effect.specialLeaveType].push({
+          const evObj = {
             year: y,
             month: m,
             day: d,
             days: effect.specialLeaveDays,
             shiftCode: code,
             shiftLabel: def.label || code,
-          });
+            specialType: effect.specialLeaveType,
+          };
+          specialEvents[effect.specialLeaveType].push(evObj);
           specialCounts[effect.specialLeaveType] = roundHalf(
             specialCounts[effect.specialLeaveType] + effect.specialLeaveDays
           );
+          if (
+            effect.specialLeaveType === 'kango' ||
+            effect.specialLeaveType === 'kekkon' ||
+            effect.specialLeaveType === 'tokkyu'
+          ) {
+            combinedTokkyuEvents.push(evObj);
+          }
         }
       }
 
@@ -506,6 +535,39 @@ export const computeFiscalYearLeaveSummary = ({
       );
     }
 
+    const specialStats = {};
+    ['refresh', 'kango', 'einen', 'kekkon', 'travel', 'tokkyu'].forEach((k) => {
+      const allowance = entry.specialAllowances?.[k] ?? null;
+      const used = specialCounts[k] || 0;
+      const hasAllowance = allowance !== null && allowance > 0;
+      const rem = hasAllowance ? roundHalf(Math.max(0, allowance - used)) : 0;
+      const isOver = hasAllowance ? used > allowance : false;
+      const evs = specialEvents[k] || [];
+      const datesStr = evs.map((ev) => `${ev.month}/${ev.day}${ev.days === 0.5 ? '(半)' : ''}`).join(', ');
+      const labelMap = {
+        refresh: 'リフレッシュ休暇',
+        kango: '子の看護休暇',
+        einen: '永年休',
+        kekkon: '結婚休暇',
+        travel: '旅行休暇',
+        tokkyu: 'その他特休',
+      };
+      const title = labelMap[k] || k;
+      const tooltip = hasAllowance
+        ? `${title}: 残 ${formatLeaveDays(rem)}日 / 付与 ${formatLeaveDays(allowance)}日（取得 ${formatLeaveDays(used)}日${datesStr ? `：${datesStr}` : ''}）${isOver ? ` ※${formatLeaveDays(used - allowance)}日超過` : ''}`
+        : `${title}: 取得 ${formatLeaveDays(used)}日${datesStr ? `（${datesStr}）` : ''}（付与枠未設定）`;
+      specialStats[k] = {
+        key: k,
+        allowance,
+        used,
+        rem,
+        isOver,
+        hasAllowance,
+        shouldShowBadge: entry.scope !== 'excluded' && (hasAllowance || used > 0),
+        tooltip,
+      };
+    });
+
     byStaff[staff.id] = {
       staffId: staff.id,
       entry,
@@ -529,6 +591,8 @@ export const computeFiscalYearLeaveSummary = ({
       fiveDayMet,
       specialEvents,
       specialCounts,
+      specialStats,
+      combinedTokkyuEvents,
       tooltip: tooltipLines.join('\n'),
     };
   });
