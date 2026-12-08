@@ -393,7 +393,77 @@ export const buildLedgerDayCells = (events = []) => {
 };
 
 /**
- * 年度（4月〜翌3月）の全月スケジュールから職員ごとの年休・積立・特休集計を一括計算
+ * 年度（4月〜翌3月）各月の「日曜を除く祝日・外来休診日数」を自動算出
+ */
+export const getAutoHolidayQuotaByMonth = (fiscalYear, clinicClosedDays = [], helpers = {}) => {
+  const { getDaysInMonth, isSunday, isHoliday } = helpers;
+  const fyMonths = getFiscalYearMonths(fiscalYear);
+  const result = {};
+  fyMonths.forEach(({ year: y, month: m }) => {
+    const daysCount = getDaysInMonth ? getDaysInMonth(y, m) : new Date(y, m, 0).getDate();
+    let count = 0;
+    for (let d = 1; d <= daysCount; d++) {
+      const isSun = isSunday ? isSunday(y, m, d) : new Date(y, m - 1, d).getDay() === 0;
+      if (isSun) continue;
+      const isHol = isHoliday ? isHoliday(y, m, d, clinicClosedDays) : false;
+      if (isHol) count++;
+    }
+    result[m] = count;
+  });
+  return result;
+};
+
+/**
+ * 年度の各月（4〜翌3月）における指定休・祝日振休の基準枠数を解決
+ */
+export const resolveMonthlyOffQuotas = (fiscalYear, ledgerDoc = null, clinicClosedDays = [], helpers = {}) => {
+  const autoHolidays = getAutoHolidayQuotaByMonth(fiscalYear, clinicClosedDays, helpers);
+  const savedDesignated = ledgerDoc?.monthlyDesignatedOffQuotas || {};
+  const savedHoliday = ledgerDoc?.monthlyHolidayOffQuotas || {};
+  const byMonth = {};
+  [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3].forEach((m) => {
+    const rawDes = savedDesignated[m] ?? savedDesignated[String(m)];
+    const designatedQuota =
+      rawDes !== undefined && rawDes !== null && rawDes !== '' && Number.isFinite(Number(rawDes))
+        ? Math.max(0, Math.min(10, Math.floor(Number(rawDes))))
+        : 4;
+    const rawHol = savedHoliday[m] ?? savedHoliday[String(m)];
+    const isHolidayOverridden =
+      rawHol !== undefined && rawHol !== null && rawHol !== '' && Number.isFinite(Number(rawHol));
+    const autoHolidayQuota = autoHolidays[m] ?? 0;
+    const holidayQuota = isHolidayOverridden
+      ? Math.max(0, Math.min(10, Math.floor(Number(rawHol))))
+      : autoHolidayQuota;
+    byMonth[m] = {
+      designatedQuota,
+      autoHolidayQuota,
+      holidayQuota,
+      isHolidayOverridden,
+    };
+  });
+  return byMonth;
+};
+
+/**
+ * 指定休シフト（表示名に「指定」を含む、または休みカテゴリのコード S）かどうかを判定
+ */
+export const isDesignatedOffShiftDef = (def, categoryDefs = {}, helpers = {}) => {
+  if (!def) return false;
+  const { getEffectiveShiftType, getCategoryKindById } = helpers;
+  const effType = getEffectiveShiftType ? getEffectiveShiftType(def, categoryDefs) : def.type || 'shift';
+  if (effType !== 'shift') return false;
+  const lbl = String(def.label || '').trim();
+  const codeNorm = normalizeAsciiToken(def.code);
+  const catKind = getCategoryKindById
+    ? getCategoryKindById(def.category, categoryDefs)
+    : categoryDefs?.[def.category]?.kind || '';
+  if (lbl.includes('指定')) return true;
+  if (codeNorm === 'S' && catKind === 'off') return true;
+  return false;
+};
+
+/**
+ * 年度（4月〜翌3月）の全月スケジュールから職員ごとの年休・積立・特休・指定休・祝日振休集計を一括計算
  */
 export const computeFiscalYearLeaveSummary = ({
   fiscalYear,
@@ -405,15 +475,24 @@ export const computeFiscalYearLeaveSummary = ({
   clinicClosedDays = [],
   helpers = {},
 }) => {
-  const { getDaysInMonth, isSunday, isHoliday } = helpers;
+  const { getDaysInMonth, isSunday, isHoliday, isNonWorkOrKoushutsuShiftDef } = helpers;
   const fyMonths = getFiscalYearMonths(fiscalYear);
+  const monthlyOffQuotas = resolveMonthlyOffQuotas(fiscalYear, ledgerDoc, clinicClosedDays, helpers);
   const byStaff = {};
 
   staffList.forEach((staff) => {
     const entry = resolveStaffLedgerEntry(staff, ledgerDoc);
+    const isFulltime = entry.scope === 'fulltime';
     const monthlyPaidEvents = {};
     const monthlyPaidCells = {};
     const monthlyPaidTotals = {};
+    const monthlyDesignatedEvents = {};
+    const monthlyDesignatedCells = {};
+    const monthlyDesignatedTotals = {};
+    const monthlyHolidayOffEvents = {};
+    const monthlyHolidayOffCells = {};
+    const monthlyHolidayOffTotals = {};
+    const monthHasScheduleData = {};
     const specialEvents = {
       sekkyu: [],
       kango: [],
@@ -441,16 +520,64 @@ export const computeFiscalYearLeaveSummary = ({
       const staffHalfModes = sched?.halfDayModes?.[staff.id] || {};
       const daysCount = getDaysInMonth ? getDaysInMonth(y, m) : new Date(y, m, 0).getDate();
       const events = [];
+      const designatedEvents = [];
+      const holidayOffEvents = [];
       let monthPaidSum = 0;
+      let monthDesignatedSum = 0;
+      let monthHolidayOffSum = 0;
+
+      // 未作成月（希望休のみ先に入力されている未来月など）で空欄を公休誤カウントしないため、
+      // 当月に本人の出勤シフト（または指定/振休シフト）が1日以上ある月のみ空欄を公休・祝日休として集計
+      let hasWorkOrOffShiftInMonth = false;
+      for (let d = 1; d <= daysCount; d++) {
+        const c = staffShifts[d];
+        if (!c) continue;
+        const df = shiftDefs[c];
+        if (!df) continue;
+        const isNonWork = isNonWorkOrKoushutsuShiftDef
+          ? isNonWorkOrKoushutsuShiftDef(df, categoryDefs)
+          : false;
+        if (!isNonWork) {
+          hasWorkOrOffShiftInMonth = true;
+          break;
+        }
+      }
+      monthHasScheduleData[m] = hasWorkOrOffShiftInMonth;
 
       for (let d = 1; d <= daysCount; d++) {
-        const code = staffShifts[d];
-        if (!code) continue;
-        const def = shiftDefs[code];
-        if (!def) continue;
-
         const isSun = isSunday ? isSunday(y, m, d) : new Date(y, m - 1, d).getDay() === 0;
         const isHol = isHoliday ? isHoliday(y, m, d, clinicClosedDays) : false;
+        const code = staffShifts[d];
+        const def = code ? shiftDefs[code] : null;
+
+        if (!def) {
+          // 正職員かつシフト作成済み月の日曜以外の空欄 → 祝日・休診日は「祝日・振休」、平日は「指定休」
+          if (isFulltime && hasWorkOrOffShiftInMonth && !isSun) {
+            if (isHol) {
+              holidayOffEvents.push({
+                year: y,
+                month: m,
+                day: d,
+                amount: 1,
+                shiftCode: '',
+                shiftLabel: '祝日・休診休',
+              });
+              monthHolidayOffSum = roundHalf(monthHolidayOffSum + 1);
+            } else {
+              designatedEvents.push({
+                year: y,
+                month: m,
+                day: d,
+                amount: 1,
+                shiftCode: '',
+                shiftLabel: '公休',
+              });
+              monthDesignatedSum = roundHalf(monthDesignatedSum + 1);
+            }
+          }
+          continue;
+        }
+
         const effect = resolveCellLeaveEffect({
           shiftDef: def,
           categoryDefs,
@@ -459,6 +586,31 @@ export const computeFiscalYearLeaveSummary = ({
           halfDayMode: staffHalfModes[d] || null,
           helpers,
         });
+
+        if (isFulltime && !isSun) {
+          if (isDesignatedOffShiftDef(def, categoryDefs, helpers)) {
+            designatedEvents.push({
+              year: y,
+              month: m,
+              day: d,
+              amount: 1,
+              shiftCode: code,
+              shiftLabel: def.label || code,
+            });
+            monthDesignatedSum = roundHalf(monthDesignatedSum + 1);
+          }
+          if (effect.furikyuUsed > 0) {
+            holidayOffEvents.push({
+              year: y,
+              month: m,
+              day: d,
+              amount: effect.furikyuUsed,
+              shiftCode: code,
+              shiftLabel: def.label || code,
+            });
+            monthHolidayOffSum = roundHalf(monthHolidayOffSum + effect.furikyuUsed);
+          }
+        }
 
         if (effect.paidLeaveUsed > 0) {
           events.push({
@@ -500,6 +652,12 @@ export const computeFiscalYearLeaveSummary = ({
       monthlyPaidEvents[m] = events;
       monthlyPaidCells[m] = buildLedgerDayCells(events);
       monthlyPaidTotals[m] = monthPaidSum;
+      monthlyDesignatedEvents[m] = designatedEvents;
+      monthlyDesignatedCells[m] = buildLedgerDayCells(designatedEvents);
+      monthlyDesignatedTotals[m] = monthDesignatedSum;
+      monthlyHolidayOffEvents[m] = holidayOffEvents;
+      monthlyHolidayOffCells[m] = buildLedgerDayCells(holidayOffEvents);
+      monthlyHolidayOffTotals[m] = monthHolidayOffSum;
       paidUsedFromSchedules = roundHalf(paidUsedFromSchedules + monthPaidSum);
     });
 
@@ -584,6 +742,13 @@ export const computeFiscalYearLeaveSummary = ({
       monthlyPaidEvents,
       monthlyPaidCells,
       monthlyPaidTotals,
+      monthlyDesignatedEvents,
+      monthlyDesignatedCells,
+      monthlyDesignatedTotals,
+      monthlyHolidayOffEvents,
+      monthlyHolidayOffCells,
+      monthlyHolidayOffTotals,
+      monthHasScheduleData,
       paidUsedFromSchedules,
       paidUsedTotal,
       remCarryOver,
@@ -610,6 +775,7 @@ export const computeFiscalYearLeaveSummary = ({
   return {
     fiscalYear,
     fyMonths,
+    monthlyOffQuotas,
     byStaff,
   };
 };

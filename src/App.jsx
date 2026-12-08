@@ -13387,9 +13387,11 @@ ${messageText}`;
                                 <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 font-bold border border-blue-200">
                                   出勤合計: {dailyStats[d]?.total || 0}名
                                 </span>
-                                <span className="px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 font-bold border border-pink-200">
-                                  休み希望: {offReqCount}名
-                                </span>
+                                {appUser.role === 'admin' && (
+                                  <span className="px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 font-bold border border-pink-200">
+                                    休み希望: {offReqCount}名
+                                  </span>
+                                )}
                                 {appUser.role === 'admin' && (dailyDateBadgeMap[d]?.criticalCount || 0) > 0 && (
                                   <span
                                     className="px-2 py-0.5 rounded-full font-bold border bg-red-100 text-red-700 border-red-300"

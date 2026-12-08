@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Check,
   Loader2,
+  Calendar,
 } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import {
@@ -23,10 +24,27 @@ import {
   PARTTIME_TENURE_LABELS,
   PARTTIME_GRANT_PRESETS,
   resolveStaffLedgerEntry,
+  resolveMonthlyOffQuotas,
   computeFiscalYearLeaveSummary,
 } from '../utils/leaveLedger';
 
 const FISCAL_MONTH_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
+
+const formatPartContractLabel = (staff) => {
+  if (!staff || staff.jobTitle !== 'パート') return null;
+  const minRaw = staff.contractWorkDaysMin;
+  const maxRaw = staff.contractWorkDaysMax;
+  const hasMin = minRaw !== undefined && minRaw !== null && minRaw !== '' && !isNaN(Number(minRaw));
+  const hasMax = maxRaw !== undefined && maxRaw !== null && maxRaw !== '' && !isNaN(Number(maxRaw));
+  if (!hasMin && !hasMax) return null;
+  const minVal = hasMin
+    ? Math.max(1, Math.min(6, Math.round(Number(minRaw))))
+    : Math.max(1, Math.min(6, Math.round(Number(maxRaw))));
+  const maxVal = hasMax
+    ? Math.max(minVal, Math.min(6, Math.round(Number(maxRaw))))
+    : minVal;
+  return minVal === maxVal ? `週${minVal}日` : `週${minVal}〜${maxVal}日`;
+};
 
 export default function LeaveLedgerModal({
   isOpen,
@@ -50,6 +68,7 @@ export default function LeaveLedgerModal({
   const [selectedStaffId, setSelectedStaffId] = useState('');
   const [onlyUnmetFiveDays, setOnlyUnmetFiveDays] = useState(false);
   const [showPresetGuide, setShowPresetGuide] = useState(false);
+  const [showMonthlyQuotaPanel, setShowMonthlyQuotaPanel] = useState(false);
   const [presetPickerStaffId, setPresetPickerStaffId] = useState(null);
   const [specialEditStaffId, setSpecialEditStaffId] = useState(null);
 
@@ -58,6 +77,8 @@ export default function LeaveLedgerModal({
   const [isLoadingFY, setIsLoadingFY] = useState(false);
 
   const [draftEntries, setDraftEntries] = useState({});
+  const [draftDesignatedQuotas, setDraftDesignatedQuotas] = useState({});
+  const [draftHolidayQuotas, setDraftHolidayQuotas] = useState({});
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [printMode, setPrintMode] = useState('single'); // 'single' | 'all'
@@ -124,7 +145,17 @@ export default function LeaveLedgerModal({
       nextDraft[s.id] = resolveStaffLedgerEntry(s, baseLedgerDoc);
     });
     setDraftEntries(nextDraft);
-  }, [isOpen, staffList, baseLedgerDoc, fiscalYear, isDirty]);
+
+    const resolvedQuotas = resolveMonthlyOffQuotas(fiscalYear, baseLedgerDoc, clinicClosedDays, helpers);
+    const nextDes = {};
+    const nextHol = {};
+    FISCAL_MONTH_ORDER.forEach((m) => {
+      nextDes[m] = resolvedQuotas[m].designatedQuota;
+      nextHol[m] = resolvedQuotas[m].isHolidayOverridden ? resolvedQuotas[m].holidayQuota : '';
+    });
+    setDraftDesignatedQuotas(nextDes);
+    setDraftHolidayQuotas(nextHol);
+  }, [isOpen, staffList, baseLedgerDoc, fiscalYear, isDirty, clinicClosedDays, helpers]);
 
   // ドラフト反映後の仮想 ledgerDoc を用いてリアルタイム再計算
   const effectiveLedgerDoc = useMemo(
@@ -132,8 +163,10 @@ export default function LeaveLedgerModal({
       ...(baseLedgerDoc || {}),
       fiscalYear,
       staffEntries: draftEntries,
+      monthlyDesignatedOffQuotas: draftDesignatedQuotas,
+      monthlyHolidayOffQuotas: draftHolidayQuotas,
     }),
-    [baseLedgerDoc, fiscalYear, draftEntries]
+    [baseLedgerDoc, fiscalYear, draftEntries, draftDesignatedQuotas, draftHolidayQuotas]
   );
 
   const summary = useMemo(
@@ -219,9 +252,25 @@ export default function LeaveLedgerModal({
         };
       });
 
+      const normalizedDesignated = {};
+      const normalizedHoliday = {};
+      FISCAL_MONTH_ORDER.forEach((m) => {
+        const rawD = draftDesignatedQuotas[m];
+        normalizedDesignated[m] =
+          rawD !== '' && rawD !== null && rawD !== undefined && Number.isFinite(Number(rawD))
+            ? Math.max(0, Math.min(10, Math.floor(Number(rawD))))
+            : 4;
+        const rawH = draftHolidayQuotas[m];
+        if (rawH !== '' && rawH !== null && rawH !== undefined && Number.isFinite(Number(rawH))) {
+          normalizedHoliday[m] = Math.max(0, Math.min(10, Math.floor(Number(rawH))));
+        }
+      });
+
       const payload = {
         fiscalYear,
         staffEntries: normalizedEntries,
+        monthlyDesignatedOffQuotas: normalizedDesignated,
+        monthlyHolidayOffQuotas: normalizedHoliday,
         confirmStamps: baseLedgerDoc?.confirmStamps || {},
         updatedAt: new Date().toISOString(),
       };
@@ -273,11 +322,35 @@ export default function LeaveLedgerModal({
     if (entry.specialAllowances.refresh !== null && entry.specialAllowances.refresh > 0) allowanceBadges.push(`リフレ${formatLeaveDays(entry.specialAllowances.refresh)}`);
     if (entry.specialAllowances.travel !== null && entry.specialAllowances.travel > 0) allowanceBadges.push(`旅行${formatLeaveDays(entry.specialAllowances.travel)}`);
 
+    const isFulltimeSheet = entry.scope === 'fulltime';
+    const partContractLbl = formatPartContractLabel(staff);
+    const quotasByMonth = summary.monthlyOffQuotas || {};
+
     const maxMonthCells = Math.max(
-      10,
+      isFulltimeSheet ? 8 : 10,
       ...FISCAL_MONTH_ORDER.map((m) => (st.monthlyPaidCells[m] || []).length)
     );
     const dayColIndexes = Array.from({ length: maxMonthCells }, (_, i) => i);
+
+    const maxDesignatedCols = isFulltimeSheet
+      ? Math.max(
+          4,
+          ...FISCAL_MONTH_ORDER.map((m) =>
+            Math.max(quotasByMonth[m]?.designatedQuota ?? 4, (st.monthlyDesignatedCells?.[m] || []).length)
+          )
+        )
+      : 0;
+    const designatedColIndexes = Array.from({ length: maxDesignatedCols }, (_, i) => i);
+
+    const maxHolidayCols = isFulltimeSheet
+      ? Math.max(
+          4,
+          ...FISCAL_MONTH_ORDER.map((m) =>
+            Math.max(quotasByMonth[m]?.holidayQuota ?? 0, (st.monthlyHolidayOffCells?.[m] || []).length)
+          )
+        )
+      : 0;
+    const holidayColIndexes = Array.from({ length: maxHolidayCols }, (_, i) => i);
 
     const rowHeightClass = compactForPrint ? 'h-[23px]' : 'h-[36px]';
     const fontSizeClass = compactForPrint ? 'text-[10px]' : 'text-xs';
@@ -310,7 +383,8 @@ export default function LeaveLedgerModal({
               {staff.name}
             </span>
             <span className="text-[10px] text-gray-600 font-bold">
-              （{LEAVE_SCOPE_OPTIONS.find((o) => o.value === entry.scope)?.label || '正職員'}）
+              （{LEAVE_SCOPE_OPTIONS.find((o) => o.value === entry.scope)?.label || '正職員'}
+              {partContractLbl ? `・${partContractLbl}` : ''}）
             </span>
             {allowanceBadges.length > 0 && (
               <span className={`${compactForPrint ? 'text-[9.5px]' : 'text-xs'} font-bold text-gray-800`}>
@@ -351,17 +425,139 @@ export default function LeaveLedgerModal({
                 colSpan={maxMonthCells}
                 className="border border-gray-700 py-0.5 text-center font-bold"
               >
-                年次有給休暇 取得日（半休0.5日は斜線分割：左上＝1回目／右下＝2回目）
+                年次有給休暇 取得日（半休0.5日＝斜線分割）
               </th>
-              <th className="border border-gray-700 w-[40px] py-0.5 text-center font-bold bg-amber-100">
+              <th className="border border-gray-700 w-[36px] py-0.5 text-center font-bold bg-amber-100">
                 計
               </th>
+              {isFulltimeSheet && (
+                <>
+                  <th
+                    colSpan={maxDesignatedCols}
+                    className="border border-gray-700 py-0.5 text-center font-bold bg-sky-50"
+                  >
+                    指定休
+                  </th>
+                  <th
+                    colSpan={maxHolidayCols}
+                    className="border border-gray-700 py-0.5 text-center font-bold bg-rose-50"
+                  >
+                    祝日・振休
+                  </th>
+                </>
+              )}
             </tr>
           </thead>
           <tbody>
             {FISCAL_MONTH_ORDER.map((m, mIdx) => {
               const cells = st.monthlyPaidCells[m] || [];
               const mTotal = st.monthlyPaidTotals[m] || 0;
+              const desCells = st.monthlyDesignatedCells?.[m] || [];
+              const desTotal = st.monthlyDesignatedTotals?.[m] || 0;
+              const holCells = st.monthlyHolidayOffCells?.[m] || [];
+              const holTotal = st.monthlyHolidayOffTotals?.[m] || 0;
+              const hasSched = Boolean(st.monthHasScheduleData?.[m]);
+              const desQuota = quotasByMonth[m]?.designatedQuota ?? 4;
+              const holQuota = quotasByMonth[m]?.holidayQuota ?? 0;
+
+              const renderOffSlotCell = ({ key, cell, colIdx, quota, total, hasData, categoryTitle }) => {
+                const isShort = hasData && total < quota;
+                const isOver = hasData && total > quota;
+                const summaryHint = hasData
+                  ? `${m}月 ${categoryTitle}: 取得 ${formatLeaveDays(total)}日 / 基準 ${quota}日${
+                      isShort
+                        ? `（あと${formatLeaveDays(quota - total)}日）`
+                        : isOver
+                          ? `（${formatLeaveDays(total - quota)}日超過）`
+                          : ''
+                    }`
+                  : `${m}月 ${categoryTitle}: 基準 ${quota}日（未作成）`;
+
+                if (!cell) {
+                  if (colIdx >= quota) {
+                    return (
+                      <td key={key} title={summaryHint} className="border border-gray-400 p-0 bg-gray-50/40 align-middle">
+                        <div className={`w-full relative overflow-hidden ${compactForPrint ? 'h-[23px]' : 'h-[36px]'}`}>
+                          <svg
+                            className="absolute inset-0 w-full h-full pointer-events-none"
+                            preserveAspectRatio="none"
+                            viewBox="0 0 100 100"
+                            aria-hidden="true"
+                          >
+                            <line x1="0" y1="0" x2="100" y2="100" stroke="#9ca3af" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                            <line x1="100" y1="0" x2="0" y2="100" stroke="#9ca3af" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                          </svg>
+                        </div>
+                      </td>
+                    );
+                  }
+                  return (
+                    <td
+                      key={key}
+                      title={summaryHint}
+                      className={`border border-gray-400 ${isShort ? 'bg-amber-50/80' : 'bg-white'}`}
+                    />
+                  );
+                }
+
+                const highlightBg = isOver ? 'bg-red-50/80' : isShort ? 'bg-amber-50/50' : 'bg-white';
+                const highlightText = isOver ? 'text-red-700' : 'text-gray-900';
+
+                if (cell.type === 'full') {
+                  return (
+                    <td
+                      key={key}
+                      title={`${m}/${cell.day}（${cell.shiftLabel}） / ${summaryHint}`}
+                      className={`border border-gray-500 text-center font-extrabold ${highlightBg} ${highlightText} ${
+                        compactForPrint ? 'text-[10px]' : 'text-xs'
+                      }`}
+                    >
+                      {cell.day}
+                    </td>
+                  );
+                }
+
+                // 0.5日半振休の斜線分割セル（右上→左下、1回目=左上 / 2回目=右下）
+                return (
+                  <td
+                    key={key}
+                    title={`${
+                      cell.bottomDay
+                        ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5)`
+                        : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5)`
+                    } / ${summaryHint}`}
+                    className={`border border-gray-500 p-0 ${highlightBg} align-middle`}
+                  >
+                    <div className={`w-full relative overflow-hidden ${compactForPrint ? 'h-[23px]' : 'h-[36px]'}`}>
+                      <svg
+                        className="absolute inset-0 w-full h-full pointer-events-none"
+                        preserveAspectRatio="none"
+                        viewBox="0 0 100 100"
+                        aria-hidden="true"
+                      >
+                        <line x1="100" y1="0" x2="0" y2="100" stroke="#94a3b8" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                      </svg>
+                      <span
+                        className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
+                          compactForPrint ? 'top-[1px] left-[2px] text-[9px]' : 'top-[2px] left-[3px] text-[10.5px]'
+                        }`}
+                      >
+                        {cell.topDay}
+                      </span>
+                      {cell.bottomDay && (
+                        <span
+                          className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
+                            compactForPrint ? 'bottom-[1px] right-[2px] text-[9px]' : 'bottom-[2px] right-[3px] text-[10.5px]'
+                          }`}
+                        >
+                          {cell.bottomDay}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                );
+              };
+
               return (
                 <tr key={m} className={rowHeightClass}>
                   {mIdx === 0 && (
@@ -457,6 +653,32 @@ export default function LeaveLedgerModal({
                   <td className="border border-gray-700 text-center font-extrabold bg-amber-50 text-gray-900">
                     {mTotal > 0 ? formatLeaveDays(mTotal) : ''}
                   </td>
+                  {isFulltimeSheet && (
+                    <>
+                      {designatedColIndexes.map((colIdx) =>
+                        renderOffSlotCell({
+                          key: `des_${colIdx}`,
+                          cell: desCells[colIdx],
+                          colIdx,
+                          quota: desQuota,
+                          total: desTotal,
+                          hasData: hasSched,
+                          categoryTitle: '指定休',
+                        })
+                      )}
+                      {holidayColIndexes.map((colIdx) =>
+                        renderOffSlotCell({
+                          key: `hol_${colIdx}`,
+                          cell: holCells[colIdx],
+                          colIdx,
+                          quota: holQuota,
+                          total: holTotal,
+                          hasData: hasSched,
+                          categoryTitle: '祝日・振休',
+                        })
+                      )}
+                    </>
+                  )}
                 </tr>
               );
             })}
@@ -796,6 +1018,19 @@ export default function LeaveLedgerModal({
                     <Sparkles size={13} />
                     <span>就業規則 付与早見表</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMonthlyQuotaPanel((v) => !v)}
+                    className={`px-2 py-1 rounded border font-bold flex items-center gap-1 transition ${
+                      showMonthlyQuotaPanel
+                        ? 'bg-sky-600 text-white border-sky-700'
+                        : 'bg-white text-sky-700 border-sky-200 hover:bg-sky-50'
+                    }`}
+                    title="年度（4月〜翌3月）各月の指定休数・祝日/振休枠を設定します"
+                  >
+                    <Calendar size={13} />
+                    <span>月間指定休数設定</span>
+                  </button>
                   {isEditable && (
                     <button
                       type="button"
@@ -892,6 +1127,98 @@ export default function LeaveLedgerModal({
                 </div>
               )}
 
+              {/* 年度 各月の指定休数・祝日/振休枠設定パネル */}
+              {showMonthlyQuotaPanel && (
+                <div className="px-4 py-3 bg-sky-50/70 border-b border-sky-200 text-xs space-y-2 shrink-0 overflow-x-auto">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-sky-900">
+                      {fiscalYear}年度 各月の指定休数・祝日/振休枠設定（正職員の個人台帳に反映）
+                    </span>
+                    <span className="text-[11px] text-sky-700">
+                      ※祝日・振休枠はカレンダー祝日＋外来休診日（日曜除く）から自動計算されます。空欄＝自動計算値を使用（数値入力で上書き可）。
+                    </span>
+                  </div>
+                  <table className="w-full max-w-4xl border-collapse text-[11px] bg-white border border-sky-200">
+                    <thead>
+                      <tr className="bg-sky-100/70">
+                        <th className="border border-sky-200 px-2 py-1 text-left w-[124px]">項目 / 月</th>
+                        {FISCAL_MONTH_ORDER.map((m) => (
+                          <th key={m} className="border border-sky-200 px-1 py-1 text-center w-14 font-bold text-sky-900">
+                            {m}月
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="border border-sky-200 px-2 py-1 font-bold text-gray-700 bg-sky-50/40">
+                          指定休数（日）
+                        </td>
+                        {FISCAL_MONTH_ORDER.map((m) => (
+                          <td key={m} className="border border-sky-200 p-1 text-center">
+                            <input
+                              type="number"
+                              min="0"
+                              max="10"
+                              step="1"
+                              disabled={!isEditable}
+                              value={draftDesignatedQuotas[m] ?? 4}
+                              onChange={(e) => {
+                                const val = e.target.value === '' ? '' : Math.max(0, Math.min(10, Math.floor(Number(e.target.value) || 0)));
+                                setDraftDesignatedQuotas((prev) => ({ ...prev, [m]: val }));
+                                setIsDirty(true);
+                              }}
+                              className="w-11 border border-gray-300 rounded px-1 py-0.5 text-center font-bold bg-white disabled:bg-gray-100"
+                            />
+                          </td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="border border-sky-200 px-2 py-1 font-bold text-gray-700 bg-rose-50/40">
+                          祝日・振休枠
+                        </td>
+                        {FISCAL_MONTH_ORDER.map((m) => {
+                          const autoVal = summary.monthlyOffQuotas?.[m]?.autoHolidayQuota ?? 0;
+                          const curVal = draftHolidayQuotas[m];
+                          const isOverridden = curVal !== '' && curVal !== null && curVal !== undefined;
+                          return (
+                            <td key={m} className="border border-sky-200 p-1 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                max="10"
+                                step="1"
+                                disabled={!isEditable}
+                                placeholder={`${autoVal}`}
+                                value={curVal ?? ''}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setDraftHolidayQuotas((prev) => ({
+                                    ...prev,
+                                    [m]: raw === '' ? '' : Math.max(0, Math.min(10, Math.floor(Number(raw) || 0))),
+                                  }));
+                                  setIsDirty(true);
+                                }}
+                                title={
+                                  isOverridden
+                                    ? `手動上書き中（自動計算値: ${autoVal}日 / 空欄にすると自動に戻ります）`
+                                    : `カレンダー祝日＋休診日の自動計算値: ${autoVal}日`
+                                }
+                                className={`w-11 border rounded px-1 py-0.5 text-center font-bold disabled:bg-gray-100 ${
+                                  isOverridden
+                                    ? 'border-rose-400 bg-rose-50 text-rose-800'
+                                    : 'border-gray-300 bg-white text-gray-500'
+                                }`}
+                              />
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               {/* 職員別 年度年休一覧テーブル */}
               <div className="flex-1 overflow-auto p-3">
                 <table className="w-full border-separate border-spacing-0 text-xs bg-white border border-gray-200 rounded-lg">
@@ -947,6 +1274,18 @@ export default function LeaveLedgerModal({
                                   {staff.name}
                                 </span>
                                 <span className="text-[10px] text-gray-400">{staff.jobTitle}</span>
+                                {(() => {
+                                  const partLbl = formatPartContractLabel(staff);
+                                  if (!partLbl) return null;
+                                  return (
+                                    <span
+                                      className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none"
+                                      title={`パート契約出勤日数: ${partLbl}`}
+                                    >
+                                      {partLbl}
+                                    </span>
+                                  );
+                                })()}
                               </button>
                             </td>
 
