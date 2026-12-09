@@ -1745,7 +1745,9 @@ const evaluateScheduleValidation = ({
       if (getEffectiveShiftType(def, categoryDefs) !== 'shift') return;
       codeCounts[code] = (codeCounts[code] || 0) + 1;
       if (!isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) {
-        workingOnDay++;
+        if (!isReqCategoryId(def.category, categoryDefs)) {
+          workingOnDay++;
+        }
         const pScore = staffPowerMap[s.id] || 0;
         if (powerScoreByCat[def.category] !== undefined) {
           powerScoreByCat[def.category] += pScore;
@@ -5260,13 +5262,15 @@ const handleResetSchedule = () => {
           });
         });
 
+        const newHalfDayModes = pruneOrphanHalfDayModes(newShiftData, halfDayModes);
         setActivePopup(null);
         setShiftData(newShiftData);
         setTaskData(newTaskData);
         setBellData(newBellData);
         setLeaderData(newLeaderData);
         setUserInputs(newUserInputs);
-        saveSchedule(newShiftData, newTaskData, newUserInputs, newBellData, newLeaderData);
+        setHalfDayModes(newHalfDayModes);
+        saveSchedule(newShiftData, newTaskData, newUserInputs, newBellData, newLeaderData, changeRequests, newHalfDayModes);
 
         alert(
           isMasterReset
@@ -5275,6 +5279,33 @@ const handleResetSchedule = () => {
         );
       }
     });
+  };
+
+  // シフト変更・消去・AI反映後に半日出勤シフト以外へ変わったセルの halfDayModes を自動クリーンアップするヘルパー
+  const pruneOrphanHalfDayModes = (nextShiftsMap, baseHalfModes = halfDayModes) => {
+    if (!baseHalfModes || Object.keys(baseHalfModes).length === 0) return baseHalfModes || {};
+    let mutated = false;
+    const cleaned = {};
+    Object.keys(baseHalfModes).forEach(sId => {
+      const sModes = baseHalfModes[sId];
+      if (!sModes || typeof sModes !== 'object') return;
+      const nextSModes = {};
+      Object.keys(sModes).forEach(dKey => {
+        const sCode = nextShiftsMap?.[sId]?.[dKey];
+        const sDef = sCode ? shiftDefs[sCode] : null;
+        if (sDef && isHalfWorkFacilityShiftDef(sDef, categoryDefs)) {
+          nextSModes[dKey] = sModes[dKey];
+        } else {
+          mutated = true;
+        }
+      });
+      if (Object.keys(nextSModes).length > 0) {
+        cleaned[sId] = nextSModes;
+      } else if (Object.keys(sModes).length > 0) {
+        mutated = true;
+      }
+    });
+    return mutated ? cleaned : baseHalfModes;
   };
 
   const getTargetCount = (shiftCode, day) => {
@@ -5882,12 +5913,29 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
               minBlankToKeep: 1,
             });
           }
-        } else if (!w.isFullWeek && w.days.length > maxConsecutiveWorkDays && weekAnyOff === 0 && weekAssignable.length > 0) {
-          weeksNeedingBlankOff.push({
-            week: w.label,
-            candidateBlankDays: weekAssignable,
-            minBlankToKeep: 1,
-          });
+        } else if (!w.isFullWeek && weekAnyOff === 0 && weekAssignable.length > 0) {
+          let incomingStreakBeforeWeek = 0;
+          let curD = w.days[0] - 1;
+          let hitBreakBeforeW = false;
+          while (curD >= 1) {
+            if (dayStateMap[curD] === 'work' || dayStateMap[curD] === 'sunday_work') {
+              incomingStreakBeforeWeek++;
+              curD--;
+            } else {
+              hitBreakBeforeW = true;
+              break;
+            }
+          }
+          if (!hitBreakBeforeW && curD === 0) {
+            incomingStreakBeforeWeek += carry.trailingWorkStreak || 0;
+          }
+          if (incomingStreakBeforeWeek + w.days.length > maxConsecutiveWorkDays) {
+            weeksNeedingBlankOff.push({
+              week: w.label,
+              candidateBlankDays: weekAssignable,
+              minBlankToKeep: 1,
+            });
+          }
         }
       });
 
@@ -6466,15 +6514,21 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                   !wasAlreadyCool3OnThisDay &&
                   currentStaffCool3Count >= Number(staffObj.maxCool3);
 
+                const dayHasConfiguredTargets = Object.values(shiftDefs).some(
+                  sd => sd && isAiAssignableFacilityShiftDef(sd.code, shiftDefs, categoryDefs) && getTargetCount(sd.code, dayNum) > 0
+                );
+
                 if (prevDayIsCool3 || nextDayIsCool3 || wouldExceedMaxCool3) {
                   const sameFacilityAlt = Object.values(shiftDefs)
                     .filter(
                       alt =>
                         alt &&
                         isAiAssignableFacilityShiftDef(alt.code, shiftDefs, categoryDefs) &&
+                        !isHalfWorkFacilityShiftDef(alt, categoryDefs) &&
                         alt.category === def.category &&
                         !cool3Set.has(alt.code) &&
-                        isShiftAllowedForStaff(staffObj, alt.code)
+                        isShiftAllowedForStaff(staffObj, alt.code) &&
+                        (!dayHasConfiguredTargets || getTargetCount(alt.code, dayNum) > 0)
                     )
                     .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))[0];
                   const anyAllowedAlt = Object.values(shiftDefs)
@@ -6482,8 +6536,10 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                       alt =>
                         alt &&
                         isAiAssignableFacilityShiftDef(alt.code, shiftDefs, categoryDefs) &&
+                        !isHalfWorkFacilityShiftDef(alt, categoryDefs) &&
                         !cool3Set.has(alt.code) &&
-                        isShiftAllowedForStaff(staffObj, alt.code)
+                        isShiftAllowedForStaff(staffObj, alt.code) &&
+                        (!dayHasConfiguredTargets || getTargetCount(alt.code, dayNum) > 0)
                     )
                     .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))[0];
                   const fallbackDef = sameFacilityAlt || anyAllowedAlt;
@@ -6492,34 +6548,43 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                 }
               }
 
-              // 半休消化を伴うAI割当許可半日シフト（Z1等）は、必要人数が設定されている曜日のみ必要人数以内で配置を許可（0名の曜日や余剰溢れは通常シフトへフォールバック）
-              if (isHalfWorkFacilityShiftDef(shiftDefs[code], categoryDefs)) {
-                const halfTarget = getTargetCount(code, dayNum);
-                const wasAlreadyThisHalf = ns[staffId]?.[dayNum] === code;
-                const curHalfAssigned = staffList.filter(st => ns[st.id]?.[dayNum] === code).length;
-                if (halfTarget <= 0 || (!wasAlreadyThisHalf && curHalfAssigned >= halfTarget)) {
-                  const fullDayFallback =
-                    Object.values(shiftDefs)
-                      .filter(
-                        alt =>
-                          alt &&
-                          isAiAssignableFacilityShiftDef(alt.code, shiftDefs, categoryDefs) &&
-                          !isHalfWorkFacilityShiftDef(alt, categoryDefs) &&
-                          !cool3Set.has(alt.code) &&
-                          isShiftAllowedForStaff(staffObj, alt.code) &&
-                          getTargetCount(alt.code, dayNum) > 0
-                      )
-                      .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))[0] ||
-                    Object.values(shiftDefs)
-                      .filter(
-                        alt =>
-                          alt &&
-                          isAiAssignableFacilityShiftDef(alt.code, shiftDefs, categoryDefs) &&
-                          !isHalfWorkFacilityShiftDef(alt, categoryDefs) &&
-                          !cool3Set.has(alt.code) &&
-                          isShiftAllowedForStaff(staffObj, alt.code)
-                      )
-                      .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))[0];
+              // 曜日専用シフト（例：月水金専用のZ2・火木土専用のZ1）の異曜日出力ブロック ＆ 半日シフト（Z1等）の必要人数超過ブロック
+              {
+                const dayHasConfiguredTargets = Object.values(shiftDefs).some(
+                  sd => sd && isAiAssignableFacilityShiftDef(sd.code, shiftDefs, categoryDefs) && getTargetCount(sd.code, dayNum) > 0
+                );
+                const codeTarget = getTargetCount(code, dayNum);
+                const isZeroTargetDay = dayHasConfiguredTargets && codeTarget <= 0;
+                const isHalfCode = isHalfWorkFacilityShiftDef(shiftDefs[code], categoryDefs);
+                const wasAlreadyThisCode = ns[staffId]?.[dayNum] === code;
+                const curCodeAssigned = isHalfCode ? staffList.filter(st => ns[st.id]?.[dayNum] === code).length : 0;
+                const isHalfOverTarget = isHalfCode && (codeTarget <= 0 || (!wasAlreadyThisCode && curCodeAssigned >= codeTarget));
+
+                if (isZeroTargetDay || isHalfOverTarget) {
+                  const origFacId = shiftDefs[code]?.category;
+                  const countInNsOnDay = (cCode) => staffList.filter(st => ns[st.id]?.[dayNum] === cCode).length;
+                  // 必ず「その曜日に必要人数 > 0 が設定されている通常1日シフト」のみへ振り替える（火木土に必要人数0のZ2が出るのを完全防止）
+                  const activeFullDay = Object.values(shiftDefs).filter(
+                    alt =>
+                      alt &&
+                      isAiAssignableFacilityShiftDef(alt.code, shiftDefs, categoryDefs) &&
+                      !isHalfWorkFacilityShiftDef(alt, categoryDefs) &&
+                      !cool3Set.has(alt.code) &&
+                      isShiftAllowedForStaff(staffObj, alt.code) &&
+                      (!dayHasConfiguredTargets || getTargetCount(alt.code, dayNum) > 0)
+                  );
+                  const fullDayFallback = [...activeFullDay].sort((a, b) => {
+                    const defA = getTargetCount(a.code, dayNum) - countInNsOnDay(a.code);
+                    const defB = getTargetCount(b.code, dayNum) - countInNsOnDay(b.code);
+                    const needA = defA > 0 ? 1 : 0;
+                    const needB = defB > 0 ? 1 : 0;
+                    if (needA !== needB) return needB - needA;
+                    const sameA = a.category === origFacId ? 1 : 0;
+                    const sameB = b.category === origFacId ? 1 : 0;
+                    if (sameA !== sameB) return sameB - sameA;
+                    if (defA !== defB) return defB - defA;
+                    return (a.order ?? 9999) - (b.order ?? 9999);
+                  })[0];
                   if (!fullDayFallback) return;
                   code = fullDayFallback.code;
                 }
@@ -6769,15 +6834,20 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
     };
 
     const pickAllowedNonCool3ShiftForDay = (staff, d, preferredCategoryId = null) => {
-      // 半日出勤シフト（Z1等）はその日の必要人数が1名以上設定されている場合のみ候補に含め、余剰時の溢れ先からは除外する
+      // その曜日に必要人数が0名のシフト（月水金のZ1や火木土のZ2など曜日専用外）は候補から除外し、半日出勤シフトは余剰溢れ先からも除外する
+      const dayHasAnyTarget = allFacilityWorkCodes.some(c => getTargetCount(c, d) > 0);
       const allowedNonCool3 = allFacilityWorkCodes.filter(c => {
         if (cool3Set.has(c) || !isShiftAllowedForStaff(staff, c)) return false;
+        if (dayHasAnyTarget && getTargetCount(c, d) <= 0) return false;
         if (isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs) && getTargetCount(c, d) <= 0) return false;
         return true;
       });
       if (allowedNonCool3.length === 0) return null;
       const allowedFullDayNonCool3 = allowedNonCool3.filter(c => !isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs));
-      const surplusBaseList = allowedFullDayNonCool3.length > 0 ? allowedFullDayNonCool3 : allowedNonCool3;
+      if (allowedFullDayNonCool3.length === 0 && !allowedNonCool3.some(c => countCodeOnDay(c, d) < getTargetCount(c, d))) {
+        return null;
+      }
+      const surplusBaseList = allowedFullDayNonCool3;
 
       const adjFacs = getAdjacentFacilitySet(staff.id, d);
 
@@ -7788,28 +7858,35 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         const target = getTargetCount(halfCode, d);
         const halfFacId = shiftDefs[halfCode]?.category;
 
-        // ① 必要人数を超えて半日シフトに入っている場合（必要人数0の曜日を含む）は通常日勤/2クール枠へ振り替え
-        while (countCodeOnDay(halfCode, d) > target) {
-          const excessHolders = shuffleArray(staffList).filter(
-            st => !st.excludeFromAi && isEditable(st, d) && ns[st.id]?.[d] === halfCode
+        // ① 必要人数を超えて半日シフトに入っている場合（必要人数0の曜日を含む）は、その曜日に稼働している（target > 0）通常日勤/2クール枠へ振り替え
+        const dayHasAnyTargetForHalf = allFacilityWorkCodes.some(c => getTargetCount(c, d) > 0);
+        for (let guard = 0; guard < 15; guard++) {
+          if (countCodeOnDay(halfCode, d) <= target) break;
+          const excessCandidates = shuffleArray(staffList)
+            .filter(st => !st.excludeFromAi && isEditable(st, d) && ns[st.id]?.[d] === halfCode)
+            .map(holder => {
+              const altFull = allFacilityWorkCodes
+                .filter(
+                  c =>
+                    !cool3Set.has(c) &&
+                    !isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs) &&
+                    isShiftAllowedForStaff(holder, c) &&
+                    (!dayHasAnyTargetForHalf || getTargetCount(c, d) > 0)
+                )
+                .sort((a, b) => {
+                  const defA = getTargetCount(a, d) - countCodeOnDay(a, d);
+                  const defB = getTargetCount(b, d) - countCodeOnDay(b, d);
+                  return defB - defA;
+                })[0];
+              return { holder, altFull };
+            })
+            .filter(item => Boolean(item.altFull));
+          if (excessCandidates.length === 0) break;
+          excessCandidates.sort(
+            (a, b) => countStaffCodeInMonth(b.holder.id, halfCode) - countStaffCodeInMonth(a.holder.id, halfCode)
           );
-          if (excessHolders.length === 0) break;
-          excessHolders.sort((a, b) => countStaffCodeInMonth(b.id, halfCode) - countStaffCodeInMonth(a.id, halfCode));
-          const holder = excessHolders[0];
-          const altFull = allFacilityWorkCodes
-            .filter(
-              c =>
-                !cool3Set.has(c) &&
-                !isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs) &&
-                isShiftAllowedForStaff(holder, c)
-            )
-            .sort((a, b) => {
-              const defA = getTargetCount(a, d) - countCodeOnDay(a, d);
-              const defB = getTargetCount(b, d) - countCodeOnDay(b, d);
-              return defB - defA;
-            })[0];
-          if (!altFull) break;
-          ns[holder.id][d] = altFull;
+          const picked = excessCandidates[0];
+          ns[picked.holder.id][d] = picked.altFull;
           changedCount++;
         }
 
@@ -7896,11 +7973,13 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       const staffTargetShareMap = {};
       const staffFacCounts = {};
       const staffSlotCounts = {};
+      const staffHalfCodeCounts = {};
       const staffTotalFacWork = {};
 
       staffList.forEach(st => {
         staffFacCounts[st.id] = {};
         staffSlotCounts[st.id] = { cool2: 0, day: 0, half: 0, other: 0 };
+        staffHalfCodeCounts[st.id] = {};
         staffTotalFacWork[st.id] = 0;
         facilityIds.forEach(fid => {
           staffFacCounts[st.id][fid] = 0;
@@ -7934,6 +8013,9 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           if (!cool3Set.has(c)) {
             const sl = resolveShiftWorkSlot(shiftDefs[c], categoryDefs) || 'other';
             staffSlotCounts[st.id][sl] = (staffSlotCounts[st.id][sl] || 0) + 1;
+            if (isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs)) {
+              staffHalfCodeCounts[st.id][c] = (staffHalfCodeCounts[st.id][c] || 0) + 1;
+            }
           }
         }
       });
@@ -8070,6 +8152,19 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
               const slotB = resolveShiftWorkSlot(shiftDefs[codeB], categoryDefs) || 'other';
               if (facA === facB && slotA === slotB) continue;
 
+              const isHalfA = isHalfWorkFacilityShiftDef(shiftDefs[codeA], categoryDefs);
+              const isHalfB = isHalfWorkFacilityShiftDef(shiftDefs[codeB], categoryDefs);
+              // Z1等の半休消化を伴う半日シフトは、すでに当月回数が多い職員へ偏らせるスワップを禁止する
+              if (isHalfA && !isHalfB) {
+                const curHolderCnt = staffHalfCodeCounts[stA.id]?.[codeA] || 0;
+                const receiverCnt = staffHalfCodeCounts[stB.id]?.[codeA] || 0;
+                if (receiverCnt >= curHolderCnt) continue;
+              } else if (isHalfB && !isHalfA) {
+                const curHolderCnt = staffHalfCodeCounts[stB.id]?.[codeB] || 0;
+                const receiverCnt = staffHalfCodeCounts[stA.id]?.[codeB] || 0;
+                if (receiverCnt >= curHolderCnt) continue;
+              }
+
               if (!canSafelySwapSameDayNonCool3(stA, codeA, stB, codeB, d)) continue;
 
               const beforeCost =
@@ -8108,6 +8203,14 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                 staffFacCounts[stB.id] = nextFacCountsB;
                 staffSlotCounts[stA.id] = nextSlotCountsA;
                 staffSlotCounts[stB.id] = nextSlotCountsB;
+                if (isHalfA) {
+                  staffHalfCodeCounts[stA.id][codeA] = Math.max(0, (staffHalfCodeCounts[stA.id][codeA] || 1) - 1);
+                  staffHalfCodeCounts[stB.id][codeA] = (staffHalfCodeCounts[stB.id][codeA] || 0) + 1;
+                }
+                if (isHalfB) {
+                  staffHalfCodeCounts[stB.id][codeB] = Math.max(0, (staffHalfCodeCounts[stB.id][codeB] || 1) - 1);
+                  staffHalfCodeCounts[stA.id][codeB] = (staffHalfCodeCounts[stA.id][codeB] || 0) + 1;
+                }
                 changedCount++;
                 improvedInPass = true;
               }
@@ -8296,6 +8399,9 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       setShiftData(autoFillBackupRef.current.shifts);
       setTaskData(autoFillBackupRef.current.tasks);
       setUserInputs(autoFillBackupRef.current.userInputs);
+      if (autoFillBackupRef.current.halfDayModes) {
+        setHalfDayModes(autoFillBackupRef.current.halfDayModes);
+      }
     }
 
     setConfirmingCancelAutoFill(false);
@@ -8318,10 +8424,12 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
     const originalShifts = shiftData;
     const originalTasks = taskData;
     const originalUserInputs = userInputs;
+    const originalHalfDayModes = halfDayModes;
     autoFillBackupRef.current = {
       shifts: originalShifts,
       tasks: originalTasks,
       userInputs: originalUserInputs,
+      halfDayModes: originalHalfDayModes,
     };
 
     const modelLower = String(aiModel || '').toLowerCase();
@@ -9698,14 +9806,17 @@ ${dailyCheckExampleLines}
         userInputs: originalUserInputs,
         bells: bellData,
         leaders: leaderData,
+        halfDayModes: originalHalfDayModes,
       }, {
         label: 'AIシフト自動作成',
         detail: `${year}年${month}月 一括作成`,
       });
+      const finalHalfDayModes = pruneOrphanHalfDayModes(finalShifts, originalHalfDayModes);
       setShiftData(finalShifts);
       setTaskData(finalTasks);
       setUserInputs(finalUserInputs);
-      await saveSchedule(finalShifts, finalTasks, finalUserInputs);
+      setHalfDayModes(finalHalfDayModes);
+      await saveSchedule(finalShifts, finalTasks, finalUserInputs, bellData, leaderData, changeRequests, finalHalfDayModes);
 
       clearInterval(progressInterval);
       clearInterval(timerInterval);
@@ -9983,10 +10094,12 @@ ${dailyCheckExampleLines}
       }
     });
 
+    const nextHalfDayModes = pruneOrphanHalfDayModes(ns, halfDayModes);
     setShiftData(ns);
     setTaskData(nt);
     setUserInputs(nextUserInputs);
-    saveSchedule(ns, nt, nextUserInputs);
+    setHalfDayModes(nextHalfDayModes);
+    saveSchedule(ns, nt, nextUserInputs, bellData, leaderData, changeRequests, nextHalfDayModes);
 
     setAiMessages(prev =>
       prev.map(m => (m.id === msgId ? { ...m, status: 'applied', appliedSnapshot: snapshot } : m))
