@@ -747,6 +747,15 @@ const isSundayAllowedShiftDef = (def, categoryDefs = {}) => {
   return isKoushutsuShiftDef(def, categoryDefs);
 };
 
+// 職員のシフト希望入力ポップアップに表示可能かどうかを判定
+// （isRequestableが明示的にtrue/false設定されていれば最優先、未設定の旧データのみ「希望」カテゴリ・公出をデフォルト表示）
+const isShiftRequestableDef = (def, categoryDefs = {}) => {
+  if (!def) return false;
+  if (def.isRequestable === true) return true;
+  if (def.isRequestable === false) return false;
+  return isReqCategoryId(def.category, categoryDefs) || isKoushutsuShiftDef(def, categoryDefs);
+};
+
 // 休み・希望休・または公出（＝出勤日数・連勤・日別出勤人数にカウントしないシフト）かどうかを判定
 // ※施設シフト以外の「委・日勤・3以外・出勤」は出勤希望（出勤扱い）のためfalseを返す
 const isNonWorkOrKoushutsuShiftDef = (def, categoryDefs = {}) => {
@@ -4692,7 +4701,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       offSubType: 'regular_off',
       facilityTargets: {},
       originalCode: null,
-      isRequestable: false,
+      isRequestable: getCategoryKindById(defaultCatId, categoryDefs) === 'req',
     });
   };
 
@@ -4719,6 +4728,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         isNonWorkOrKoushutsuShiftDef,
       }),
       facilityTargets: getRoleFacilityTargets(target, categoryDefs),
+      isRequestable: isShiftRequestableDef(target, categoryDefs),
       originalCode: code,
     });
   };
@@ -4764,6 +4774,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     cleanShift.code = nextCode;
     const catKind = getCategoryKindById(cleanShift.category, categoryDefs);
     cleanShift.type = catKind === 'role' ? 'task' : (cleanShift.type || 'shift');
+    cleanShift.isRequestable = Boolean(cleanShift.isRequestable);
     if (cleanShift.type === 'shift') {
       if (catKind === 'off') {
         cleanShift.offSubType = resolveOffSubType(cleanShift, categoryDefs) || 'regular_off';
@@ -11663,7 +11674,7 @@ ${messageText}`;
       if (type !== 'shift') return [];
       opts = opts.filter(s => isSundayAllowedShiftDef(s, categoryDefs));
       if (appUser.role === 'staff') {
-        opts = opts.filter(s => s.isRequestable || isKoushutsuShiftDef(s, categoryDefs));
+        opts = opts.filter(s => isShiftRequestableDef(s, categoryDefs));
       }
       const activeTeamOnSun = getActiveTeamAdminKey();
       if (activeTeamOnSun) {
@@ -11697,8 +11708,8 @@ ${messageText}`;
     }
 
     if (appUser.role === 'staff' && currentView === 'all' && currentView !== 'ope') {
-      // 希望カテゴリ(req)、isRequestable が true のもの、または「公出」を表示させる
-      opts = opts.filter(s => isReqCategoryId(s.category, categoryDefs) || s.isRequestable || isKoushutsuShiftDef(s, categoryDefs));
+      // 「シフト希望に表示する」設定（未設定の旧データのみ希望カテゴリ・公出をデフォルト表示）に従って絞り込み
+      opts = opts.filter(s => isShiftRequestableDef(s, categoryDefs));
       
       // ★追加: 「希望」カテゴリが必ず一番上(配列の先頭)になるように並び替え
       opts.sort((a, b) => {
@@ -16642,6 +16653,14 @@ ${messageText}`;
                                               : '日曜可'}
                                           </span>
                                         )}
+                                        {catKind === 'req' && !isShiftRequestableDef(sItem, categoryDefs) && (
+                                          <span
+                                            className="px-1 py-0.5 rounded border text-[9px] font-bold shrink-0 bg-gray-100 text-gray-500 border-gray-300"
+                                            title="職員のシフト希望入力画面には表示されません"
+                                          >
+                                            希望非表示
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
                                   );
@@ -16709,6 +16728,9 @@ ${messageText}`;
                                       ...editingShift,
                                       category: nextCat,
                                       type: nextType,
+                                      ...(!editingShift.originalCode && nextKind === 'req'
+                                        ? { isRequestable: true }
+                                        : {}),
                                     });
                                   }}
                                 >
