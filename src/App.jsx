@@ -2167,7 +2167,6 @@ export default function WorkScheduleApp() {
   const [crRequesterDay, setCrRequesterDay] = useState(1);
   const [crTargetStaffId, setCrTargetStaffId] = useState('');
   const [crTargetDay, setCrTargetDay] = useState(1);
-  const [crSameDay, setCrSameDay] = useState(true);
   const [crSwapShift, setCrSwapShift] = useState(true);
   const [crSwapTask, setCrSwapTask] = useState(false);
   const [crSwapBell, setCrSwapBell] = useState(false);
@@ -2887,7 +2886,6 @@ export default function WorkScheduleApp() {
     setCrRequesterDay(validDay);
     setCrTargetStaffId(defaultPartnerId);
     setCrTargetDay(validDay);
-    setCrSameDay(true);
     setCrSwapShift(!isSun || Boolean(shiftData[appUser.id]?.[validDay]));
     setCrSwapTask(myTask);
     setCrSwapBell(myBell || isSun);
@@ -2930,13 +2928,13 @@ export default function WorkScheduleApp() {
         alert('交換相手の職員情報が見つかりません。');
         return;
       }
-      const tDay = crSameDay ? reqDay : Number(crTargetDay);
+      const tDay = Number(crTargetDay);
       if (!tDay || tDay < 1 || tDay > getDaysInMonth(year, month)) {
         alert('相手の対象日を正しく選択してください。');
         return;
       }
       if (!crSwapShift && !crSwapTask && !crSwapBell) {
-        alert('入れ替える項目（シフト・タスク・緊急待機番）を1つ以上選択してください。');
+        alert('変更項目（シフト・タスク・ベル）を1つ以上選択してください。');
         return;
       }
 
@@ -10537,9 +10535,6 @@ ${messageText}`;
     taskCode,
     hasBell = false,
     highlightBgClass = '',
-    highlightShift = null,
-    highlightTask = null,
-    highlightBell = null,
     isPlaceholder = false,
     placeholderText = '相手を選択してください',
     captionBadge = '',
@@ -10570,12 +10565,6 @@ ${messageText}`;
           ? 'bg-amber-100 text-amber-800 border-amber-300'
           : 'bg-gray-100 text-gray-600 border-gray-200';
 
-    const isShiftHighlighted = highlightShift === true;
-    const isShiftDimmed = highlightShift === false;
-    const isTaskRowHighlighted = highlightTask === true || (hasBell && highlightBell === true);
-    const isTaskRowDimmed = highlightTask === false && highlightBell === false;
-    const isBellVisuallyActive = hasBell && highlightBell !== false;
-
     return (
       <div className={`w-[86px] h-[86px] mx-auto rounded-lg border border-gray-300 shadow-xs overflow-hidden flex flex-col ${outerBg}`}>
         {/* 日付ヘッダー（個人カレンダーと同じ比率・コンパクト高さ） */}
@@ -10593,11 +10582,9 @@ ${messageText}`;
         <div className="m-1 flex-1 flex flex-col rounded border border-gray-200 overflow-hidden bg-white min-h-0">
           {/* 上段：シフト */}
           <div
-            className={`h-1/2 border-b border-gray-100 flex items-center justify-center px-0.5 transition ${
-              isShiftHighlighted
-                ? `${highlightBgClass || 'bg-amber-50/50'} ring-1 ring-inset ring-amber-400`
-                : highlightBgClass || 'bg-white'
-            } ${isShiftDimmed ? 'opacity-40' : ''}`}
+            className={`h-1/2 border-b border-gray-100 flex items-center justify-center px-0.5 ${
+              highlightBgClass || 'bg-white'
+            }`}
           >
             {sDef ? (
               <span className={`font-bold text-xs leading-tight truncate ${sDef.text || 'text-gray-800'}`}>
@@ -10609,32 +10596,13 @@ ${messageText}`;
           </div>
           {/* 下段：タスク・ベル */}
           <div
-            className={`h-1/2 flex items-center justify-center gap-0.5 px-0.5 transition ${
-              isBellVisuallyActive
-                ? 'bg-orange-200'
-                : hasBell
-                  ? 'bg-orange-100/50'
-                  : isTaskRowHighlighted
-                    ? 'bg-amber-50/40'
-                    : 'bg-white'
-            } ${isTaskRowHighlighted ? 'ring-1 ring-inset ring-amber-400' : ''} ${
-              isTaskRowDimmed ? 'opacity-40' : ''
+            className={`h-1/2 flex items-center justify-center gap-0.5 px-0.5 ${
+              hasBell ? 'bg-orange-200' : 'bg-white'
             }`}
           >
-            {hasBell && (
-              <Bell
-                size={11}
-                className={`shrink-0 ${
-                  highlightBell === false ? 'text-orange-400 opacity-50' : 'text-orange-700'
-                }`}
-              />
-            )}
+            {hasBell && <Bell size={11} className="shrink-0 text-orange-700" />}
             {tDef ? (
-              <span
-                className={`font-bold text-[11px] leading-tight truncate ${tDef.text || 'text-gray-700'} ${
-                  highlightTask === false ? 'opacity-45' : ''
-                }`}
-              >
+              <span className={`font-bold text-[11px] leading-tight truncate ${tDef.text || 'text-gray-700'}`}>
                 {tDef.label}
               </span>
             ) : !hasBell ? (
@@ -12823,7 +12791,7 @@ ${messageText}`;
                     <div>残業合計: <span className="font-bold text-red-600 text-sm">{staffOvertimeStats[appUser.id] || 0}h</span></div>
                   </div>
                 </div>
-                <div className="px-3 sm:px-4 py-1.5 bg-slate-50/70 border-b flex flex-wrap items-center justify-between gap-2">
+                <div className="px-3 sm:px-4 py-1.5 bg-slate-50/70 border-b flex items-center justify-between gap-2">
                   <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5">
                     <button
                       type="button"
@@ -12859,9 +12827,26 @@ ${messageText}`;
                       <span>日曜</span>
                     </button>
                   </div>
-                  <span className="text-[10px] sm:text-[11px] text-gray-500">
-                    ※日付数字をタップするとその日の「施設別」が開きます
-                  </span>
+                  {(() => {
+                    const myPendingCount = myChangeRequests.filter(r => r && r.status === 'pending').length;
+                    const defaultCrDay = year === todayY && month === todayM ? todayD : 1;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => openStaffChangeRequestModal(defaultCrDay, 'swap')}
+                        title="勤務変更申請（交換・単独変更）"
+                        aria-label="勤務変更申請"
+                        className="relative flex items-center justify-center w-8 h-8 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-300 shadow-2xs transition shrink-0"
+                      >
+                        <RefreshCw size={15} />
+                        {myPendingCount > 0 && (
+                          <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white text-[9px] font-extrabold flex items-center justify-center leading-none shadow-xs">
+                            {myPendingCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })()}
                 </div>
                 {(() => {
                   const myLeaveStat = fiscalYearLeaveSummary.byStaff[appUser.id] || null;
@@ -13032,13 +13017,13 @@ ${messageText}`;
                       <div
                         key={idx}
                         onClick={(e) => {
-                          if (cell.currentMonth && isAfterDeadlineForCurrentMonth) {
+                          if (cell.currentMonth) {
                             e.stopPropagation();
-                            openStaffChangeRequestModal(day, 'swap');
+                            openDailyFacilityView(day, false);
                           }
                         }}
                         className={`${bg} min-h-[5rem] p-1 flex flex-col relative ${
-                          cell.currentMonth && isAfterDeadlineForCurrentMonth ? 'cursor-pointer' : ''
+                          cell.currentMonth ? 'cursor-pointer' : ''
                         }`}
                       >
                         <div className={`flex items-center justify-between gap-0.5 -mx-1 -mt-1 px-1 pt-1 pb-0.5 mb-0.5 min-h-[21px] border-b ${
@@ -13107,13 +13092,23 @@ ${messageText}`;
                           }`}>
                             {/* シフト表示部分(上1/2) */}
                             <div 
-                              onClick={(e) => { if(isEditable) { e.stopPropagation(); handleCellClick(e, appUser.id, day, 'shift'); }}}
-                              title={!isScheduleFinalized && reqReason ? `希望理由: ${reqReason}` : isSun && isEditable ? '日曜日は「公出」のみ入力可能です' : ''}
+                              onClick={(e) => {
+                                if (!cell.currentMonth) return;
+                                e.stopPropagation();
+                                if (isAfterDeadlineForCurrentMonth) {
+                                  openDailyFacilityView(day, false);
+                                } else if (isEditable) {
+                                  handleCellClick(e, appUser.id, day, 'shift');
+                                } else {
+                                  openDailyFacilityView(day, false);
+                                }
+                              }}
+                              title={!isScheduleFinalized && reqReason ? `希望理由: ${reqReason}` : isAfterDeadlineForCurrentMonth ? `${cellMonth}/${cellDay}の「施設別」表示を開く` : isSun && isEditable ? '日曜日は設定されたシフトのみ入力可能です' : ''}
                               className={`h-1/2 flex-1 relative border-b border-gray-100 flex flex-col items-center justify-center transition px-0.5
                                 ${activePopup?.day === day && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50' : 
                                   shift ? `${autoHighlight?.bgClass || 'bg-white'}` :
                                   !isScheduleFinalized && reqShiftCode && !isClearedOffHope ? 'bg-pink-50/60' : 'bg-transparent'} 
-                                ${isEditable ? 'cursor-pointer hover:bg-blue-50/40' : ''}`}
+                                cursor-pointer hover:bg-blue-50/40`}
                             >
                               {!isScheduleFinalized && reqReason && (
                                 <MessageSquare size={9} className="absolute top-1 right-1 text-pink-500 fill-pink-100 pointer-events-none" />
@@ -19488,7 +19483,7 @@ ${messageText}`;
                 </div>
 
                 {crMode === 'swap' ? (() => {
-                  const effectiveTgtDay = crSameDay ? crRequesterDay : crTargetDay;
+                  const effectiveTgtDay = Number(crTargetDay) || crRequesterDay;
                   const mySwapHighlight = autoShiftHighlightMap[`${appUser.id}_${crRequesterDay}`]?.bgClass || '';
                   const tgtSwapHighlight = crTargetStaffId
                     ? autoShiftHighlightMap[`${crTargetStaffId}_${effectiveTgtDay}`]?.bgClass || ''
@@ -19510,8 +19505,10 @@ ${messageText}`;
                             value={crRequesterDay}
                             onChange={e => {
                               const d = Number(e.target.value);
+                              if (crTargetDay === crRequesterDay) {
+                                setCrTargetDay(d);
+                              }
                               setCrRequesterDay(d);
-                              if (crSameDay) setCrTargetDay(d);
                             }}
                             className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
@@ -19527,9 +19524,6 @@ ${messageText}`;
                             taskCode: taskData[appUser.id]?.[crRequesterDay] || '',
                             hasBell: Boolean(bellData[appUser.id]?.[crRequesterDay]),
                             highlightBgClass: mySwapHighlight,
-                            highlightShift: crSwapShift,
-                            highlightTask: crSwapTask,
-                            highlightBell: crSwapBell,
                           })}
                         </div>
 
@@ -19557,83 +19551,59 @@ ${messageText}`;
                                 </option>
                               ))}
                           </select>
-                          {!crSameDay ? (
-                            <select
-                              value={crTargetDay}
-                              onChange={e => setCrTargetDay(Number(e.target.value))}
-                              className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
-                            >
-                              {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(d => (
-                                <option key={d} value={d}>
-                                  {month}月{d}日({getDayOfWeekStr(year, month, d)})
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <div className="w-full px-1.5 py-0.5 rounded bg-white/80 border border-gray-200 text-center text-[10px] font-bold text-gray-600 truncate">
-                              {month}/{crRequesterDay}({getDayOfWeekStr(year, month, crRequesterDay)}) 同日
-                            </div>
-                          )}
+                          <select
+                            value={effectiveTgtDay}
+                            onChange={e => setCrTargetDay(Number(e.target.value))}
+                            className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
+                          >
+                            {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(d => (
+                              <option key={d} value={d}>
+                                {month}月{d}日({getDayOfWeekStr(year, month, d)})
+                              </option>
+                            ))}
+                          </select>
                           {renderChangeRequestCalendarCell({
                             dayNum: effectiveTgtDay,
                             shiftCode: crTargetStaffId ? shiftData[crTargetStaffId]?.[effectiveTgtDay] || '' : '',
                             taskCode: crTargetStaffId ? taskData[crTargetStaffId]?.[effectiveTgtDay] || '' : '',
                             hasBell: crTargetStaffId ? Boolean(bellData[crTargetStaffId]?.[effectiveTgtDay]) : false,
                             highlightBgClass: tgtSwapHighlight,
-                            highlightShift: crSwapShift,
-                            highlightTask: crSwapTask,
-                            highlightBell: crSwapBell,
                             isPlaceholder: !crTargetStaffId,
                             placeholderText: '相手を選択',
                           })}
                         </div>
                       </div>
 
-                      {/* 同日切替 ＆ 入れ替え対象チェック（セル強調とリアルタイム連動） */}
-                      <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-lg space-y-2 text-xs">
-                        <label className="flex items-center gap-1.5 font-bold text-gray-700 cursor-pointer pb-1.5 border-b border-amber-200/70">
+                      {/* 変更項目チェック */}
+                      <div className="p-2.5 bg-amber-50/60 border border-amber-200 rounded-lg flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+                        <span className="font-bold text-gray-800">変更項目:</span>
+                        <label className="flex items-center gap-1.5 font-bold text-gray-800 cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={crSameDay}
-                            onChange={e => {
-                              const checked = e.target.checked;
-                              setCrSameDay(checked);
-                              if (checked) setCrTargetDay(crRequesterDay);
-                            }}
+                            checked={crSwapShift}
+                            onChange={e => setCrSwapShift(e.target.checked)}
                             className="rounded text-amber-600"
                           />
-                          同じ日（{month}月{crRequesterDay}日）同士で交換する
+                          シフト
                         </label>
-                        <div className="font-bold text-gray-800">一緒に入れ替える項目（枠内の強調箇所が入れ替わります）</div>
-                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-                          <label className="flex items-center gap-1.5 font-bold text-gray-800 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={crSwapShift}
-                              onChange={e => setCrSwapShift(e.target.checked)}
-                              className="rounded text-amber-600"
-                            />
-                            シフトを入れ替える
-                          </label>
-                          <label className="flex items-center gap-1.5 font-bold text-gray-800 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={crSwapTask}
-                              onChange={e => setCrSwapTask(e.target.checked)}
-                              className="rounded text-amber-600"
-                            />
-                            タスク欄も入れ替える
-                          </label>
-                          <label className="flex items-center gap-1.5 font-bold text-gray-800 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={crSwapBell}
-                              onChange={e => setCrSwapBell(e.target.checked)}
-                              className="rounded text-amber-600"
-                            />
-                            緊急待機番も入れ替える
-                          </label>
-                        </div>
+                        <label className="flex items-center gap-1.5 font-bold text-gray-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={crSwapTask}
+                            onChange={e => setCrSwapTask(e.target.checked)}
+                            className="rounded text-amber-600"
+                          />
+                          タスク
+                        </label>
+                        <label className="flex items-center gap-1.5 font-bold text-gray-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={crSwapBell}
+                            onChange={e => setCrSwapBell(e.target.checked)}
+                            className="rounded text-amber-600"
+                          />
+                          ベル
+                        </label>
                       </div>
                     </div>
                   );
@@ -19957,9 +19927,6 @@ ${messageText}`;
                                     taskCode: curReqTask,
                                     hasBell: curReqBell,
                                     highlightBgClass: autoShiftHighlightMap[`${req.requesterId}_${rDay}`]?.bgClass || '',
-                                    highlightShift: req.swapShift !== false,
-                                    highlightTask: !!req.swapTask,
-                                    highlightBell: !!req.swapBell,
                                   })}
                                 </div>
                                 <div className="flex flex-col items-center justify-center gap-0.5 shrink-0">
@@ -19978,9 +19945,6 @@ ${messageText}`;
                                     taskCode: curTgtTask,
                                     hasBell: curTgtBell,
                                     highlightBgClass: autoShiftHighlightMap[`${req.targetStaffId}_${tDay}`]?.bgClass || '',
-                                    highlightShift: req.swapShift !== false,
-                                    highlightTask: !!req.swapTask,
-                                    highlightBell: !!req.swapBell,
                                   })}
                                 </div>
                               </div>
@@ -20032,7 +19996,7 @@ ${messageText}`;
                           {/* 承認時の入れ替えオプション微調整（管理者側でもON/OFF変更可能） */}
                           {isSwap ? (
                             <div className="flex flex-wrap items-center gap-3 text-xs pt-1">
-                              <span className="font-bold text-gray-700">反映対象:</span>
+                              <span className="font-bold text-gray-700">変更項目:</span>
                               <label className="flex items-center gap-1 cursor-pointer font-bold text-gray-800">
                                 <input
                                   type="checkbox"
@@ -20042,7 +20006,7 @@ ${messageText}`;
                                   }
                                   className="rounded text-amber-600"
                                 />
-                                シフトを入れ替える
+                                シフト
                               </label>
                               <label className="flex items-center gap-1 cursor-pointer font-bold text-gray-800">
                                 <input
@@ -20053,7 +20017,7 @@ ${messageText}`;
                                   }
                                   className="rounded text-amber-600"
                                 />
-                                タスク欄も入れ替える
+                                タスク
                               </label>
                               <label className="flex items-center gap-1 cursor-pointer font-bold text-gray-800">
                                 <input
@@ -20064,7 +20028,7 @@ ${messageText}`;
                                   }
                                   className="rounded text-amber-600"
                                 />
-                                ベルも入れ替える
+                                ベル
                               </label>
                             </div>
                           ) : (
