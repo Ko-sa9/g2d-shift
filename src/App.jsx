@@ -448,6 +448,14 @@ const isWorkRequestShiftDef = (def, categoryDefs = {}) => {
   return false;
 };
 
+// 現場の人数には含めない外部研修系シフト（「研」「研修」等）かどうかを判定
+const isOffSiteTrainingShiftDef = (def) => {
+  if (!def) return false;
+  const lbl = String(def.label || '').trim();
+  const code = String(def.code || '').trim();
+  return lbl === '研' || lbl.includes('研修') || code === '研' || code.includes('研修');
+};
+
 // 純粋な休み・休み希望シフトかどうかを判定（出勤希望扱いの「委・日勤・3以外・出勤」は除外）
 const isTrueOffShiftDef = (def, categoryDefs = {}) => {
   if (!def) return false;
@@ -487,17 +495,27 @@ const isCool3ShiftDef = (def, categoryDefs = {}) => {
   return resolveShiftWorkSlot(def, categoryDefs) === 'cool3';
 };
 
+const isPaidLeaveShiftDef = (def, categoryDefs = {}) => {
+  if (!def) return false;
+  if (isKoushutsuShiftDef(def, categoryDefs)) return true;
+  if (!isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) return false;
+  const cfg = resolveShiftLeaveConfig(def, categoryDefs, {
+    getEffectiveShiftType,
+    getCategoryKindById,
+    isKoushutsuShiftDef,
+    isNonWorkOrKoushutsuShiftDef,
+  });
+  if (cfg.isHalfWorkShift) return false;
+  return cfg.paidLeaveDays > 0 || cfg.furikyuUseDays > 0 || Boolean(cfg.specialLeaveType);
+};
+
 const resolveOffSubType = (def, categoryDefs = {}) => {
   if (!def) return null;
   if (isWorkRequestShiftDef(def, categoryDefs)) return null;
-  if (isKoushutsuShiftDef(def, categoryDefs)) return 'paid_leave';
+  if (isPaidLeaveShiftDef(def, categoryDefs)) return 'paid_leave';
   const catKind = getCategoryKindById(def.category, categoryDefs);
   if (catKind === 'off' || catKind === 'req') return 'regular_off';
   return null;
-};
-
-const isPaidLeaveShiftDef = (def, categoryDefs = {}) => {
-  return isKoushutsuShiftDef(def, categoryDefs);
 };
 
 const isMeShiftDef = (code, shiftDefs = {}, categoryDefs = {}) => {
@@ -757,13 +775,50 @@ const isNonWorkOrKoushutsuShiftDef = (def, categoryDefs = {}) => {
   return isOffOrReqCategoryId(def.category, categoryDefs) || isKoushutsuShiftDef(def, categoryDefs);
 };
 
-// AIが新規割り当て・入れ替え可能なシフトかどうかを判定（勤務施設カテゴリのみ対象とし、ME室・その他(出勤/公出)・休み・希望をすべて除外）
+// 半日出勤シフト（年休/振休-0.5日を伴う施設シフト）のうち、初期値でAI自動配置対象とするシフト（Z1/じ半のみ）を判定
+const isDefaultAiAssignableHalfShift = (def) => {
+  if (!def) return false;
+  const normCode = String(def.code || '')
+    .trim()
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xfee0))
+    .toUpperCase();
+  const normLbl = String(def.label || '')
+    .trim()
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xfee0))
+    .toUpperCase();
+  return normCode === 'Z1' || normLbl === 'Z1' || normLbl === 'じ半';
+};
+
+const isHalfWorkFacilityShiftDef = (def, categoryDefs = {}) => {
+  if (!def) return false;
+  const cfg = resolveShiftLeaveConfig(def, categoryDefs, {
+    getEffectiveShiftType,
+    getCategoryKindById,
+    isKoushutsuShiftDef,
+    isNonWorkOrKoushutsuShiftDef,
+  });
+  return Boolean(cfg.isHalfWorkShift);
+};
+
+const isAiAssignableHalfWorkShiftDef = (def) => {
+  if (!def) return false;
+  if (typeof def.allowAiAssignOnHalfShift === 'boolean') {
+    return def.allowAiAssignOnHalfShift;
+  }
+  return isDefaultAiAssignableHalfShift(def);
+};
+
+// AIが新規割り当て・入れ替え可能なシフトかどうかを判定
+// （勤務施設カテゴリのみ対象。E/H/O等の手動割当専用半日シフトは除外し、Z1等のAI割当許可半日シフトのみ対象に含める）
 const isAiAssignableFacilityShiftDef = (code, shiftDefs = {}, categoryDefs = {}) => {
   if (!code || !shiftDefs[code]) return false;
   const def = shiftDefs[code];
   if (getEffectiveShiftType(def, categoryDefs) !== 'shift') return false;
   if (getCategoryKindById(def.category, categoryDefs) !== 'facility') return false;
   if (isMeShiftDef(code, shiftDefs, categoryDefs)) return false;
+  if (isHalfWorkFacilityShiftDef(def, categoryDefs) && !isAiAssignableHalfWorkShiftDef(def, categoryDefs)) {
+    return false;
+  }
   return true;
 };
 
@@ -1031,8 +1086,10 @@ const buildShiftSystemReferenceText = (shiftDefs = {}, categoryDefs = {}, adminS
       } else if (kind === 'off' || kind === 'req') {
         if (kind === 'req' && isWorkRequestShiftDef(s, categoryDefs)) {
           lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:出勤希望（AIからの出力・上書き変更は禁止 / 管理者が後から実シフトを割り当てる前提のため、その日は出勤1日・連勤対象としてカウントし、同じ週の別日に公休の空欄を1日確保すること）]`);
+        } else if (isPaidLeaveShiftDef(s, categoryDefs)) {
+          lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:指定休とは別枠の休暇（年休・振休・特休・リフレ等 / 常勤は同じ週の別日に空欄の指定休も1日残して週4日出勤とし、パートは週契約出勤日数から差し引く）]`);
         } else {
-          lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:週休枠の休み（その週の休み1日分として扱い、残り5日は出勤配置）]`);
+          lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:週休枠の指定休（その週の休み1日分として扱い、残り5日は出勤配置）]`);
         }
       } else if (kind === 'basic') {
         if (isKoushutsuShiftDef(s, categoryDefs)) {
@@ -1042,6 +1099,10 @@ const buildShiftSystemReferenceText = (shiftDefs = {}, categoryDefs = {}, adminS
         }
       } else if (kind === 'me' || isMeShiftDef(s.code, shiftDefs, categoryDefs)) {
         lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:ME室（AI出力・変更禁止 / 既に入力済みの日は連勤・出勤日数にカウント）${timePart}${otPart}]`);
+      } else if (isHalfWorkFacilityShiftDef(s, categoryDefs) && !isAiAssignableHalfWorkShiftDef(s, categoryDefs)) {
+        lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:半日出勤・手動割当専用（AIからの新規出力・既存上書き変更は禁止 / 既に入力済みの日は施設人数・連勤・出勤日数にカウント）${timePart}${otPart}]`);
+      } else if (isHalfWorkFacilityShiftDef(s, categoryDefs)) {
+        lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:半日出勤・必要人数必須枠（必要人数が設定されている曜日[火木土の2名等]は最優先で確実に必要人数ちょうどを満たし、必要人数0の曜日や必要人数を超える余剰配置は年休消化を防ぐため絶対に行わないこと）${timePart}${otPart}]`);
       } else {
         const slot = resolveShiftWorkSlot(s, categoryDefs);
         const slotLbl = slot === 'day' ? '日勤(=1クール)' : getShiftWorkSlotMeta(slot).label;
@@ -1242,7 +1303,9 @@ const evaluateScheduleValidation = ({
     let workDays = 0;
     let paidLeaveDays = 0;
     const regOffDaySet = new Set();
+    const paidLeaveDaySet = new Set();
     const workDaySet = new Set();
+    const sundayWorkDaySet = new Set();
     const editableBlankDays = [];
 
     const flushStreakRun = (endDay) => {
@@ -1278,7 +1341,20 @@ const evaluateScheduleValidation = ({
 
     for (let d = 1; d <= daysInMonth; d++) {
       if (isSunday(year, month, d)) {
-        flushStreakRun(d - 1);
+        const sunCode = shiftsMap?.[s.id]?.[d];
+        const sunDef = sunCode ? shiftDefs[sunCode] : null;
+        if (
+          sunDef &&
+          getEffectiveShiftType(sunDef, categoryDefs) === 'shift' &&
+          !isNonWorkOrKoushutsuShiftDef(sunDef, categoryDefs)
+        ) {
+          sundayWorkDaySet.add(d);
+          if (streakLen === 0) runStartDay = d;
+          streakLen++;
+          currentRunDays.push(d);
+        } else {
+          flushStreakRun(d - 1);
+        }
         continue;
       }
       const code = shiftsMap?.[s.id]?.[d];
@@ -1289,6 +1365,7 @@ const evaluateScheduleValidation = ({
         flushStreakRun(d - 1);
         if (reqShift && shiftDefs[reqShift] && isPaidLeaveCode(reqShift)) {
           paidLeaveDays++;
+          paidLeaveDaySet.add(d);
         } else if (reqShift && shiftDefs[reqShift] && isNonWorkOrKoushutsuShiftDef(shiftDefs[reqShift], categoryDefs)) {
           regOffDaySet.add(d);
         } else if (isHoliday(year, month, d, closedRules)) {
@@ -1304,6 +1381,7 @@ const evaluateScheduleValidation = ({
         flushStreakRun(d - 1);
         if (isPaidLeaveCode(code)) {
           paidLeaveDays++;
+          paidLeaveDaySet.add(d);
         } else {
           regOffDaySet.add(d);
         }
@@ -1472,20 +1550,26 @@ const evaluateScheduleValidation = ({
       targetMin,
       targetMax,
       workDaySet,
+      sundayWorkDaySet,
+      paidLeaveDaySet,
       hasContractDays,
       contractMin,
       contractMax,
     };
 
-    // ★パート職員の週契約出勤日数（下限〜上限：絶対ルール）チェック
+    // ★パート職員の週契約出勤日数（下限〜上限：絶対ルール ※年休等の別枠休暇があればその分差し引き）チェック
     if (hasContractDays && filledOperatingDaysCount > 0) {
       operatingWeeks.forEach((wDays, wIdx) => {
         if (hasScope && !wDays.some(wd => isDayInScope(wd))) return;
         const wWorkDays = wDays.filter(wd => workDaySet.has(wd));
+        const wPaidDaysCount = wDays.filter(wd => paidLeaveDaySet.has(wd)).length;
+        const effContractMax = Math.max(0, contractMax - wPaidDaysCount);
+        const effContractMin = Math.max(0, contractMin - wPaidDaysCount);
+        const paidNote = wPaidDaysCount > 0 ? `・年休等${wPaidDaysCount}日` : '';
         const wEditWorkDays = wWorkDays.filter(wd => isCellAiEditable(s, wd));
         const wEditBlankDays = wDays.filter(wd => !shiftsMap?.[s.id]?.[wd] && isCellAiEditable(s, wd));
-        if (wWorkDays.length > contractMax) {
-          const overBy = wWorkDays.length - contractMax;
+        if (wWorkDays.length > effContractMax) {
+          const overBy = wWorkDays.length - effContractMax;
           const isAiFixable = !s.excludeFromAi && wEditWorkDays.length > 0;
           staffViolations.push({
             type: 'contract_workdays_over',
@@ -1493,21 +1577,21 @@ const evaluateScheduleValidation = ({
             staffId: s.id,
             staffName: s.name,
             isAiFixable,
-            label: `契約出勤日数超過（第${wIdx + 1}週: ${wWorkDays.length}日 / 契約:${contractRangeLabel}）`,
+            label: `契約出勤日数超過（第${wIdx + 1}週: ${wWorkDays.length}日${paidNote} / 契約:${contractRangeLabel}）`,
             detail: `出勤日: ${wWorkDays.map(d => `${month}/${d}`).join('・')}`,
           });
           if (isAiFixable) {
             aiRepairableItems.push(
-              `[契約出勤日数超過] ${s.name}(ID:${s.id}): 第${wIdx + 1}週の出勤が${wWorkDays.length}日で契約(${contractRangeLabel})の上限${contractMax}日を${overBy}日超過しています。編集可能な出勤日 [${wEditWorkDays.join(', ')}] のうち${overBy}日分を null(空欄) に戻してください。`
+              `[契約出勤日数超過] ${s.name}(ID:${s.id}): 第${wIdx + 1}週の出勤が${wWorkDays.length}日${paidNote}で今週上限${effContractMax}日（契約:${contractRangeLabel}）を${overBy}日超過しています。編集可能な出勤日 [${wEditWorkDays.join(', ')}] のうち${overBy}日分を null(空欄) に戻してください。`
             );
           }
         } else if (
           wDays.length === 6 &&
           (isFullMonthCreated || includeEmptyDays || hasScope) &&
-          wWorkDays.length < contractMin &&
+          wWorkDays.length < effContractMin &&
           wEditBlankDays.length > 0
         ) {
-          const shortBy = Math.min(wEditBlankDays.length, contractMin - wWorkDays.length);
+          const shortBy = Math.min(wEditBlankDays.length, effContractMin - wWorkDays.length);
           const isAiFixable = !s.excludeFromAi && shortBy > 0;
           staffViolations.push({
             type: 'contract_workdays_under',
@@ -1515,12 +1599,12 @@ const evaluateScheduleValidation = ({
             staffId: s.id,
             staffName: s.name,
             isAiFixable,
-            label: `契約出勤日数未達（第${wIdx + 1}週: ${wWorkDays.length}日 / 契約:${contractRangeLabel}）`,
+            label: `契約出勤日数未達（第${wIdx + 1}週: ${wWorkDays.length}日${paidNote} / 契約:${contractRangeLabel}）`,
             detail: `空き候補日: ${wEditBlankDays.map(d => `${month}/${d}`).join('・')}`,
           });
           if (isAiFixable) {
             aiRepairableItems.push(
-              `[契約出勤日数未達] ${s.name}(ID:${s.id}): 第${wIdx + 1}週の出勤が${wWorkDays.length}日で契約(${contractRangeLabel})の下限${contractMin}日に${shortBy}日不足しています。未ロック空欄日 [${wEditBlankDays.join(', ')}] のうち${shortBy}日分に出勤シフトを割り当ててください。`
+              `[契約出勤日数未達] ${s.name}(ID:${s.id}): 第${wIdx + 1}週の出勤が${wWorkDays.length}日${paidNote}で今週下限${effContractMin}日（契約:${contractRangeLabel}）に${shortBy}日不足しています。未ロック空欄日 [${wEditBlankDays.join(', ')}] のうち${shortBy}日分に出勤シフトを割り当ててください。`
             );
           }
         }
@@ -1559,18 +1643,23 @@ const evaluateScheduleValidation = ({
       const wDays = operatingWeeks[weekIdx];
       if (stEval.hasContractDays) {
         const curWeekWork = wDays.filter(wd => stEval.workDaySet.has(wd)).length;
-        if (curWeekWork >= stEval.contractMax) return false;
+        const curWeekPaid = wDays.filter(wd => stEval.paidLeaveDaySet?.has(wd)).length;
+        if (curWeekWork + curWeekPaid >= stEval.contractMax) return false;
       }
-      const otherNonWorkDaysInWeek = wDays.filter(wd => wd !== dayNum && !stEval.workDaySet.has(wd)).length;
-      if (wDays.length === 6 && otherNonWorkDaysInWeek === 0) {
+      const otherRegOffDaysInWeek = wDays.filter(
+        wd => wd !== dayNum && !stEval.workDaySet.has(wd) && !stEval.paidLeaveDaySet?.has(wd)
+      ).length;
+      if (!stEval.hasContractDays && staff.jobTitle !== 'パート' && wDays.length === 6 && otherRegOffDaysInWeek === 0) {
         return false;
       }
       if (
         weekIdx === 0 &&
         wDays.length < 6 &&
+        !stEval.hasContractDays &&
+        staff.jobTitle !== 'パート' &&
         prevMonthCarryOver?.hasStraddlingWeek &&
         prevMonthCarryOver?.byStaff?.[staff.id]?.staffHasPrevWorkShift &&
-        (prevMonthCarryOver?.byStaff?.[staff.id]?.prevWeekRegOffCount || 0) + otherNonWorkDaysInWeek === 0
+        (prevMonthCarryOver?.byStaff?.[staff.id]?.prevWeekRegOffCount || 0) + otherRegOffDaysInWeek === 0
       ) {
         return false;
       }
@@ -1580,11 +1669,7 @@ const evaluateScheduleValidation = ({
     let cur = dayNum - 1;
     let hitBreakBefore = false;
     while (cur >= 1) {
-      if (isSunday(year, month, cur)) {
-        hitBreakBefore = true;
-        break;
-      }
-      if (stEval.workDaySet.has(cur)) {
+      if (stEval.workDaySet.has(cur) || stEval.sundayWorkDaySet?.has(cur)) {
         beforeStreak++;
         cur--;
       } else {
@@ -1597,8 +1682,8 @@ const evaluateScheduleValidation = ({
     }
     let afterStreak = 0;
     let nextCur = dayNum + 1;
-    while (nextCur <= daysInMonth && !isSunday(year, month, nextCur)) {
-      if (stEval.workDaySet.has(nextCur)) {
+    while (nextCur <= daysInMonth) {
+      if (stEval.workDaySet.has(nextCur) || stEval.sundayWorkDaySet?.has(nextCur)) {
         afterStreak++;
         nextCur++;
       } else {
@@ -4735,6 +4820,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       facilityTargets: getRoleFacilityTargets(target, categoryDefs),
       isRequestable: isShiftRequestableDef(target, categoryDefs),
       isWorkRequest: catKind === 'req' ? isWorkRequestShiftDef(target, categoryDefs) : Boolean(target.isWorkRequest),
+      allowAiAssignOnHalfShift: isAiAssignableHalfWorkShiftDef(target, categoryDefs),
       originalCode: code,
     });
   };
@@ -4801,6 +4887,11 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       }
       delete cleanShift.facilityTargets;
       cleanShift.isHalfWorkShift = Boolean(cleanShift.isHalfWorkShift);
+      if (cleanShift.isHalfWorkShift && catKind === 'facility') {
+        cleanShift.allowAiAssignOnHalfShift = Boolean(cleanShift.allowAiAssignOnHalfShift);
+      } else {
+        delete cleanShift.allowAiAssignOnHalfShift;
+      }
       cleanShift.paidLeaveDays = Number(cleanShift.paidLeaveDays) || 0;
       cleanShift.furikyuUseDays = Number(cleanShift.furikyuUseDays) || 0;
       cleanShift.specialLeaveType = cleanShift.specialLeaveType || '';
@@ -4819,6 +4910,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       delete cleanShift.offSubType;
       delete cleanShift.isWorkRequest;
       delete cleanShift.isHalfWorkShift;
+      delete cleanShift.allowAiAssignOnHalfShift;
       delete cleanShift.paidLeaveDays;
       delete cleanShift.furikyuUseDays;
       delete cleanShift.specialLeaveType;
@@ -5375,6 +5467,25 @@ const handleResetSchedule = () => {
       let prevWeekWorkCount = 0;
       const breakdownParts = [];
 
+      // 前月末からの継続連勤数を逆算（前月末の日曜に公出以外の実出勤シフトが入っている場合も日曜をまたいで連勤継続）
+      if (staffHasPrevWorkShift) {
+        let curPd = prevDaysInMonth;
+        while (curPd >= 1) {
+          const c = staffPrevMap[curPd];
+          const def = c ? shiftDefs[c] : null;
+          if (
+            def &&
+            getEffectiveShiftType(def, categoryDefs) === 'shift' &&
+            !isNonWorkOrKoushutsuShiftDef(def, categoryDefs)
+          ) {
+            trailingWorkStreak++;
+            curPd--;
+          } else {
+            break;
+          }
+        }
+      }
+
       if (straddlingPrevDays.length > 0 && staffHasPrevWorkShift) {
         straddlingPrevDays.forEach(pd => {
           const c = staffPrevMap[pd];
@@ -5383,7 +5494,6 @@ const handleResetSchedule = () => {
           if (c && shiftDefs[c]) {
             const def = shiftDefs[c];
             if (isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) {
-              trailingWorkStreak = 0;
               if (isPaidLeaveShiftDef(def, categoryDefs)) {
                 prevWeekPaidOffCount++;
               } else {
@@ -5391,19 +5501,25 @@ const handleResetSchedule = () => {
               }
               breakdownParts.push(`${prevMonth}/${pd}(${dowLbl}${holSuffix}):休[${def.label}]`);
             } else {
-              trailingWorkStreak++;
               prevWeekWorkCount++;
               breakdownParts.push(`${prevMonth}/${pd}(${dowLbl}${holSuffix}):${def.label}`);
             }
           } else {
-            // 前月作成済みの場合、空欄（祝日休みや空欄公休）も休みとしてカウントし連勤リセット（パートは公休数カウントのみ除外）
-            trailingWorkStreak = 0;
+            // 前月作成済みの場合、空欄（祝日休みや空欄公休）も休みとしてカウント（パートは公休数カウントのみ除外）
             if (s.jobTitle !== 'パート') {
               prevWeekRegOffCount++;
             }
             breakdownParts.push(`${prevMonth}/${pd}(${dowLbl}${holSuffix}):休[空欄]`);
           }
         });
+      } else if (trailingWorkStreak > 0 && staffHasPrevWorkShift) {
+        const startStreakPd = Math.max(1, prevDaysInMonth - trailingWorkStreak + 1);
+        for (let pd = startStreakPd; pd <= prevDaysInMonth; pd++) {
+          const c = staffPrevMap[pd];
+          const def = c ? shiftDefs[c] : null;
+          const dowLbl = ['日', '月', '火', '水', '木', '金', '土'][getDayOfWeek(prevYear, prevMonth, pd)];
+          if (def) breakdownParts.push(`${prevMonth}/${pd}(${dowLbl}):${def.label}`);
+        }
       }
 
       const lastPrevCode = straddlingPrevDays.length > 0 && staffHasPrevWorkShift
@@ -5425,13 +5541,17 @@ const handleResetSchedule = () => {
           : null;
       const maxAllowedStreakFromDay1 = Math.max(0, maxConsecutiveWorkDays - trailingWorkStreak);
 
-      // 当月1日からの実入力連勤数と月またぎ違反チェック（案Bバッジのリアルタイム警告用）
+      // 当月1日からの実入力連勤数と月またぎ違反チェック（案Bバッジのリアルタイム警告用 ※日曜実出勤も継続カウント）
       let currentLeadingWorkStreak = 0;
-      if (straddlingPrevDays.length > 0) {
+      if (straddlingPrevDays.length > 0 || trailingWorkStreak > 0) {
         for (let d = 1; d <= currDaysInMonth; d++) {
-          if (isSunday(year, month, d)) break;
           const currCode = shiftData[s.id]?.[d];
-          if (currCode && shiftDefs[currCode] && !isNonWorkOrKoushutsuShiftDef(shiftDefs[currCode], categoryDefs)) {
+          const currDef = currCode ? shiftDefs[currCode] : null;
+          if (
+            currDef &&
+            getEffectiveShiftType(currDef, categoryDefs) === 'shift' &&
+            !isNonWorkOrKoushutsuShiftDef(currDef, categoryDefs)
+          ) {
             currentLeadingWorkStreak++;
           } else {
             break;
@@ -5644,7 +5764,19 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
 
       for (let d = 1; d <= days; d++) {
         if (calendarInfo[d].isSunday) {
-          currentStreak = 0;
+          const sunCode = customShifts[s.id]?.[d];
+          const sunDef = sunCode ? shiftDefs[sunCode] : null;
+          if (
+            sunDef &&
+            getEffectiveShiftType(sunDef, categoryDefs) === 'shift' &&
+            !isNonWorkOrKoushutsuShiftDef(sunDef, categoryDefs)
+          ) {
+            currentStreak++;
+            if (currentStreak > currentMaxStreak) currentMaxStreak = currentStreak;
+            dayStateMap[d] = 'sunday_work';
+          } else {
+            currentStreak = 0;
+          }
           continue;
         }
         const code = customShifts[s.id]?.[d];
@@ -6255,17 +6387,24 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             const hasContractLimit = Boolean(partContractRange);
             const contractWeeklyMax = partContractRange ? partContractRange.max : null;
 
-            const countStaffWeekWorkDays = (targetDay) => {
+            const countStaffWeekWorkAndPaidDays = (targetDay) => {
               const targetWeekObj = currentMonthCalendarWeeks.find(w => w.days.includes(targetDay));
               if (!targetWeekObj) return 0;
               return targetWeekObj.days.filter(wd => {
                 const sc = ns[staffId]?.[wd];
-                return Boolean(
-                  sc &&
-                    shiftDefs[sc] &&
-                    getEffectiveShiftType(shiftDefs[sc], categoryDefs) === 'shift' &&
-                    !isNonWorkOrKoushutsuShiftDef(shiftDefs[sc], categoryDefs)
-                );
+                const req = getUserRequestedShift(staffId, wd);
+                if (sc && shiftDefs[sc]) {
+                  const sDef = shiftDefs[sc];
+                  if (getEffectiveShiftType(sDef, categoryDefs) === 'shift' && !isNonWorkOrKoushutsuShiftDef(sDef, categoryDefs)) {
+                    return true;
+                  }
+                  if (isPaidLeaveShiftDef(sDef, categoryDefs)) return true;
+                  return false;
+                }
+                if (req && shiftDefs[req] && isPaidLeaveShiftDef(shiftDefs[req], categoryDefs)) {
+                  return true;
+                }
+                return false;
               }).length;
             };
 
@@ -6353,6 +6492,39 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                 }
               }
 
+              // 半休消化を伴うAI割当許可半日シフト（Z1等）は、必要人数が設定されている曜日のみ必要人数以内で配置を許可（0名の曜日や余剰溢れは通常シフトへフォールバック）
+              if (isHalfWorkFacilityShiftDef(shiftDefs[code], categoryDefs)) {
+                const halfTarget = getTargetCount(code, dayNum);
+                const wasAlreadyThisHalf = ns[staffId]?.[dayNum] === code;
+                const curHalfAssigned = staffList.filter(st => ns[st.id]?.[dayNum] === code).length;
+                if (halfTarget <= 0 || (!wasAlreadyThisHalf && curHalfAssigned >= halfTarget)) {
+                  const fullDayFallback =
+                    Object.values(shiftDefs)
+                      .filter(
+                        alt =>
+                          alt &&
+                          isAiAssignableFacilityShiftDef(alt.code, shiftDefs, categoryDefs) &&
+                          !isHalfWorkFacilityShiftDef(alt, categoryDefs) &&
+                          !cool3Set.has(alt.code) &&
+                          isShiftAllowedForStaff(staffObj, alt.code) &&
+                          getTargetCount(alt.code, dayNum) > 0
+                      )
+                      .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))[0] ||
+                    Object.values(shiftDefs)
+                      .filter(
+                        alt =>
+                          alt &&
+                          isAiAssignableFacilityShiftDef(alt.code, shiftDefs, categoryDefs) &&
+                          !isHalfWorkFacilityShiftDef(alt, categoryDefs) &&
+                          !cool3Set.has(alt.code) &&
+                          isShiftAllowedForStaff(staffObj, alt.code)
+                      )
+                      .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))[0];
+                  if (!fullDayFallback) return;
+                  code = fullDayFallback.code;
+                }
+              }
+
               if (isShiftAllowedForStaff(staffObj, code)) {
                 const existingCodeOnDay = ns[staffId]?.[dayNum];
                 const isReplacingExistingWork = Boolean(
@@ -6362,7 +6534,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                     !isNonWorkOrKoushutsuShiftDef(shiftDefs[existingCodeOnDay], categoryDefs)
                 );
                 if (hasContractLimit && !isReplacingExistingWork) {
-                  if (countStaffWeekWorkDays(dayNum) >= contractWeeklyMax) return;
+                  if (countStaffWeekWorkAndPaidDays(dayNum) >= contractWeeklyMax) return;
                 }
                 if (ns[staffId][dayNum] !== code) {
                   ns[staffId][dayNum] = code;
@@ -6536,7 +6708,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       let before = 0;
       let cur = d - 1;
       let hitBreak = false;
-      while (cur >= 1 && !isSunday(year, month, cur)) {
+      while (cur >= 1) {
         if (isWorkCode(ns[staff.id]?.[cur])) {
           before++;
           cur--;
@@ -6549,7 +6721,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
 
       let after = 0;
       let next = d + 1;
-      while (next <= maxDay && !isSunday(year, month, next)) {
+      while (next <= maxDay) {
         if (isWorkCode(ns[staff.id]?.[next])) {
           after++;
           next++;
@@ -6597,10 +6769,15 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
     };
 
     const pickAllowedNonCool3ShiftForDay = (staff, d, preferredCategoryId = null) => {
-      const allowedNonCool3 = allFacilityWorkCodes.filter(
-        c => !cool3Set.has(c) && isShiftAllowedForStaff(staff, c)
-      );
+      // 半日出勤シフト（Z1等）はその日の必要人数が1名以上設定されている場合のみ候補に含め、余剰時の溢れ先からは除外する
+      const allowedNonCool3 = allFacilityWorkCodes.filter(c => {
+        if (cool3Set.has(c) || !isShiftAllowedForStaff(staff, c)) return false;
+        if (isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs) && getTargetCount(c, d) <= 0) return false;
+        return true;
+      });
       if (allowedNonCool3.length === 0) return null;
+      const allowedFullDayNonCool3 = allowedNonCool3.filter(c => !isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs));
+      const surplusBaseList = allowedFullDayNonCool3.length > 0 ? allowedFullDayNonCool3 : allowedNonCool3;
 
       const adjFacs = getAdjacentFacilitySet(staff.id, d);
 
@@ -6651,15 +6828,15 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       if (anyShort.length > 0) return sortShortageBalanced(anyShort)[0];
 
       if (preferredCategoryId) {
-        const sameFacAny = allowedNonCool3.filter(
+        const sameFacAny = surplusBaseList.filter(
           c => shiftDefs[c]?.category === preferredCategoryId && getTargetCount(c, d) > 0
         );
         if (sameFacAny.length > 0) return sortSurplusBalanced(sameFacAny)[0];
       }
-      const activeAllowed = allowedNonCool3.filter(c => getTargetCount(c, d) > 0);
+      const activeAllowed = surplusBaseList.filter(c => getTargetCount(c, d) > 0);
       return activeAllowed.length > 0
         ? sortSurplusBalanced(activeAllowed)[0]
-        : sortSurplusBalanced(allowedNonCool3)[0];
+        : sortSurplusBalanced(surplusBaseList)[0];
     };
 
     let changedCount = 0;
@@ -6689,12 +6866,21 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       ns[s.id] = { ...(ns[s.id] || {}) };
       const partRange = getPartTimeWeeklyContractRange(s);
 
-      // 2-A: パート職員の週契約上限超過を空欄に戻す
+      const isCellPaidLeave = (staffId, d) => {
+        const c = ns[staffId]?.[d];
+        if (c && shiftDefs[c]) return isPaidLeave(c);
+        const req = getUserRequestedShift(staffId, d);
+        return Boolean(req && shiftDefs[req] && isPaidLeave(req));
+      };
+
+      // 2-A: パート職員の週契約上限超過を空欄に戻す（年休等の別枠休暇も契約日数1日分として合算）
       if (partRange) {
         operatingWeeks.forEach(wDays => {
           if (hasScope && !wDays.some(wd => isDayInScope(wd))) return;
+          const wPaidCnt = wDays.filter(wd => isCellPaidLeave(s.id, wd)).length;
+          const effWeekMax = Math.max(0, partRange.max - wPaidCnt);
           let wWorkDays = wDays.filter(wd => isWorkCode(ns[s.id]?.[wd]));
-          while (wWorkDays.length > partRange.max) {
+          while (wWorkDays.length > effWeekMax) {
             const editableInWeek = wWorkDays.filter(wd => isEditable(s, wd));
             if (editableInWeek.length === 0) break;
             editableInWeek.sort((a, b) => {
@@ -6713,12 +6899,13 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           }
         });
       } else if (s.jobTitle !== 'パート') {
-        // 2-B: 常勤職員のフル6日週で週休（空欄・休・公出）が0日の場合は最低1日を空欄公休にする
+        // 2-B: 常勤職員のフル6日週で週休枠の指定休（空欄・指定・休希望 ※年休/振休/特休/公出は別枠のため除く）が0日の場合は最低1日を空欄公休にする
         operatingWeeks.forEach(wDays => {
           if (wDays.length < 6) return;
           if (hasScope && !wDays.every(wd => isDayInScope(wd))) return;
-          const wWorkDays = wDays.filter(wd => isWorkCode(ns[s.id]?.[wd]));
-          if (wWorkDays.length === 6) {
+          const wRegOffDays = wDays.filter(wd => !isWorkCode(ns[s.id]?.[wd]) && !isCellPaidLeave(s.id, wd));
+          if (wRegOffDays.length === 0) {
+            const wWorkDays = wDays.filter(wd => isWorkCode(ns[s.id]?.[wd]));
             const editableInWeek = wWorkDays.filter(wd => isEditable(s, wd));
             if (editableInWeek.length > 0) {
               editableInWeek.sort((a, b) => {
@@ -6767,15 +6954,6 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         };
 
         for (let d = 1; d <= maxDay; d++) {
-          if (isSunday(year, month, d)) {
-            if (tryBreakRun(runDays, streakLen)) {
-              broken = true;
-              break;
-            }
-            streakLen = 0;
-            runDays = [];
-            continue;
-          }
           if (isWorkCode(ns[s.id]?.[d])) {
             streakLen++;
             runDays.push(d);
@@ -6832,13 +7010,22 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         return null;
       };
 
+      const isCellPaidLeaveP3 = (staffId, d) => {
+        const c = ns[staffId]?.[d];
+        if (c && shiftDefs[c]) return isPaidLeave(c);
+        const req = getUserRequestedShift(staffId, d);
+        return Boolean(req && shiftDefs[req] && isPaidLeave(req));
+      };
+
       if (partRange) {
-        // 3-A: パート職員のフル6日週での週契約下限達成
+        // 3-A: パート職員のフル6日週での週契約下限達成（年休等の別枠休暇があればその分差し引き）
         operatingWeeks.forEach(wDays => {
           if (wDays.length < 6) return;
           if (hasScope && !wDays.every(wd => isDayInScope(wd))) return;
+          const wPaidCnt = wDays.filter(wd => isCellPaidLeaveP3(s.id, wd)).length;
+          const effWeekMin = Math.max(0, partRange.min - wPaidCnt);
           let wWorkDays = wDays.filter(wd => isWorkCode(ns[s.id]?.[wd]));
-          while (wWorkDays.length < partRange.min) {
+          while (wWorkDays.length < effWeekMin) {
             const blankCandidates = wDays.filter(
               wd => !ns[s.id]?.[wd] && isEditable(s, wd) && !wouldAddingWorkExceedStreak(s, wd)
             );
@@ -6891,8 +7078,8 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         while (workDays < targetMin) {
           const candidateDays = [];
           operatingWeeks.forEach(wDays => {
-            const nonWorkInWeek = wDays.filter(wd => !isWorkCode(ns[s.id]?.[wd]));
-            if (wDays.length === 6 && nonWorkInWeek.length <= 1) return;
+            const regOffInWeek = wDays.filter(wd => !isWorkCode(ns[s.id]?.[wd]) && !isCellPaidLeaveP3(s.id, wd));
+            if (wDays.length === 6 && regOffInWeek.length <= 1) return;
             wDays.forEach(wd => {
               if (
                 !ns[s.id]?.[wd] &&
@@ -6927,7 +7114,8 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           const surplusEditableWorkDays = [];
           operatingWeeks.forEach(wDays => {
             const wWork = wDays.filter(wd => isWorkCode(ns[s.id]?.[wd]));
-            if (wDays.length === 6 && wWork.length <= 5) return;
+            const regOffCnt = wDays.filter(wd => !isWorkCode(ns[s.id]?.[wd]) && !isCellPaidLeaveP3(s.id, wd)).length;
+            if (wDays.length === 6 && regOffCnt >= 1 && wWork.length <= 5) return;
             wWork.forEach(wd => {
               if (!isEditable(s, wd)) return;
               const curCode = ns[s.id][wd];
@@ -7183,7 +7371,14 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       });
     }
 
-    // --- Phase 6: 3クール必要人数の確実確保 ＆ 3クール枠内リーダー1名以上 ＆ 木クリリーダー1名以上の自動確保パス ---
+    // --- Phase 6: 3クール必要人数の確実確保 ＆ 3クール枠内リーダー1名以上 ＆ 木クリリーダー1名以上 ＆ 必須半日枠(Z1等)の自動確保パス ---
+    const isCellPaidLeaveP6 = (staffId, dNum) => {
+      const c = ns[staffId]?.[dNum];
+      if (c && shiftDefs[c]) return isPaidLeave(c);
+      const req = getUserRequestedShift(staffId, dNum);
+      return Boolean(req && shiftDefs[req] && isPaidLeave(req));
+    };
+
     const canSafelyAssignBlankStaffToWorkOnDay = (staff, d) => {
       if (!staff || staff.excludeFromAi || ns[staff.id]?.[d] || !isEditable(staff, d)) return false;
       if (wouldAddingWorkExceedStreak(staff, d)) return false;
@@ -7191,10 +7386,11 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       const wDays = operatingWeeks.find(w => w.includes(d));
       if (wDays) {
         const curWeekWork = wDays.filter(wd => isWorkCode(ns[staff.id]?.[wd])).length;
-        if (partRange && curWeekWork >= partRange.max) return false;
+        const curWeekPaid = wDays.filter(wd => isCellPaidLeaveP6(staff.id, wd)).length;
+        if (partRange && curWeekWork + curWeekPaid >= partRange.max) return false;
         if (!partRange && staff.jobTitle !== 'パート' && wDays.length === 6) {
-          const otherOffs = wDays.filter(wd => wd !== d && !isWorkCode(ns[staff.id]?.[wd])).length;
-          if (otherOffs === 0) return false;
+          const otherRegOffs = wDays.filter(wd => wd !== d && !isWorkCode(ns[staff.id]?.[wd]) && !isCellPaidLeaveP6(staff.id, wd)).length;
+          if (otherRegOffs === 0) return false;
         }
       }
       return true;
@@ -7367,10 +7563,6 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             const checkStreakSafeForStaff = (stObj) => {
               let stLen = prevMonthCarryOver?.byStaff?.[stObj.id]?.trailingWorkStreak || 0;
               for (let dayCheck = 1; dayCheck <= maxDay; dayCheck++) {
-                if (isSunday(year, month, dayCheck)) {
-                  stLen = 0;
-                  continue;
-                }
                 if (isWorkCode(ns[stObj.id]?.[dayCheck])) {
                   stLen++;
                   if (stLen > maxStreak) return false;
@@ -7589,6 +7781,86 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             changedCount++;
           }
         });
+
+      // 6-D: AI割当対象の必須半日シフト（火木土のZ1等）について、必要人数ちょうどを確実に満たし余剰超過も防止する
+      const aiHalfWorkCodes = allFacilityWorkCodes.filter(c => isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs));
+      aiHalfWorkCodes.forEach(halfCode => {
+        const target = getTargetCount(halfCode, d);
+        const halfFacId = shiftDefs[halfCode]?.category;
+
+        // ① 必要人数を超えて半日シフトに入っている場合（必要人数0の曜日を含む）は通常日勤/2クール枠へ振り替え
+        while (countCodeOnDay(halfCode, d) > target) {
+          const excessHolders = shuffleArray(staffList).filter(
+            st => !st.excludeFromAi && isEditable(st, d) && ns[st.id]?.[d] === halfCode
+          );
+          if (excessHolders.length === 0) break;
+          excessHolders.sort((a, b) => countStaffCodeInMonth(b.id, halfCode) - countStaffCodeInMonth(a.id, halfCode));
+          const holder = excessHolders[0];
+          const altFull = allFacilityWorkCodes
+            .filter(
+              c =>
+                !cool3Set.has(c) &&
+                !isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs) &&
+                isShiftAllowedForStaff(holder, c)
+            )
+            .sort((a, b) => {
+              const defA = getTargetCount(a, d) - countCodeOnDay(a, d);
+              const defB = getTargetCount(b, d) - countCodeOnDay(b, d);
+              return defB - defA;
+            })[0];
+          if (!altFull) break;
+          ns[holder.id][d] = altFull;
+          changedCount++;
+        }
+
+        // ② 必要人数（火木土のZ1＝2名など）に満たない場合は、同日の非3クール通常出勤者または安全に追加可能な空欄者から確実に補充
+        if (target > 0) {
+          for (let guard = 0; guard < 8; guard++) {
+            if (countCodeOnDay(halfCode, d) >= target) break;
+
+            const workingDonors = shuffleArray(staffList).filter(cand => {
+              if (cand.excludeFromAi || !isEditable(cand, d)) return false;
+              const curCode = ns[cand.id]?.[d];
+              if (!curCode || !isWorkCode(curCode) || cool3Set.has(curCode)) return false;
+              if (isHalfWorkFacilityShiftDef(shiftDefs[curCode], categoryDefs)) return false;
+              if (!isShiftAllowedForStaff(cand, halfCode)) return false;
+              if (wouldRemovingBreakKikuriLeader(cand, d, halfFacId)) return false;
+              return true;
+            });
+
+            if (workingDonors.length > 0) {
+              workingDonors.sort((a, b) => {
+                const codeA = ns[a.id][d];
+                const codeB = ns[b.id][d];
+                const surpA = countCodeOnDay(codeA, d) - getTargetCount(codeA, d);
+                const surpB = countCodeOnDay(codeB, d) - getTargetCount(codeB, d);
+                // まず余剰があるシフトから優先して引き抜き、特定の人に半休消化が偏らないよう当月のhalfCode回数が少ない人を優先
+                const hasSurpA = surpA > 0 ? 1 : 0;
+                const hasSurpB = surpB > 0 ? 1 : 0;
+                if (hasSurpA !== hasSurpB) return hasSurpB - hasSurpA;
+                const cntA = countStaffCodeInMonth(a.id, halfCode);
+                const cntB = countStaffCodeInMonth(b.id, halfCode);
+                if (cntA !== cntB) return cntA - cntB;
+                return surpB - surpA;
+              });
+              ns[workingDonors[0].id][d] = halfCode;
+              changedCount++;
+              continue;
+            }
+
+            const blankDonors = shuffleArray(staffList)
+              .filter(cand => canSafelyAssignBlankStaffToWorkOnDay(cand, d) && isShiftAllowedForStaff(cand, halfCode))
+              .sort((a, b) => countStaffCodeInMonth(a.id, halfCode) - countStaffCodeInMonth(b.id, halfCode));
+
+            if (blankDonors.length > 0) {
+              ns[blankDonors[0].id][d] = halfCode;
+              changedCount++;
+              continue;
+            }
+            break;
+          }
+        }
+      });
     }
 
     // --- Phase 7: 同一日・通常シフト間の施設ローテーション均等化 ＆ シフト種別分散スワップ（下段の木クリ固まり解消＋自然なランダム性付与） ---
@@ -8301,6 +8573,10 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             streak = 0;
           }
         }
+        const trailingAfter = stEntry._trailingLockedStreakAfterWeek || 0;
+        if (streak > 0 && trailingAfter > 0 && streak + trailingAfter > maxStreak) {
+          return true;
+        }
         return false;
       };
 
@@ -8373,8 +8649,49 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         const baseStaffById = {};
         const weeklyStaffList = liveData.staff.map(st => {
           baseStaffById[st.id] = st;
-          const enteringWorkStreak = firstDay === 1 ? (st.prevMonthCarryOver?.trailingWorkStreak || 0) : 0;
-          const forbidCool3OnFirstDay = firstDay === 1 ? Boolean(st.prevMonthCarryOver?.forbidCool3OnDay1) : false;
+          let enteringWorkStreak = 0;
+          let streakCursor = firstDay - 1;
+          let hitStreakBreak = false;
+          while (streakCursor >= 1) {
+            const prevC = workingShifts[st.id]?.[streakCursor];
+            const prevD = prevC ? shiftDefs[prevC] : null;
+            if (
+              prevD &&
+              getEffectiveShiftType(prevD, categoryDefs) === 'shift' &&
+              !isNonWorkOrKoushutsuShiftDef(prevD, categoryDefs)
+            ) {
+              enteringWorkStreak++;
+              streakCursor--;
+            } else {
+              hitStreakBreak = true;
+              break;
+            }
+          }
+          if (!hitStreakBreak && streakCursor === 0) {
+            enteringWorkStreak += st.prevMonthCarryOver?.trailingWorkStreak || 0;
+          }
+
+          let trailingLockedStreakAfterWeek = 0;
+          let afterCursor = lastDay + 1;
+          while (afterCursor <= totalDaysInMonth) {
+            const nextC = workingShifts[st.id]?.[afterCursor];
+            const nextD = nextC ? shiftDefs[nextC] : null;
+            if (
+              nextD &&
+              getEffectiveShiftType(nextD, categoryDefs) === 'shift' &&
+              !isNonWorkOrKoushutsuShiftDef(nextD, categoryDefs)
+            ) {
+              trailingLockedStreakAfterWeek++;
+              afterCursor++;
+            } else {
+              break;
+            }
+          }
+
+          const forbidCool3OnFirstDay =
+            firstDay === 1
+              ? Boolean(st.prevMonthCarryOver?.forbidCool3OnDay1)
+              : Boolean(workingShifts[st.id]?.[firstDay - 1] && cool3Set.has(workingShifts[st.id][firstDay - 1]));
 
           let enteringLastFacilityId = null;
           let enteringLastFacilityLabel = null;
@@ -8453,25 +8770,30 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           } else if (st.jobTitle === 'パート' && stPartContractRange) {
             const wMin = stPartContractRange.min;
             const wMax = stPartContractRange.max;
+            const effWMax = Math.max(0, Math.min(targetWeek.days.length, wMax) - paidOffInThisWeek);
+            const effWMin = Math.max(0, Math.min(targetWeek.days.length, wMin) - paidOffInThisWeek);
             const streakNeedsOff =
-              enteringWorkStreak + targetWeek.days.length > maxStreak && regOffInThisWeek + paidOffInThisWeek === 0;
+              enteringWorkStreak + targetWeek.days.length + trailingLockedStreakAfterWeek > maxStreak &&
+              regOffInThisWeek + paidOffInThisWeek === 0;
             const capByStreak = Math.max(0, assignableDaysInThisWeek.length - (streakNeedsOff ? 1 : 0));
-            const maxAllowedNew = Math.max(0, Math.min(targetWeek.days.length, wMax) - existingWorkInThisWeek);
+            const maxAllowedNew = Math.max(0, effWMax - existingWorkInThisWeek);
             const minRequiredNew = targetWeek.isFullWeek
-              ? Math.max(0, Math.min(targetWeek.days.length, wMin) - existingWorkInThisWeek)
+              ? Math.max(0, effWMin - existingWorkInThisWeek)
               : 0;
             const recMax = Math.min(assignableDaysInThisWeek.length, capByStreak, maxAllowedNew);
             const recMin = Math.min(recMax, minRequiredNew);
             mustKeepBlankDaysMinInThisWeek = Math.max(streakNeedsOff ? 1 : 0, assignableDaysInThisWeek.length - recMax);
             maxOptionalBlanksInThisWeek = Math.max(mustKeepBlankDaysMinInThisWeek, assignableDaysInThisWeek.length - recMin);
             const rangeLbl = wMin === wMax ? `週${wMin}日` : `週${wMin}〜${wMax}日`;
+            const paidNote = paidOffInThisWeek > 0 ? `・年休等${paidOffInThisWeek}日差引済` : '';
             recommendedNewWorkDaysInThisWeek =
               recMin === recMax
-                ? `${recMax}日（★絶対厳守：パート契約 ${rangeLbl}★）`
-                : `${recMin}〜${recMax}日（★絶対厳守：パート契約 ${rangeLbl}★）`;
+                ? `${recMax}日（★絶対厳守：パート契約 ${rangeLbl}${paidNote}★）`
+                : `${recMin}〜${recMax}日（★絶対厳守：パート契約 ${rangeLbl}${paidNote}★）`;
           } else if (st.jobTitle === 'パート') {
             const streakNeedsOff =
-              enteringWorkStreak + targetWeek.days.length > maxStreak && regOffInThisWeek + paidOffInThisWeek === 0;
+              enteringWorkStreak + targetWeek.days.length + trailingLockedStreakAfterWeek > maxStreak &&
+              regOffInThisWeek + paidOffInThisWeek === 0;
             mustKeepBlankDaysMinInThisWeek = streakNeedsOff ? 1 : 0;
             maxOptionalBlanksInThisWeek = assignableDaysInThisWeek.length;
             const maxNew = Math.max(0, assignableDaysInThisWeek.length - mustKeepBlankDaysMinInThisWeek);
@@ -8500,7 +8822,8 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           } else if (targetWeek.weekIndex === 1) {
             const prevCarry = st.prevMonthCarryOver || {};
             const streakNeedsOff =
-              enteringWorkStreak + targetWeek.days.length > maxStreak && regOffInThisWeek + paidOffInThisWeek === 0;
+              enteringWorkStreak + targetWeek.days.length + trailingLockedStreakAfterWeek > maxStreak &&
+              regOffInThisWeek + paidOffInThisWeek === 0;
             const straddleNeedsOff =
               prevMonthCarryOver.hasStraddlingWeek &&
               prevCarry.hasPrevSchedule &&
@@ -8521,7 +8844,8 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             const workSoFar = st.currentStats?.workDays || 0;
             const remMin = Math.max(0, (st.currentStats?.targetWorkDaysMin ?? 0) - workSoFar);
             const streakNeedsOff =
-              enteringWorkStreak + targetWeek.days.length > maxStreak && regOffInThisWeek + paidOffInThisWeek === 0;
+              enteringWorkStreak + targetWeek.days.length + trailingLockedStreakAfterWeek > maxStreak &&
+              regOffInThisWeek + paidOffInThisWeek === 0;
             mustKeepBlankDaysMinInThisWeek = streakNeedsOff ? 1 : 0;
             const capMax = Math.max(0, assignableDaysInThisWeek.length - mustKeepBlankDaysMinInThisWeek);
             const recMin = Math.min(capMax, remMin);
@@ -8562,8 +8886,9 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             _enteringLastFacilityId: enteringLastFacilityId,
             _enteringLastFacilityLabel: enteringLastFacilityLabel,
             _enteringLastShiftCode: enteringLastShiftCode,
-            _forbidCool3OnFirstDay: forbidCool3OnFirstDay,
+             _forbidCool3OnFirstDay: forbidCool3OnFirstDay,
             _maxOptionalBlanksInThisWeek: maxOptionalBlanksInThisWeek,
+            _trailingLockedStreakAfterWeek: trailingLockedStreakAfterWeek,
             cumulativeStatsSoFar: {
               workDaysInMonthSoFar: st.currentStats.workDays,
               targetMonthlyWorkDaysRange: st.currentStats.targetWorkDaysRange,
@@ -8609,7 +8934,13 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             );
             const hasExistingInCatOnDay = weeklyStaffList.some(st => {
               const exCode = st.thisWeekPlan.existingShiftsInThisWeek?.[d];
-              return Boolean(exCode && shiftDefs[exCode]?.category === cat.id && isAiAssignableFacilityShiftDef(exCode, shiftDefs, categoryDefs));
+              const exDef = exCode ? shiftDefs[exCode] : null;
+              return Boolean(
+                exDef &&
+                exDef.category === cat.id &&
+                getCategoryKindById(exDef.category, categoryDefs) === 'facility' &&
+                !isMeShiftDef(exCode, shiftDefs, categoryDefs)
+              );
             });
             if (hasActiveShiftOnDay || hasExistingInCatOnDay) {
               reqLeaders += getFacilitySkillTarget(cat.id, 'isLeader') || 0;
@@ -8621,9 +8952,21 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           let plannedL = 0;
           weeklyStaffList.forEach(st => {
             const exCode = st.thisWeekPlan.existingShiftsInThisWeek?.[d];
-            const worksExistingFacility = Boolean(exCode && isAiAssignableFacilityShiftDef(exCode, shiftDefs, categoryDefs));
+            const exDef = exCode ? shiftDefs[exCode] : null;
+            const worksExistingFacility = Boolean(
+              exDef &&
+              getCategoryKindById(exDef.category, categoryDefs) === 'facility' &&
+              !isMeShiftDef(exCode, shiftDefs, categoryDefs)
+            );
+            // 「研修」以外の希望カテゴリの出勤希望（日勤・3以外・委など）は後から施設シフトが割り当てられるため現場出勤見込みに含める
+            const worksFacilityBoundRequest = Boolean(
+              exDef &&
+              isReqCategoryId(exDef.category, categoryDefs) &&
+              isWorkRequestShiftDef(exDef, categoryDefs) &&
+              !isOffSiteTrainingShiftDef(exDef)
+            );
             const assignableDay = !st.excludeFromAi && st.thisWeekPlan.assignableDaysInThisWeek.includes(d);
-            if (worksExistingFacility || assignableDay) {
+            if (worksExistingFacility || worksFacilityBoundRequest || assignableDay) {
               plannedW++;
               if (st.skills?.isLeader) plannedL++;
             }
@@ -8923,6 +9266,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           delete st._enteringLastShiftCode;
           delete st._forbidCool3OnFirstDay;
           delete st._maxOptionalBlanksInThisWeek;
+          delete st._trailingLockedStreakAfterWeek;
         });
 
         const dailyHeadcountBalancePlan = {};
@@ -8987,7 +9331,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       1. 既存データ・各班管理者入力・個人希望の維持と活用（★絶対厳守★）:
          - 各職員の "thisWeekPlan.assignableDaysInThisWeek" に含まれる日付のみ、AIから出勤シフトを新規割り当てできます。
          - 既にシフトが入っている箇所（thisWeekPlan.existingShiftsInThisWeek）、希望休をクリアした確定空欄日（lockedBlankOffDaysInThisWeek）、"teamAdminLocksInWeek"・"staffRequestsInWeek" にある箇所は絶対に変更しないでください。
-         - 既存シフトのうち、勤務施設のメンバーは人数・powerScore・保持スキル（リーダー等）・連勤数すべてに含め、ME室（${meShiftDescStr}）や「出勤」の日はその職員の連勤数・出勤日数に含めてください。一方、「公出」は業務出張扱いのため日別出勤人数・現場出勤日数・連勤数にはカウントせず、公出しか入っていない週（休み・希望休が入っていない週）は別日に1日を空欄の公休として残して現場出勤4日間とし、公出と休み（休・年休等）の両方が入っている週は残り4日間にそのまま出勤シフトを割り当ててください。
+         - 既存シフトのうち、勤務施設のメンバーは人数・powerScore・保持スキル（リーダー等）・連勤数すべてに含め、ME室（${meShiftDescStr}）や「出勤」・出勤希望の日はその職員の連勤数・出勤日数に含めてください。一方、「年休・振休・リフレ・特休・子看・永年休・旅行・積休」および「公出」は週1日の指定休（空欄公休）とは別枠の休暇・出張扱いのため、これらが入っていてまだ指定休（空欄・指定・休希望）が入っていない週は、常勤職員は別日に1日を空欄の指定休として残して現場出勤4日間とし（同じ週に指定休・休希望も既に入っている場合のみ残り4日間へ出勤配置）、パート職員は週契約出勤日数からその日数を差し引いてください。
       2. AI除外・配置可能シフト制限・対象カテゴリ限定・祝日の扱い（★絶対厳守★）:
          - "excludeFromAi": true の職員は変更しない。日曜日は透析休診のため対象外。
          - 祝日および外来診療休診日（calendar[d].isHoliday: true）でも日曜日以外は透析を実施するため、各施設の必要人数（exactTargetCountsByDay）を満たすよう出勤シフトを割り当ててください。
@@ -9003,7 +9347,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
          - 3クールシフトは原則として月間残り上限（"thisWeekPlan.maxAllowedNewCool3InThisWeek"）以内で、"thisWeekPlan.recommendedNewCool3InThisWeek" を目安に特定の人に固定せず柔軟に配分してください。また、同じ職員に3クールシフトを2日連続で割り当てることは絶対禁止です（"forbidCool3OnFirstDayOfWeek": true の職員には今週初日 ${firstDay}日 に3クールを入れないこと）。
       5. 施設ごとのリーダー・必須スキル確保とパワーバランス・必要人数の充足:
          - 2クールまでの施設については、**木クリに必ずリーダー保持者（skills.isLeader: true）を1名以上配置**してください（じんクリはリーダー必須ではありません）。その他の必須スキル設定【${skillReqSummaryText}】も満たすよう優先配置してください。
-         - 各日のシフト別目標人数は "targetWeek.exactTargetCountsByDay" と "currentDailySummary" を参照し、出勤予定スタッフ全員を使って**空欄の取りこぼしなくバランスよく埋めてください**。
+         - 各日のシフト別目標人数は "targetWeek.exactTargetCountsByDay" と "currentDailySummary" を参照し、出勤予定スタッフ全員を使って**空欄の取りこぼしなくバランスよく埋めてください**。特に必要人数が設定されている半日出勤枠（火・木・土のZ1＝2名など）がある日は、3クールと同様に**必要人数ちょうどを確実に最優先で確保**し、必要人数が0名の曜日や必要人数を超える余剰配置には半日シフトを入れないでください（余剰分は1クール日勤・2クール枠へ分散配置すること）。
          - 出勤予定人数が必要人数合計を上回る日（dailyHeadcountBalancePlan[d].surplus > 0）は、3クール枠を必要人数以上にオーバーさせず、余剰分は各施設の日勤・2クール枠へ偏りなく分散して配置してください。
          - 各施設のパワーバランス平準化: 【${powerScoreSummaryText}】。その日に出勤するスタッフの1人あたり平均powerScoreが施設間で極端に偏らないよう、高スコア者と中堅・若手を施設間でバランスよく分散配置してください。
       6. 日ごとの勤務地・シフト種別ローテーションと偏り防止（★最重要★）:
@@ -9776,11 +10120,11 @@ ${shiftSystemRefText}
 - 個人（スタッフ本人）入力箇所・各班管理者（HHD班・エコー班・オペ班管理者）入力箇所・ME室・その他（出勤・公出）の扱い（★絶対厳守★）:
   ・AIが新規入力・入れ替え提案できるシフトは【勤務施設】カテゴリ（坂田・君津・木クリ・じんクリ等）のシフトコードのみです。
   ・"staffRequests"（スタッフ本人が入力した希望・シフト、および管理者が空欄公休に対応済みの lockedBlankOffDays を含む）、"teamAdminLocks"、ME室（${meShiftDescStr}）、およびその他（出勤・公出等）は、AIから新規に入れたり、変更・移動・削除することは絶対禁止です。
-  ・既に入力済みのME室・出勤はその職員の連勤数・出勤日数に含めて考慮してください。一方、「公出」は業務出張扱いのため日別出勤人数・現場出勤日数・連勤数にはカウントせず、公出しか入っていない週（休・年休等の休みが入っていない週）は必ずもう1日「空欄の公休」を残して現場出勤4日間とし、公出と休み（休・年休等）の両方が入っている週は残り4日間にそのまま出勤シフトを入れてください。
+  ・既に入力済みのME室・出勤・出勤希望はその職員の連勤数・出勤日数に含めて考慮してください。一方、「年休・振休・リフレ・特休・子看・永年休・旅行・積休」および「公出」は週1日の指定休（空欄公休）とは別枠扱いのため、常勤職員でこれらのみ入っている週（指定・休希望が入っていない週）は必ずもう1日「空欄の公休（指定休）」を残して現場出勤4日間とし、パート職員は週契約出勤日数からその日数を差し引いて扱ってください。
 - 配置可能施設・シフト制限（重要）: 各職員に出勤シフトを割り当てる際は、必ずその職員の "allowedWorkShifts"（1日については "day1AllowedWorkShifts"）に含まれる【シフトコード】のみを使用してください（許可されていない施設・シフトには絶対に入れないこと。管理者が名指しで特例指示した場合のみ一言確認を添えて提案可）。
 - 前月末引き継ぎ・週休2日・祝日空欄と振休・最大連勤制限・休みの「空欄」表現（重要）:
-  ・週休2日制（日曜休み＋月〜土のうち週1日休み）のため、連続出勤は月またぎ（前月末＋当月初）の通算も含めて最大「${maxStreak}日（${maxStreak}連勤）」までとし、${maxStreak + 1}連勤以上は作らないでください。
-  ・祝日の休みは「空欄」で表し、その祝日の空欄を「その週の週休1日分（週休枠）」としてカウントします（基本は残り5日間が出勤ですが、同じ週に休み希望等がある場合は週4日以下の出勤でも構いません）。また、祝日に出勤した職員に月の別日で「振休」が入っている場合も、その「振休」を該当週の休み1日分としてカウントします（基本は5日出勤、同じ週に休み希望等がある場合は週4日以下の出勤でも可）。
+  ・週休2日制（日曜休み＋月〜土のうち週1日指定休）のため、連続出勤は月またぎ（前月末＋当月初）の通算も含めて最大「${maxStreak}日（${maxStreak}連勤）」までとし、${maxStreak + 1}連勤以上は作らないでください。
+  ・祝日の休みは「空欄」で表し、その祝日の空欄を「その週の週休1日分（週休枠）」としてカウントします（基本は残り5日間が出勤ですが、同じ週に年休・振休・特休・休み希望等がある場合は週4日以下の出勤となります）。
   ・各職員の "prevMonthCarryOver" に前月末最終週からの連勤数（trailingWorkStreak）、1日からの最大許容連勤数（maxAllowedConsecutiveWorkFromDay1）、前月側での公休取得有無（alreadyTookWeeklyOffInPrevMonthPart）が入っていますので必ず考慮してください。
   ・AIが休ませる日（週休枠の公休・祝日の空欄休み）には、休みコードは入れず「空欄」のまま残します（既にシフトが入っている箇所を休みに戻す場合のみ null を指定）。
   ・仮組み・空欄埋めを行う際は全ての空欄を出勤で埋め尽くさず、各職員の currentStats にある targetWorkDaysRange、remainingWorkDaysRange、blankOffDaysToKeepRange、weeksNeedingBlankOff（週1日の公休として空欄を残すべき週 ※月またぎ第1週も含む）を守ってください。
@@ -16472,8 +16816,8 @@ ${messageText}`;
                             </div>
                           </div>
                           <div className="text-[11px] text-gray-600 bg-white border border-gray-200 rounded-md p-3 space-y-1 leading-relaxed">
-                            <div>・<strong>休みの表現と祝日・振休：</strong>AIは公休や祝日の休みにコードを入れず<strong>「空欄」</strong>のまま残します。祝日の空欄休みや、祝日出勤者の別日の<strong>「振休」</strong>はその週の週休1日分としてカウントし、基本は週5日出勤（同じ週に休み希望等がある場合は週4日以下の出勤も可）として扱います。</div>
-                            <div>・<strong>休み・年休・希望・公出の扱い：</strong>「休み」カテゴリのシフトおよび「希望」カテゴリの<strong>「休み希望（休/HOPE等）」</strong>はその週の週休1日分として扱い、基本は残り5日間を出勤配置します（複数日希望がある週は週4日以下も可）。一方、「希望」カテゴリの<strong>「出勤希望（日勤・3以外・委など）」</strong>はAIが上書きせずそのまま残した上で出勤1日・連勤対象として扱い、同じ週の別日に公休（空欄）を1日確保します。また、平日の<strong>「公出」</strong>は業務出張扱いのため現場出勤人数・出勤日数には含めず、公出しか入っていない週は別日に必ずもう1日<strong>「空欄の公休」</strong>を残します（その週の現場出勤は4日間）。</div>
+                            <div>・<strong>休みの表現と祝日：</strong>AIは公休（指定休）や祝日の休みにコードを入れず<strong>「空欄」</strong>のまま残します。祝日の空欄休みはその週の週休1日分としてカウントし、基本は週5日出勤（同じ週に年休・振休・休み希望等がある場合は週4日以下の出勤）として扱います。</div>
+                            <div>・<strong>指定休・年休・振休・希望・公出の扱い：</strong>「指定」および希望カテゴリの<strong>「休み希望（休/HOPE等）」</strong>はその週の週休1日分（指定休枠）として扱い、残り5日間を出勤配置します。一方、<strong>「年休・振休・リフレ・特休・子看・永年休・旅行・積休」</strong>および平日の<strong>「公出」</strong>は指定休とは別枠扱いのため、正職員は同じ週の別日に<strong>「空欄の公休（指定休）」</strong>も1日残して週4日出勤とし（年間休暇管理簿の指定休数と一致）、パート職員は週契約出勤日数から差し引きます。また、「希望」カテゴリの<strong>「出勤希望（日勤・3以外・委など）」</strong>はAIが上書きせず残した上で出勤1日・連勤対象として扱い、別日に公休を確保します。</div>
                             <div>・<strong>ME室の扱い：</strong>ME室カテゴリのシフトはOPE班管理のためAIでの自動入力・既存変更は行いません（既に入力済みの日は連勤・出勤日数にカウント、祝日のME室必要人数は0人扱い）。</div>
                           </div>
                         </div>
@@ -16635,12 +16979,21 @@ ${messageText}`;
                                             <option value="work_req">出勤希望</option>
                                           </select>
                                         ) : catKind === 'off' ? (
-                                          <span
-                                            className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold"
-                                            title="その週の休み1日分として扱い、残り5日間はAIが出勤配置します"
-                                          >
-                                            週休枠
-                                          </span>
+                                          isPaidLeaveShiftDef(sItem, categoryDefs) ? (
+                                            <span
+                                              className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-300 text-[10px] font-bold"
+                                              title="指定休（週1日の空欄公休）とは別枠の休暇：正職員は同じ週の別日に空欄の指定休も1日残し、パート職員は週契約日数から差し引きます"
+                                            >
+                                              別枠休暇
+                                            </span>
+                                          ) : (
+                                            <span
+                                              className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold"
+                                              title="その週の指定休（週休1日分）として扱い、残り5日間はAIが出勤配置します"
+                                            >
+                                              指定休枠
+                                            </span>
+                                          )
                                         ) : catKind === 'me' ? (
                                           <span
                                             className="px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold"
@@ -16662,6 +17015,13 @@ ${messageText}`;
                                             }
                                           >
                                             {isKoushutsuShiftDef(sItem, categoryDefs) ? 'AI対象外(公出)' : 'AI対象外'}
+                                          </span>
+                                        ) : isHalfWorkFacilityShiftDef(sItem, categoryDefs) && !isAiAssignableHalfWorkShiftDef(sItem, categoryDefs) ? (
+                                          <span
+                                            className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold"
+                                            title="手動割当専用の半日出勤シフト（AI自動作成では新規割り当て・上書きを行わず、既存入力分は施設人数・連勤・出勤日数にカウント）"
+                                          >
+                                            半日(手動専用)
                                           </span>
                                         ) : (
                                           <select
@@ -16842,9 +17202,15 @@ ${messageText}`;
                               )}
 
                               {editEffType === 'shift' && editCatKind === 'off' && (
-                                <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/40 text-[11px] text-emerald-900 leading-relaxed">
-                                  <strong>※休みカテゴリ（週休1日分として充当）：</strong>このシフトが1日入っている週は、その週の休み1日分として扱われ、残り5日間はAIが出勤シフトを割り当てます。
-                                </div>
+                                isPaidLeaveShiftDef({ ...editingShift, type: editEffType }, categoryDefs) ? (
+                                  <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/40 text-[11px] text-emerald-900 leading-relaxed">
+                                    <strong>※別枠休暇（年休・振休・特休・リフレ等）：</strong>下の休暇カウント設定に基づき、週1日の指定休（空欄公休）とは<strong>別枠の休暇</strong>として扱われます。正職員は同じ週の別日に空欄の指定休も1日確保（週4日出勤）され、パート職員は週契約出勤日数から差し引かれます。
+                                  </div>
+                                ) : (
+                                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] text-slate-800 leading-relaxed">
+                                    <strong>※指定休枠（週休1日分として充当）：</strong>このシフトが1日入っている週は、その週の指定休1日分として扱われ、残り5日間はAIが出勤シフトを割り当てます。
+                                  </div>
+                                )
                               )}
 
                               {editEffType === 'shift' && editCatKind === 'req' && (() => {
@@ -16915,27 +17281,63 @@ ${messageText}`;
                                       </label>
                                     </div>
                                     {(editCatKind === 'facility' || editCatKind === 'me' || editCatKind === 'basic') && (
-                                      <label className="flex items-start gap-2 cursor-pointer text-xs bg-white p-2 rounded border border-teal-200">
-                                        <input
-                                          type="checkbox"
-                                          checked={curIsHalf}
-                                          onChange={(e) => {
-                                            const checked = e.target.checked;
-                                            setEditingShift({
-                                              ...editingShift,
-                                              isHalfWorkShift: checked,
-                                              ...(checked ? { paidLeaveDays: 0, furikyuUseDays: 0 } : {}),
-                                            });
-                                          }}
-                                          className="mt-0.5 rounded text-teal-600"
-                                        />
-                                        <span className="leading-snug">
-                                          <strong className="text-teal-900">半日出勤シフトとして扱う（E / H / O / Z1 等）</strong>
-                                          <span className="block text-[10px] text-gray-500 mt-0.5">
-                                            平日は「年(-0.5) / 振(-0.5)」トグル対象、祝日・休診日は自動で「振休発生(+0.5)」扱いになります。
+                                      <div className="space-y-1.5">
+                                        <label className="flex items-start gap-2 cursor-pointer text-xs bg-white p-2 rounded border border-teal-200">
+                                          <input
+                                            type="checkbox"
+                                            checked={curIsHalf}
+                                            onChange={(e) => {
+                                              const checked = e.target.checked;
+                                              setEditingShift({
+                                                ...editingShift,
+                                                isHalfWorkShift: checked,
+                                                ...(checked
+                                                  ? {
+                                                      paidLeaveDays: 0,
+                                                      furikyuUseDays: 0,
+                                                      allowAiAssignOnHalfShift:
+                                                        typeof editingShift.allowAiAssignOnHalfShift === 'boolean'
+                                                          ? editingShift.allowAiAssignOnHalfShift
+                                                          : isDefaultAiAssignableHalfShift(editingShift),
+                                                    }
+                                                  : {}),
+                                              });
+                                            }}
+                                            className="mt-0.5 rounded text-teal-600"
+                                          />
+                                          <span className="leading-snug">
+                                            <strong className="text-teal-900">半日出勤シフトとして扱う（E / H / O / Z1 等）</strong>
+                                            <span className="block text-[10px] text-gray-500 mt-0.5">
+                                              平日は「年(-0.5) / 振(-0.5)」トグル対象、祝日・休診日は自動で「振休発生(+0.5)」扱いになります。
+                                            </span>
                                           </span>
-                                        </span>
-                                      </label>
+                                        </label>
+                                        {curIsHalf && editCatKind === 'facility' && (
+                                          <label className="flex items-start gap-2 cursor-pointer text-xs bg-white p-2 rounded border border-amber-200 ml-3">
+                                            <input
+                                              type="checkbox"
+                                              checked={
+                                                typeof editingShift.allowAiAssignOnHalfShift === 'boolean'
+                                                  ? editingShift.allowAiAssignOnHalfShift
+                                                  : isDefaultAiAssignableHalfShift(editingShift)
+                                              }
+                                              onChange={(e) =>
+                                                setEditingShift({
+                                                  ...editingShift,
+                                                  allowAiAssignOnHalfShift: e.target.checked,
+                                                })
+                                              }
+                                              className="mt-0.5 rounded text-amber-600"
+                                            />
+                                            <span className="leading-snug">
+                                              <strong className="text-amber-900">AI自動作成での新規割り当て対象にする（Z1など必要人数が必須の枠のみON）</strong>
+                                              <span className="block text-[10px] text-gray-500 mt-0.5">
+                                                ON（Z1の初期値）は必要人数が設定された曜日（火木土の2名等）のみ必要人数ちょうどをAIが確実に配置します。OFF（E / H / O 等の初期値）は手動割当専用となりAIは新規配置・上書きしません。
+                                              </span>
+                                            </span>
+                                          </label>
+                                        )}
+                                      </div>
                                     )}
                                     {!curIsHalf && (
                                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
