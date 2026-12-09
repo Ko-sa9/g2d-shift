@@ -141,7 +141,7 @@ const CATEGORY_KIND_OPTIONS = [
   { value: 'me', label: 'ME室・オペ班枠（OPE班管理・AI自動配置対象外）', shortLabel: 'ME室' },
   { value: 'basic', label: 'その他（出勤・公出など・管理者/個人入力用・AI自動配置対象外）', shortLabel: 'その他' },
   { value: 'off', label: '休み（指定休・振休・年休・リフレ等）', shortLabel: '休み' },
-  { value: 'req', label: '希望（休み希望など）', shortLabel: '希望' },
+  { value: 'req', label: '希望（休み希望・出勤希望など）', shortLabel: '希望' },
   { value: 'role', label: '役割・タスク（セル下段タスク）', shortLabel: '役割タスク' },
 ];
 
@@ -16473,7 +16473,7 @@ ${messageText}`;
                           </div>
                           <div className="text-[11px] text-gray-600 bg-white border border-gray-200 rounded-md p-3 space-y-1 leading-relaxed">
                             <div>・<strong>休みの表現と祝日・振休：</strong>AIは公休や祝日の休みにコードを入れず<strong>「空欄」</strong>のまま残します。祝日の空欄休みや、祝日出勤者の別日の<strong>「振休」</strong>はその週の週休1日分としてカウントし、基本は週5日出勤（同じ週に休み希望等がある場合は週4日以下の出勤も可）として扱います。</div>
-                            <div>・<strong>休み・年休・公出の扱い：</strong>「休み」「希望」カテゴリのシフト（休・年休・特別・永年・子看・指定・振休など）はその週の週休1日分として扱い、基本は残り5日間を出勤配置します（複数日希望がある週は週4日以下も可）。一方、平日の<strong>「公出」</strong>は業務出張扱いのため現場出勤人数・出勤日数には含めず、公出しか入っていない週は別日に必ずもう1日<strong>「空欄の公休」</strong>を残します（その週の現場出勤は4日間）。</div>
+                            <div>・<strong>休み・年休・希望・公出の扱い：</strong>「休み」カテゴリのシフトおよび「希望」カテゴリの<strong>「休み希望（休/HOPE等）」</strong>はその週の週休1日分として扱い、基本は残り5日間を出勤配置します（複数日希望がある週は週4日以下も可）。一方、「希望」カテゴリの<strong>「出勤希望（日勤・3以外・委など）」</strong>はAIが上書きせずそのまま残した上で出勤1日・連勤対象として扱い、同じ週の別日に公休（空欄）を1日確保します。また、平日の<strong>「公出」</strong>は業務出張扱いのため現場出勤人数・出勤日数には含めず、公出しか入っていない週は別日に必ずもう1日<strong>「空欄の公休」</strong>を残します（その週の現場出勤は4日間）。</div>
                             <div>・<strong>ME室の扱い：</strong>ME室カテゴリのシフトはOPE班管理のためAIでの自動入力・既存変更は行いません（既に入力済みの日は連勤・出勤日数にカウント、祝日のME室必要人数は0人扱い）。</div>
                           </div>
                         </div>
@@ -16583,7 +16583,7 @@ ${messageText}`;
                                       <GripVertical size={13} className="text-gray-400 cursor-grab active:cursor-grabbing flex-shrink-0" />
                                       <span className={`font-bold truncate ${sItem.text}`}>{sItem.label}</span>
                                       <span className="text-[10px] text-gray-400 shrink-0">({sItem.code})</span>
-                                      <div className="ml-auto shrink-0" onClick={e => e.stopPropagation()}>
+                                      <div className="ml-auto shrink-0 flex items-center gap-1" onClick={e => e.stopPropagation()}>
                                         {effType === 'task' ? (() => {
                                           const taskFacTargets = getRoleFacilityTargets(sItem, categoryDefs);
                                           const taskFacEntries = Object.entries(taskFacTargets);
