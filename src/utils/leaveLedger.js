@@ -475,7 +475,15 @@ export const computeFiscalYearLeaveSummary = ({
   clinicClosedDays = [],
   helpers = {},
 }) => {
-  const { getDaysInMonth, isSunday, isHoliday, isNonWorkOrKoushutsuShiftDef } = helpers;
+  const {
+    getDaysInMonth,
+    isSunday,
+    isHoliday,
+    getEffectiveShiftType,
+    getCategoryKindById,
+    isNonWorkOrKoushutsuShiftDef,
+    isWorkRequestShiftDef,
+  } = helpers;
   const fyMonths = getFiscalYearMonths(fiscalYear);
   const monthlyOffQuotas = resolveMonthlyOffQuotas(fiscalYear, ledgerDoc, clinicClosedDays, helpers);
   const byStaff = {};
@@ -518,6 +526,8 @@ export const computeFiscalYearLeaveSummary = ({
       const sched = schedulesById[scheduleId] || null;
       const staffShifts = sched?.shifts?.[staff.id] || {};
       const staffHalfModes = sched?.halfDayModes?.[staff.id] || {};
+      const staffUserInputs = sched?.userInputs?.[staff.id] || {};
+      const isMonthFinalized = Boolean(sched?.isFinalized);
       const daysCount = getDaysInMonth ? getDaysInMonth(y, m) : new Date(y, m, 0).getDate();
       const events = [];
       const designatedEvents = [];
@@ -526,22 +536,34 @@ export const computeFiscalYearLeaveSummary = ({
       let monthDesignatedSum = 0;
       let monthHolidayOffSum = 0;
 
-      // 未作成月（希望休のみ先に入力されている未来月など）で空欄を公休誤カウントしないため、
-      // 当月に本人の出勤シフト（または指定/振休シフト）が1日以上ある月のみ空欄を公休・祝日休として集計
-      let hasWorkOrOffShiftInMonth = false;
+      // 未作成月（希望休や「日勤・3以外・委・出勤」等の出勤希望のみ先に入力されている未来月など）で
+      // 空欄を公休誤カウントしないため、施設・ME室の実勤務シフトが確定・配置されている月のみ集計対象とする
+      let assignedFacilityWorkDays = 0;
       for (let d = 1; d <= daysCount; d++) {
+        const isSun = isSunday ? isSunday(y, m, d) : new Date(y, m - 1, d).getDay() === 0;
+        if (isSun) continue;
         const c = staffShifts[d];
         if (!c) continue;
         const df = shiftDefs[c];
         if (!df) continue;
-        const isNonWork = isNonWorkOrKoushutsuShiftDef
-          ? isNonWorkOrKoushutsuShiftDef(df, categoryDefs)
-          : false;
-        if (!isNonWork) {
-          hasWorkOrOffShiftInMonth = true;
-          break;
-        }
+        const effType = getEffectiveShiftType ? getEffectiveShiftType(df, categoryDefs) : df.type || 'shift';
+        if (effType !== 'shift') continue;
+        const catKind = getCategoryKindById
+          ? getCategoryKindById(df.category, categoryDefs)
+          : categoryDefs?.[df.category]?.kind || '';
+        // 施設・ME室の実勤務シフトのみをカウント（希望・休み・その他基本カテゴリは除外）
+        if (catKind !== 'facility' && catKind !== 'me') continue;
+        if (isWorkRequestShiftDef && isWorkRequestShiftDef(df, categoryDefs)) continue;
+        if (isNonWorkOrKoushutsuShiftDef && isNonWorkOrKoushutsuShiftDef(df, categoryDefs)) continue;
+        // 未確定月で本人が希望として直接入力したままのセルは除外
+        const rawReq = staffUserInputs[d];
+        const reqShiftCode = typeof rawReq === 'string' ? rawReq : rawReq?.shift || '';
+        if (!isMonthFinalized && reqShiftCode && reqShiftCode === c) continue;
+        assignedFacilityWorkDays += 1;
       }
+      const hasWorkOrOffShiftInMonth = isMonthFinalized
+        ? assignedFacilityWorkDays >= 1
+        : assignedFacilityWorkDays >= 3;
       monthHasScheduleData[m] = hasWorkOrOffShiftInMonth;
 
       for (let d = 1; d <= daysCount; d++) {

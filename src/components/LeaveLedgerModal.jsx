@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   X,
   ChevronLeft,
@@ -61,7 +61,6 @@ export default function LeaveLedgerModal({
   db,
   appId,
   isEditable = false,
-  onNotify,
 }) {
   const [fiscalYear, setFiscalYear] = useState(initialFiscalYear);
   const [activeTab, setActiveTab] = useState('list'); // 'list' | 'sheet'
@@ -80,8 +79,18 @@ export default function LeaveLedgerModal({
   const [draftDesignatedQuotas, setDraftDesignatedQuotas] = useState({});
   const [draftHolidayQuotas, setDraftHolidayQuotas] = useState({});
   const [isDirty, setIsDirty] = useState(false);
+  const [editVersion, setEditVersion] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
+  const [autoSaveStatus, setAutoSaveStatus] = useState('idle'); // 'idle' | 'pending' | 'saving' | 'saved' | 'error'
   const [printMode, setPrintMode] = useState('single'); // 'single' | 'all'
+  const autoSaveTimerRef = useRef(null);
+  const latestSaveCtxRef = useRef({});
+  const inFlightSaveRef = useRef(null);
+
+  const markDirty = useCallback(() => {
+    setIsDirty(true);
+    setEditVersion((v) => v + 1);
+  }, []);
 
   // モーダルを開いたときに年度・選択職員を初期化
   useEffect(() => {
@@ -90,6 +99,7 @@ export default function LeaveLedgerModal({
     setPresetPickerStaffId(null);
     setSpecialEditStaffId(null);
     setIsDirty(false);
+    setAutoSaveStatus('idle');
   }, [isOpen, initialFiscalYear]);
 
   const isViewingCurrentFY = fiscalYear === currentFiscalYear;
@@ -139,7 +149,7 @@ export default function LeaveLedgerModal({
   // 編集用ドラフトの初期化（年度切替 or Firestore同期時、未編集状態なら最新化）
   useEffect(() => {
     if (!isOpen) return;
-    if (isDirty) return;
+    if (isDirty || isSaving) return;
     const nextDraft = {};
     staffList.forEach((s) => {
       nextDraft[s.id] = resolveStaffLedgerEntry(s, baseLedgerDoc);
@@ -155,7 +165,7 @@ export default function LeaveLedgerModal({
     });
     setDraftDesignatedQuotas(nextDes);
     setDraftHolidayQuotas(nextHol);
-  }, [isOpen, staffList, baseLedgerDoc, fiscalYear, isDirty, clinicClosedDays, helpers]);
+  }, [isOpen, staffList, baseLedgerDoc, fiscalYear, isDirty, isSaving, clinicClosedDays, helpers]);
 
   // ドラフト反映後の仮想 ledgerDoc を用いてリアルタイム再計算
   const effectiveLedgerDoc = useMemo(
@@ -222,79 +232,150 @@ export default function LeaveLedgerModal({
       const nextVal = typeof updater === 'function' ? updater(current) : { ...current, ...updater };
       return { ...prev, [staffId]: nextVal };
     });
-    setIsDirty(true);
+    markDirty();
   };
 
-  const handleSaveLedger = async () => {
-    if (!isEditable || !db || !appId || isSaving) return;
+  useEffect(() => {
+    latestSaveCtxRef.current = {
+      fiscalYear,
+      draftEntries,
+      draftDesignatedQuotas,
+      draftHolidayQuotas,
+      baseLedgerDoc,
+      isViewingCurrentFY,
+      staffList,
+      editVersion,
+      isDirty,
+    };
+  }, [fiscalYear, draftEntries, draftDesignatedQuotas, draftHolidayQuotas, baseLedgerDoc, isViewingCurrentFY, staffList, editVersion, isDirty]);
+
+  const persistLedgerDraft = useCallback(async () => {
+    if (!isEditable || !db || !appId) return true;
+    const snap = latestSaveCtxRef.current;
+    if (!snap || !snap.isDirty) return true;
+    const targetVersion = snap.editVersion;
+    const targetFY = snap.fiscalYear;
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
     setIsSaving(true);
-    try {
-      const normAllowance = (v) =>
-        v === '' || v === null || v === undefined ? null : roundHalf(Math.max(0, Number(v) || 0));
-      const normalizedEntries = {};
-      staffList.forEach((s) => {
-        const raw = draftEntries[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc);
-        normalizedEntries[s.id] = {
-          scope: raw.scope || 'fulltime',
-          accumulated: roundHalf(Math.max(0, Number(raw.accumulated) || 0)),
-          carryOver: roundHalf(Math.max(0, Number(raw.carryOver) || 0)),
-          granted: roundHalf(Math.max(0, Number(raw.granted) || 0)),
-          initialUsedAdjustment: roundHalf(Math.max(0, Number(raw.initialUsedAdjustment) || 0)),
-          specialAllowances: {
-            kango: normAllowance(raw.specialAllowances?.kango),
-            kekkon: normAllowance(raw.specialAllowances?.kekkon),
-            tokkyu: normAllowance(raw.specialAllowances?.tokkyu),
-            einen: normAllowance(raw.specialAllowances?.einen),
-            refresh: normAllowance(raw.specialAllowances?.refresh),
-            travel: normAllowance(raw.specialAllowances?.travel),
-          },
-          note: String(raw.note || '').trim(),
+    setAutoSaveStatus('saving');
+    const savePromise = (async () => {
+      try {
+        const normAllowance = (v) =>
+          v === '' || v === null || v === undefined ? null : roundHalf(Math.max(0, Number(v) || 0));
+        const normalizedEntries = {};
+        (snap.staffList || []).forEach((s) => {
+          const raw = snap.draftEntries[s.id] || resolveStaffLedgerEntry(s, snap.baseLedgerDoc);
+          normalizedEntries[s.id] = {
+            scope: raw.scope || 'fulltime',
+            accumulated: roundHalf(Math.max(0, Number(raw.accumulated) || 0)),
+            carryOver: roundHalf(Math.max(0, Number(raw.carryOver) || 0)),
+            granted: roundHalf(Math.max(0, Number(raw.granted) || 0)),
+            initialUsedAdjustment: roundHalf(Math.max(0, Number(raw.initialUsedAdjustment) || 0)),
+            specialAllowances: {
+              kango: normAllowance(raw.specialAllowances?.kango),
+              kekkon: normAllowance(raw.specialAllowances?.kekkon),
+              tokkyu: normAllowance(raw.specialAllowances?.tokkyu),
+              einen: normAllowance(raw.specialAllowances?.einen),
+              refresh: normAllowance(raw.specialAllowances?.refresh),
+              travel: normAllowance(raw.specialAllowances?.travel),
+            },
+            note: String(raw.note || '').trim(),
+          };
+        });
+
+        const normalizedDesignated = {};
+        const normalizedHoliday = {};
+        FISCAL_MONTH_ORDER.forEach((m) => {
+          const rawD = snap.draftDesignatedQuotas[m];
+          normalizedDesignated[m] =
+            rawD !== '' && rawD !== null && rawD !== undefined && Number.isFinite(Number(rawD))
+              ? Math.max(0, Math.min(10, Math.floor(Number(rawD))))
+              : 4;
+          const rawH = snap.draftHolidayQuotas[m];
+          if (rawH !== '' && rawH !== null && rawH !== undefined && Number.isFinite(Number(rawH))) {
+            normalizedHoliday[m] = Math.max(0, Math.min(10, Math.floor(Number(rawH))));
+          }
+        });
+
+        const payload = {
+          fiscalYear: targetFY,
+          staffEntries: normalizedEntries,
+          monthlyDesignatedOffQuotas: normalizedDesignated,
+          monthlyHolidayOffQuotas: normalizedHoliday,
+          confirmStamps: snap.baseLedgerDoc?.confirmStamps || {},
+          updatedAt: new Date().toISOString(),
         };
-      });
-
-      const normalizedDesignated = {};
-      const normalizedHoliday = {};
-      FISCAL_MONTH_ORDER.forEach((m) => {
-        const rawD = draftDesignatedQuotas[m];
-        normalizedDesignated[m] =
-          rawD !== '' && rawD !== null && rawD !== undefined && Number.isFinite(Number(rawD))
-            ? Math.max(0, Math.min(10, Math.floor(Number(rawD))))
-            : 4;
-        const rawH = draftHolidayQuotas[m];
-        if (rawH !== '' && rawH !== null && rawH !== undefined && Number.isFinite(Number(rawH))) {
-          normalizedHoliday[m] = Math.max(0, Math.min(10, Math.floor(Number(rawH))));
+        const ledgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${targetFY}`);
+        await setDoc(ledgerRef, payload);
+        if (!snap.isViewingCurrentFY && latestSaveCtxRef.current.fiscalYear === targetFY) {
+          setFetchedLedgerDoc(payload);
         }
-      });
-
-      const payload = {
-        fiscalYear,
-        staffEntries: normalizedEntries,
-        monthlyDesignatedOffQuotas: normalizedDesignated,
-        monthlyHolidayOffQuotas: normalizedHoliday,
-        confirmStamps: baseLedgerDoc?.confirmStamps || {},
-        updatedAt: new Date().toISOString(),
-      };
-      const ledgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${fiscalYear}`);
-      await setDoc(ledgerRef, payload);
-      if (!isViewingCurrentFY) {
-        setFetchedLedgerDoc(payload);
+        if (
+          latestSaveCtxRef.current.editVersion === targetVersion &&
+          latestSaveCtxRef.current.fiscalYear === targetFY
+        ) {
+          setIsDirty(false);
+          setAutoSaveStatus('saved');
+        }
+        return true;
+      } catch (err) {
+        console.error('Leave ledger auto-save error:', err);
+        setAutoSaveStatus('error');
+        return false;
+      } finally {
+        setIsSaving(false);
+        inFlightSaveRef.current = null;
       }
-      setIsDirty(false);
-      onNotify?.(`${fiscalYear}年度の年休付与設定を保存しました`);
-    } catch (err) {
-      console.error('Leave ledger save error:', err);
-      alert('年休付与設定の保存に失敗しました。通信状態をご確認ください。');
-    } finally {
-      setIsSaving(false);
+    })();
+
+    inFlightSaveRef.current = savePromise;
+    return savePromise;
+  }, [isEditable, db, appId]);
+
+  // 編集停止から650ms後に自動保存
+  useEffect(() => {
+    if (!isOpen || !isEditable || !isDirty) return;
+    setAutoSaveStatus((prev) => (prev === 'saving' ? prev : 'pending'));
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      persistLedgerDraft();
+    }, 650);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [isOpen, isEditable, isDirty, editVersion, fiscalYear, persistLedgerDraft]);
+
+  const flushBeforeLeave = useCallback(async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
     }
+    if (inFlightSaveRef.current) {
+      await inFlightSaveRef.current;
+    }
+    if (latestSaveCtxRef.current.isDirty && isEditable) {
+      await persistLedgerDraft();
+    }
+  }, [isEditable, persistLedgerDraft]);
+
+  const handleCloseModal = async () => {
+    await flushBeforeLeave();
+    onClose();
   };
 
-  const handleChangeFiscalYear = (delta) => {
-    if (isDirty) {
-      const ok = window.confirm('保存していない変更があります。破棄して年度を切り替えますか？');
-      if (!ok) return;
-    }
+  const handleChangeFiscalYear = async (delta) => {
+    await flushBeforeLeave();
     setIsDirty(false);
+    setAutoSaveStatus('idle');
     setPresetPickerStaffId(null);
     setSpecialEditStaffId(null);
     setFiscalYear((prev) => prev + delta);
@@ -890,13 +971,7 @@ export default function LeaveLedgerModal({
       {/* モーダル本体（印刷時は非表示） */}
       <div
         className="fixed inset-0 bg-black/50 flex items-center justify-center z-[115] p-2 sm:p-4 print:hidden"
-        onClick={() => {
-          if (isDirty) {
-            const ok = window.confirm('保存していない変更があります。閉じてもよろしいですか？');
-            if (!ok) return;
-          }
-          onClose();
-        }}
+        onClick={handleCloseModal}
       >
         <div
           className="bg-white rounded-xl shadow-2xl w-full max-w-[1260px] max-h-[92vh] flex flex-col overflow-hidden"
@@ -966,13 +1041,7 @@ export default function LeaveLedgerModal({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  if (isDirty) {
-                    const ok = window.confirm('保存していない変更があります。閉じてもよろしいですか？');
-                    if (!ok) return;
-                  }
-                  onClose();
-                }}
+                onClick={handleCloseModal}
                 className="p-1.5 text-gray-500 hover:text-gray-700 hover:bg-emerald-100 rounded transition"
               >
                 <X size={18} />
@@ -1051,10 +1120,10 @@ export default function LeaveLedgerModal({
                           });
                           return next;
                         });
-                        setIsDirty(true);
+                        markDirty();
                       }}
                       className="px-2 py-1 rounded border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-bold transition"
-                      title="管理対象（正職員・パート）全員の旅行枠を1日に一括設定します（保存ボタンで確定）"
+                      title="管理対象（正職員・パート）全員の旅行枠を1日に一括設定します（自動で保存されます）"
                     >
                       対象者へ旅行1日を一括設定
                     </button>
@@ -1062,21 +1131,39 @@ export default function LeaveLedgerModal({
                 </div>
 
                 {isEditable && (
-                  <div className="flex items-center gap-2">
-                    {isDirty && (
-                      <span className="text-xs font-bold text-amber-700 bg-amber-50 px-2 py-1 rounded border border-amber-200">
-                        未保存の変更あり
+                  <div className="flex items-center gap-2 text-xs">
+                    {(autoSaveStatus === 'saving' || autoSaveStatus === 'pending' || isSaving) && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                        <Loader2 size={13} className="animate-spin" />
+                        <span>自動保存中...</span>
                       </span>
                     )}
-                    <button
-                      type="button"
-                      disabled={!isDirty || isSaving}
-                      onClick={handleSaveLedger}
-                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
-                    >
-                      {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                      <span>{fiscalYear}年度の設定を保存</span>
-                    </button>
+                    {autoSaveStatus === 'saved' && !isDirty && !isSaving && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                        <Check size={13} />
+                        <span>自動保存済</span>
+                      </span>
+                    )}
+                    {autoSaveStatus === 'error' && (
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="text-red-700 bg-red-50 px-2 py-1 rounded border border-red-200 font-bold">
+                          保存に失敗しました
+                        </span>
+                        <button
+                          type="button"
+                          onClick={persistLedgerDraft}
+                          className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white font-bold flex items-center gap-1 transition"
+                        >
+                          <Save size={13} />
+                          <span>再試行</span>
+                        </button>
+                      </div>
+                    )}
+                    {autoSaveStatus === 'idle' && !isDirty && !isSaving && (
+                      <span className="text-[11px] text-gray-500 font-medium">
+                        変更は自動で保存されます
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -1166,7 +1253,7 @@ export default function LeaveLedgerModal({
                               onChange={(e) => {
                                 const val = e.target.value === '' ? '' : Math.max(0, Math.min(10, Math.floor(Number(e.target.value) || 0)));
                                 setDraftDesignatedQuotas((prev) => ({ ...prev, [m]: val }));
-                                setIsDirty(true);
+                                markDirty();
                               }}
                               className="w-11 border border-gray-300 rounded px-1 py-0.5 text-center font-bold bg-white disabled:bg-gray-100"
                             />
@@ -1197,7 +1284,7 @@ export default function LeaveLedgerModal({
                                     ...prev,
                                     [m]: raw === '' ? '' : Math.max(0, Math.min(10, Math.floor(Number(raw) || 0))),
                                   }));
-                                  setIsDirty(true);
+                                  markDirty();
                                 }}
                                 title={
                                   isOverridden
@@ -1442,9 +1529,9 @@ export default function LeaveLedgerModal({
                               )}
                             </td>
 
-                            <td className="border-b px-2 py-1 text-center whitespace-nowrap">
-                              <div className="flex items-center justify-center gap-2 flex-nowrap">
-                                <div className="flex-1 flex items-center justify-center gap-1 flex-nowrap text-[10px]">
+                            <td className="border-b px-2 py-1 whitespace-nowrap">
+                              <div className="flex items-center justify-between gap-2 flex-nowrap">
+                                <div className="flex items-center gap-1 flex-nowrap text-[10px]">
                                   {[
                                     { key: 'refresh', short: 'リ', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
                                     { key: 'kango', short: '子', cls: 'bg-pink-50 text-pink-800 border-pink-200' },

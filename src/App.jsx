@@ -2182,6 +2182,28 @@ export default function WorkScheduleApp() {
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, message: '', onConfirm: null, title: '確認' });
   const [showTargetCountModal, setShowTargetCountModal] = useState(false);
 
+  // オート保存用の状態・タイマー管理（職員一覧・目標人数・個別職員編集・希望理由）
+  const [staffListAutoSaveStatus, setStaffListAutoSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved'
+  const staffListAutoSaveTimerRef = useRef(null);
+  const pendingStaffListSaveRef = useRef(null);
+  const staffListRef = useRef(staffList);
+  useEffect(() => {
+    staffListRef.current = staffList;
+  }, [staffList]);
+
+  const [targetCountAutoSaveStatus, setTargetCountAutoSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved'
+  const targetCountAutoSaveTimerRef = useRef(null);
+  const pendingTargetCountSaveRef = useRef(null);
+
+  const [staffModalAutoSaveStatus, setStaffModalAutoSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'invalid'
+  const [staffModalValidationError, setStaffModalValidationError] = useState('');
+  const staffModalInitialSnapshotRef = useRef('');
+  const staffModalDirtyRef = useRef(false);
+  const staffModalAutoSaveTimerRef = useRef(null);
+
+  const [popupReasonAutoSaveStatus, setPopupReasonAutoSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved'
+  const popupReasonAutoSaveTimerRef = useRef(null);
+
   // 配布用全体表の印刷設定モーダル用状態
   const [showPrintModal, setShowPrintModal] = useState(false);
   // 年間日曜待機番予定表モーダル用状態
@@ -3284,6 +3306,46 @@ export default function WorkScheduleApp() {
     saveSchedule(shiftData, taskData, nextUserInputs);
   };
 
+  // ポップアップ切替時に希望理由オート保存ステータスをリセット
+  useEffect(() => {
+    setPopupReasonAutoSaveStatus('idle');
+    if (popupReasonAutoSaveTimerRef.current) {
+      clearTimeout(popupReasonAutoSaveTimerRef.current);
+      popupReasonAutoSaveTimerRef.current = null;
+    }
+  }, [activePopup?.staffId, activePopup?.day, activePopup?.type]);
+
+  // スタッフ希望理由の入力停止から600ms後に自動保存（既にシフト/希望が入っているセルのみ）
+  useEffect(() => {
+    if (!activePopup || appUser?.role !== 'staff' || activePopup.type !== 'shift' || activePopup.staffId !== appUser.id) {
+      return;
+    }
+    const curShift = shiftData[activePopup.staffId]?.[activePopup.day];
+    const reqShift = getUserRequestedShift(activePopup.staffId, activePopup.day);
+    if (!curShift && !reqShift) return;
+    const savedReason = getUserRequestedReason(activePopup.staffId, activePopup.day);
+    const trimmed = (popupReasonText || '').trim().slice(0, 50);
+    if (trimmed === savedReason) return;
+
+    setPopupReasonAutoSaveStatus('saving');
+    if (popupReasonAutoSaveTimerRef.current) clearTimeout(popupReasonAutoSaveTimerRef.current);
+    const targetStaffId = activePopup.staffId;
+    const targetDay = activePopup.day;
+    const reasonToSave = popupReasonText;
+    popupReasonAutoSaveTimerRef.current = setTimeout(() => {
+      popupReasonAutoSaveTimerRef.current = null;
+      handleSaveStaffReason(targetStaffId, targetDay, reasonToSave);
+      setPopupReasonAutoSaveStatus('saved');
+    }, 600);
+    return () => {
+      if (popupReasonAutoSaveTimerRef.current) {
+        clearTimeout(popupReasonAutoSaveTimerRef.current);
+        popupReasonAutoSaveTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePopup, popupReasonText, appUser, shiftData, userInputs]);
+
   // 管理者が「希望履歴そのもの」を取り消すハンドラ
   const handleClearUserRequest = (staffId, day, type = 'shift') => {
     if (appUser?.role === 'admin') {
@@ -4290,6 +4352,14 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
 
   const handleAddStaff = () => {
     if (!isMasterAdmin) return;
+    if (staffModalAutoSaveTimerRef.current) {
+      clearTimeout(staffModalAutoSaveTimerRef.current);
+      staffModalAutoSaveTimerRef.current = null;
+    }
+    staffModalInitialSnapshotRef.current = '';
+    staffModalDirtyRef.current = false;
+    setStaffModalAutoSaveStatus('idle');
+    setStaffModalValidationError('');
     setTargetStaff({
       id: null,
       loginId: '',
@@ -4313,6 +4383,10 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
 
   const handleEditStaff = (staff) => {
     if (!isMasterAdmin) return;
+    if (staffModalAutoSaveTimerRef.current) {
+      clearTimeout(staffModalAutoSaveTimerRef.current);
+      staffModalAutoSaveTimerRef.current = null;
+    }
     const exCats = (Array.isArray(staff.excludedCategories) ? staff.excludedCategories : []).filter(
       cid => categoryDefs[cid] && resolveCategoryKind(categoryDefs[cid]) === 'facility'
     );
@@ -4321,7 +4395,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     );
     const restStaff = { ...staff };
     delete restStaff.contractWorkDays;
-    setTargetStaff({
+    const initialDraft = {
       ...restStaff,
       skills: staff.skills || {},
       minCool3: staff.minCool3 !== undefined ? staff.minCool3 : 0,
@@ -4339,9 +4413,85 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       excludedCategories: exCats,
       excludedShifts: exShifts,
       requestNote: staff.requestNote || '',
-    });
+    };
+    staffModalInitialSnapshotRef.current = JSON.stringify(initialDraft);
+    staffModalDirtyRef.current = false;
+    setStaffModalAutoSaveStatus('idle');
+    setStaffModalValidationError('');
+    setTargetStaff(initialDraft);
     setShowStaffShiftDetailRestriction(exShifts.length > 0);
     setShowStaffModal(true);
+  };
+
+  const validateExistingStaffDraft = (draft, list) => {
+    if (!draft) return '対象データがありません';
+    if (!String(draft.name || '').trim()) return '名前を入力してください（未保存）';
+    if (!String(draft.loginId || '').trim()) return 'ログインIDを入力してください（未保存）';
+    const dup = (list || []).find(s => s.loginId === draft.loginId && s.id !== draft.id);
+    if (dup) return `ログインID "${draft.loginId}" は「${dup.name}」さんと重複しています（未保存）`;
+    return '';
+  };
+
+  const persistExistingStaffDraftNow = (draft) => {
+    if (!isMasterAdmin || !draft || !draft.id) return false;
+    const errMsg = validateExistingStaffDraft(draft, staffListRef.current);
+    if (errMsg) {
+      setStaffModalValidationError(errMsg);
+      setStaffModalAutoSaveStatus('invalid');
+      return false;
+    }
+    const nextList = staffListRef.current.map(s => (s.id === draft.id ? draft : s));
+    staffListRef.current = nextList;
+    setStaffList(nextList);
+    saveMasterData({ staffList: nextList });
+    staffModalInitialSnapshotRef.current = JSON.stringify(draft);
+    staffModalDirtyRef.current = false;
+    setStaffModalValidationError('');
+    setStaffModalAutoSaveStatus('saved');
+    return true;
+  };
+
+  // 個別職員編集モーダル（既存職員のみ）：変更停止から550ms後に自動保存
+  useEffect(() => {
+    if (!showStaffModal || !isMasterAdmin || !targetStaff || !targetStaff.id) return;
+    const serialized = JSON.stringify(targetStaff);
+    if (serialized === staffModalInitialSnapshotRef.current) return;
+    staffModalDirtyRef.current = true;
+    const errMsg = validateExistingStaffDraft(targetStaff, staffListRef.current);
+    if (errMsg) {
+      if (staffModalAutoSaveTimerRef.current) {
+        clearTimeout(staffModalAutoSaveTimerRef.current);
+        staffModalAutoSaveTimerRef.current = null;
+      }
+      setStaffModalValidationError(errMsg);
+      setStaffModalAutoSaveStatus('invalid');
+      return;
+    }
+    setStaffModalValidationError('');
+    setStaffModalAutoSaveStatus('saving');
+    if (staffModalAutoSaveTimerRef.current) clearTimeout(staffModalAutoSaveTimerRef.current);
+    staffModalAutoSaveTimerRef.current = setTimeout(() => {
+      staffModalAutoSaveTimerRef.current = null;
+      persistExistingStaffDraftNow(targetStaff);
+    }, 550);
+    return () => {
+      if (staffModalAutoSaveTimerRef.current) {
+        clearTimeout(staffModalAutoSaveTimerRef.current);
+        staffModalAutoSaveTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showStaffModal, isMasterAdmin, targetStaff]);
+
+  const closeStaffModal = () => {
+    if (staffModalAutoSaveTimerRef.current) {
+      clearTimeout(staffModalAutoSaveTimerRef.current);
+      staffModalAutoSaveTimerRef.current = null;
+    }
+    if (targetStaff?.id && staffModalDirtyRef.current) {
+      persistExistingStaffDraftNow(targetStaff);
+    }
+    setShowStaffModal(false);
   };
 
   const saveStaff = () => {
@@ -4374,11 +4524,35 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     setShowStaffModal(false);
   };
 
-  const saveAllStaffSettings = (updatedStaffList) => {
+  // 設定＞職員管理一覧のオート保存ヘルパー
+  const flushStaffListAutoSave = () => {
+    if (staffListAutoSaveTimerRef.current) {
+      clearTimeout(staffListAutoSaveTimerRef.current);
+      staffListAutoSaveTimerRef.current = null;
+    }
+    if (pendingStaffListSaveRef.current && isMasterAdmin) {
+      const toSave = pendingStaffListSaveRef.current;
+      pendingStaffListSaveRef.current = null;
+      saveMasterData({ staffList: toSave });
+      setStaffListAutoSaveStatus('saved');
+    }
+  };
+
+  const updateStaffListAutoSave = (updatedStaffList) => {
     if (!isMasterAdmin) return;
     setStaffList(updatedStaffList);
-    saveMasterData({ staffList: updatedStaffList }); // ★修正
-    alert('全職員の設定を保存しました。');
+    pendingStaffListSaveRef.current = updatedStaffList;
+    setStaffListAutoSaveStatus('saving');
+    if (staffListAutoSaveTimerRef.current) clearTimeout(staffListAutoSaveTimerRef.current);
+    staffListAutoSaveTimerRef.current = setTimeout(() => {
+      staffListAutoSaveTimerRef.current = null;
+      flushStaffListAutoSave();
+    }, 450);
+  };
+
+  const closeSettingsModal = () => {
+    flushStaffListAutoSave();
+    setShowSettingsModal(false);
   };
 
   const removeStaff = (id) => {
@@ -4775,9 +4949,36 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     saveMasterData({ shiftDefs: newDefs }); // ★修正
   };
 
-  const saveTargetCounts = () => {
-    saveMasterData({ targetCounts: targetCounts, adminSettings: adminSettings });
-    alert('必要人数・必須スキル・目標スコア設定を保存しました');
+  // 必要人数・目標スコア・必須スキル設定モーダルのオート保存ヘルパー
+  const flushTargetCountAutoSave = () => {
+    if (targetCountAutoSaveTimerRef.current) {
+      clearTimeout(targetCountAutoSaveTimerRef.current);
+      targetCountAutoSaveTimerRef.current = null;
+    }
+    if (pendingTargetCountSaveRef.current && isMasterAdmin) {
+      const toSave = pendingTargetCountSaveRef.current;
+      pendingTargetCountSaveRef.current = null;
+      saveMasterData(toSave);
+      setTargetCountAutoSaveStatus('saved');
+    }
+  };
+
+  const scheduleTargetCountAutoSave = (partialUpdates) => {
+    if (!isMasterAdmin) return;
+    pendingTargetCountSaveRef.current = {
+      ...(pendingTargetCountSaveRef.current || {}),
+      ...partialUpdates,
+    };
+    setTargetCountAutoSaveStatus('saving');
+    if (targetCountAutoSaveTimerRef.current) clearTimeout(targetCountAutoSaveTimerRef.current);
+    targetCountAutoSaveTimerRef.current = setTimeout(() => {
+      targetCountAutoSaveTimerRef.current = null;
+      flushTargetCountAutoSave();
+    }, 450);
+  };
+
+  const closeTargetCountModal = () => {
+    flushTargetCountAutoSave();
     setShowTargetCountModal(false);
   };
 
@@ -10199,6 +10400,7 @@ ${messageText}`;
       getCategoryKindById,
       isKoushutsuShiftDef,
       isNonWorkOrKoushutsuShiftDef,
+      isWorkRequestShiftDef,
       getDaysInMonth,
       isSunday,
       isHoliday,
@@ -10212,12 +10414,15 @@ ${messageText}`;
     const base = { ...fiscalYearSchedulesById };
     if (loadedScheduleId === currentId) {
       base[currentId] = {
+        ...(base[currentId] || {}),
         shifts: shiftData,
         halfDayModes,
+        userInputs,
+        isFinalized: isScheduleFinalized,
       };
     }
     return base;
-  }, [fiscalYearSchedulesById, year, month, loadedScheduleId, shiftData, halfDayModes]);
+  }, [fiscalYearSchedulesById, year, month, loadedScheduleId, shiftData, halfDayModes, userInputs, isScheduleFinalized]);
 
   // 年度横断（4月〜翌3月）の職員別 年休・積立・特休集計
   const fiscalYearLeaveSummary = useMemo(
@@ -13089,101 +13294,107 @@ ${messageText}`;
                           }`}
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1 flex-wrap min-w-0">
-                              <span
-                                className={`text-xs sm:text-sm font-bold text-gray-900 truncate ${isMasterAdmin ? 'cursor-pointer hover:text-indigo-600' : ''}`}
-                                onClick={(e) => {
-                                  if (isMasterAdmin) {
-                                    e.stopPropagation();
-                                    handleEditStaff(staff);
-                                  }
-                                }}
-                              >
-                                {staff.name}
-                              </span>
-                              {appUser.role === 'admin' && (
-                                <span className="text-[10px] text-gray-400 shrink-0">{staff.jobTitle}</span>
-                              )}
-                              {isMeRow && (
-                                <span className="px-1 py-0.2 rounded bg-blue-600 text-white text-[9px] font-bold shrink-0">
-                                  自分
-                                </span>
-                              )}
-                              {autoShiftHighlight?.label && (
-                                <span className={`px-1 py-0.2 rounded text-[9px] font-bold border border-black/10 shrink-0 ${autoShiftHighlight.bgClass || 'bg-indigo-50 text-indigo-800'}`}>
-                                  {autoShiftHighlight.label}
-                                </span>
-                              )}
-                              {appUser.role === 'admin' && cool3Badge && (
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
                                 <span
-                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
-                                    isCool3Over
-                                      ? 'bg-red-50 text-red-700 border-red-300'
-                                      : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                  }`}
-                                  title={`3クール残/希望数: 残${remCool3Count}回（今月取得${usedCool3Count}回 / 希望:${cool3Badge.rangeText}）`}
+                                  className={`text-xs sm:text-sm font-bold text-gray-900 ${isMasterAdmin ? 'cursor-pointer hover:text-indigo-600' : ''}`}
+                                  onClick={(e) => {
+                                    if (isMasterAdmin) {
+                                      e.stopPropagation();
+                                      handleEditStaff(staff);
+                                    }
+                                  }}
                                 >
-                                  {`3ｸｰﾙ:${remCool3Count}/${cool3Badge.rangeText}`}
+                                  {staff.name}
                                 </span>
-                              )}
-                              {appUser.role === 'admin' && showPaidLeaveBadge && (
-                                <span
-                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
-                                    leaveStat.isRegularOver
-                                      ? 'bg-red-50 text-red-700 border-red-300'
-                                      : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                  }`}
-                                  title={leaveStat.tooltip}
-                                >
-                                  {`有休:${formatLeaveDays(leaveStat.regularRem)}/${formatLeaveDays(leaveStat.regularTotal)}`}
-                                </span>
-                              )}
-                              {appUser.role === 'admin' && showFurikyuBadge && (
-                                <span
-                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
-                                    furikyuStat.isOver
-                                      ? 'bg-red-50 text-red-700 border-red-300'
-                                      : furikyuStat.rem > 0
-                                        ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                        : 'bg-sky-50 text-sky-700 border-sky-200'
-                                  }`}
-                                  title={furikyuStat.tooltip}
-                                >
-                                  {`振休:${formatLeaveDays(furikyuStat.rem)}/${formatLeaveDays(furikyuStat.earned)}`}
-                                </span>
-                              )}
-                              {appUser.role === 'admin' && showPaidLeaveBadge && SPECIAL_LEAVE_BADGE_META.map((meta) => {
-                                const sp = leaveStat.specialStats?.[meta.key];
-                                if (!sp || !sp.shouldShowBadge) return null;
-                                return (
-                                  <span
-                                    key={meta.key}
-                                    className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
-                                      sp.isOver ? 'bg-red-50 text-red-700 border-red-300' : meta.colorClass
-                                    }`}
-                                    title={sp.tooltip}
-                                  >
-                                    {sp.hasAllowance
-                                      ? `${meta.shortLabel}:${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
-                                      : `${meta.shortLabel}:取${formatLeaveDays(sp.used)}`}
+                                {appUser.role === 'admin' && (
+                                  <span className="text-[10px] text-gray-400 shrink-0">{staff.jobTitle}</span>
+                                )}
+                                {isMeRow && (
+                                  <span className="px-1 py-0.2 rounded bg-blue-600 text-white text-[9px] font-bold shrink-0">
+                                    自分
                                   </span>
-                                );
-                              })}
-                              {appUser.role === 'admin' && partContractBadge && (
-                                <span
-                                  className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-tight shrink-0"
-                                  title={`パート契約出勤日数: 週${partContractBadge.min === partContractBadge.max ? partContractBadge.min : `${partContractBadge.min}〜${partContractBadge.max}`}日`}
-                                >
-                                  契約:週{partContractBadge.min === partContractBadge.max ? partContractBadge.min : `${partContractBadge.min}〜${partContractBadge.max}`}日
-                                </span>
-                              )}
-                              {restrictionText && appUser.role === 'admin' && (
-                                <span
-                                  className="hidden sm:inline px-1 py-[1px] rounded bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold leading-tight shrink-0"
-                                  title={`AI配置制限: ${restrictionText}`}
-                                >
-                                  制限あり
-                                </span>
+                                )}
+                                {autoShiftHighlight?.label && (
+                                  <span className={`px-1 py-0.2 rounded text-[9px] font-bold border border-black/10 shrink-0 ${autoShiftHighlight.bgClass || 'bg-indigo-50 text-indigo-800'}`}>
+                                    {autoShiftHighlight.label}
+                                  </span>
+                                )}
+                              </div>
+                              {appUser.role === 'admin' && (
+                                <div className="flex items-center gap-1 flex-wrap min-w-0 flex-1 pt-[1px]">
+                                  {cool3Badge && (
+                                    <span
+                                      className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                        isCool3Over
+                                          ? 'bg-red-50 text-red-700 border-red-300'
+                                          : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                      }`}
+                                      title={`3クール残/希望数: 残${remCool3Count}回（今月取得${usedCool3Count}回 / 希望:${cool3Badge.rangeText}）`}
+                                    >
+                                      {`3ｸｰﾙ:${remCool3Count}/${cool3Badge.rangeText}`}
+                                    </span>
+                                  )}
+                                  {showPaidLeaveBadge && (
+                                    <span
+                                      className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                        leaveStat.isRegularOver
+                                          ? 'bg-red-50 text-red-700 border-red-300'
+                                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      }`}
+                                      title={leaveStat.tooltip}
+                                    >
+                                      {`有休:${formatLeaveDays(leaveStat.regularRem)}/${formatLeaveDays(leaveStat.regularTotal)}`}
+                                    </span>
+                                  )}
+                                  {showFurikyuBadge && (
+                                    <span
+                                      className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                        furikyuStat.isOver
+                                          ? 'bg-red-50 text-red-700 border-red-300'
+                                          : furikyuStat.rem > 0
+                                            ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                            : 'bg-sky-50 text-sky-700 border-sky-200'
+                                      }`}
+                                      title={furikyuStat.tooltip}
+                                    >
+                                      {`振休:${formatLeaveDays(furikyuStat.rem)}/${formatLeaveDays(furikyuStat.earned)}`}
+                                    </span>
+                                  )}
+                                  {showPaidLeaveBadge && SPECIAL_LEAVE_BADGE_META.map((meta) => {
+                                    const sp = leaveStat.specialStats?.[meta.key];
+                                    if (!sp || !sp.shouldShowBadge) return null;
+                                    return (
+                                      <span
+                                        key={meta.key}
+                                        className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                          sp.isOver ? 'bg-red-50 text-red-700 border-red-300' : meta.colorClass
+                                        }`}
+                                        title={sp.tooltip}
+                                      >
+                                        {sp.hasAllowance
+                                          ? `${meta.shortLabel}:${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
+                                          : `${meta.shortLabel}:取${formatLeaveDays(sp.used)}`}
+                                      </span>
+                                    );
+                                  })}
+                                  {partContractBadge && (
+                                    <span
+                                      className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-tight shrink-0"
+                                      title={`パート契約出勤日数: 週${partContractBadge.min === partContractBadge.max ? partContractBadge.min : `${partContractBadge.min}〜${partContractBadge.max}`}日`}
+                                    >
+                                      契約:週{partContractBadge.min === partContractBadge.max ? partContractBadge.min : `${partContractBadge.min}〜${partContractBadge.max}`}日
+                                    </span>
+                                  )}
+                                  {restrictionText && (
+                                    <span
+                                      className="hidden sm:inline px-1 py-[1px] rounded bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold leading-tight shrink-0"
+                                      title={`AI配置制限: ${restrictionText}`}
+                                    >
+                                      制限あり
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </div>
                             {showDailyCarryBadges && (
@@ -15081,22 +15292,49 @@ ${messageText}`;
               )}
               {appUser.role === 'staff' && activePopup.type === 'shift' && activePopup.staffId === appUser.id && (
                 <div className="mb-2.5 shrink-0">
-                  <label className="text-[11px] font-bold text-gray-600 mb-1 flex items-center gap-1">
-                    <MessageSquare size={12} className="text-pink-500" />
-                    <span>希望理由</span>
-                    <span className="font-normal text-gray-400 text-[10px]">（任意・50文字まで）</span>
-                  </label>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-gray-600 flex items-center gap-1">
+                      <MessageSquare size={12} className="text-pink-500" />
+                      <span>希望理由</span>
+                      <span className="font-normal text-gray-400 text-[10px]">（任意・50文字まで）</span>
+                    </label>
+                    {(popupCurrentCode || popupReqCode) && (
+                      <span className="text-[10px] font-bold shrink-0">
+                        {popupReasonAutoSaveStatus === 'saving' ? (
+                          <span className="text-blue-600">保存中...</span>
+                        ) : popupReasonAutoSaveStatus === 'saved' ? (
+                          <span className="text-emerald-600">自動保存済 ✓</span>
+                        ) : (
+                          <span className="text-gray-400 font-normal">自動保存</span>
+                        )}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
                       maxLength={50}
                       value={popupReasonText}
                       onChange={(e) => setPopupReasonText(e.target.value)}
+                      onBlur={() => {
+                        if ((popupCurrentCode || popupReqCode) && popupReasonText.trim() !== popupReqReason) {
+                          if (popupReasonAutoSaveTimerRef.current) {
+                            clearTimeout(popupReasonAutoSaveTimerRef.current);
+                            popupReasonAutoSaveTimerRef.current = null;
+                          }
+                          handleSaveStaffReason(activePopup.staffId, activePopup.day, popupReasonText);
+                          setPopupReasonAutoSaveStatus('saved');
+                        }
+                      }}
                       onKeyDown={(e) => {
                         if (e.keyCode === 229 || e.nativeEvent.isComposing) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           if (popupCurrentCode || popupReqCode) {
+                            if (popupReasonAutoSaveTimerRef.current) {
+                              clearTimeout(popupReasonAutoSaveTimerRef.current);
+                              popupReasonAutoSaveTimerRef.current = null;
+                            }
                             handleSaveStaffReason(activePopup.staffId, activePopup.day, popupReasonText);
                             setActivePopup(null);
                           } else {
@@ -15107,17 +15345,6 @@ ${messageText}`;
                       placeholder="例: 通院、学校行事など"
                       className="flex-1 min-w-0 border border-gray-300 rounded-md px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-blue-400"
                     />
-                    {(popupCurrentCode || popupReqCode) && popupReasonText.trim() !== popupReqReason && (
-                      <button
-                        onClick={() => {
-                          handleSaveStaffReason(activePopup.staffId, activePopup.day, popupReasonText);
-                          setActivePopup(null);
-                        }}
-                        className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-xs font-bold shrink-0 transition"
-                      >
-                        理由保存
-                      </button>
-                    )}
                   </div>
                 </div>
               )}
@@ -15634,24 +15861,24 @@ ${messageText}`;
 
         {/* 統合設定モーダル */}
         {showSettingsModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={() => setShowSettingsModal(false)}>
+          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={closeSettingsModal}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col h-[85vh]" onClick={e => e.stopPropagation()}>
               <div className="p-4 border-b flex justify-between items-center bg-gray-50">
                 <h3 className="font-bold text-gray-800 flex items-center gap-2"><Settings size={20}/> システム設定</h3>
-                <button onClick={() => setShowSettingsModal(false)}><X size={20} className="text-gray-400 hover:text-gray-600"/></button>
+                <button onClick={closeSettingsModal}><X size={20} className="text-gray-400 hover:text-gray-600"/></button>
               </div>
               <div className="flex flex-1 overflow-hidden">
                 <div className="w-48 bg-gray-100 border-r flex flex-col p-2 space-y-1">
-                  <button onClick={() => setActiveSettingsTab('basic')} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'basic' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><CalendarIcon size={16}/> 基本設定</button>
-                  <button onClick={() => setActiveSettingsTab('category')} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'category' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Palette size={16}/> カテゴリ設定</button>
-                  <button onClick={() => setActiveSettingsTab('shift')} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'shift' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Clock size={16}/> シフト設定</button>
-                  <button onClick={() => setActiveSettingsTab('staff')} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'staff' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Users size={16}/> 職員設定</button>
+                  <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('basic'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'basic' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><CalendarIcon size={16}/> 基本設定</button>
+                  <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('category'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'category' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Palette size={16}/> カテゴリ設定</button>
+                  <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('shift'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'shift' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Clock size={16}/> シフト設定</button>
+                  <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('staff'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'staff' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Users size={16}/> 職員設定</button>
                   {isMasterAdmin && (
-                    <button onClick={() => setActiveSettingsTab('teamAdmin')} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'teamAdmin' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><ShieldCheck size={16}/> 班管理者権限</button>
+                    <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('teamAdmin'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'teamAdmin' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><ShieldCheck size={16}/> 班管理者権限</button>
                   )}
-                  <button onClick={() => setActiveSettingsTab('password')} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'password' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Key size={16}/> パスワード</button>
+                  <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('password'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'password' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Key size={16}/> パスワード</button>
                   <div className="flex-1"></div>
-                  <button onClick={() => setActiveSettingsTab('data')} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'data' ? 'bg-red-50 text-red-600 border border-red-200' : 'text-gray-600 hover:bg-gray-200'}`}><Database size={16}/> データ管理</button>
+                  <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('data'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'data' ? 'bg-red-50 text-red-600 border border-red-200' : 'text-gray-600 hover:bg-gray-200'}`}><Database size={16}/> データ管理</button>
                 </div>
                 <div className="flex-1 overflow-auto bg-white p-6">
                   {/* ... (設定タブの内容は省略せず表示) */}
@@ -16672,8 +16899,8 @@ ${messageText}`;
                                   </td>
                                   <td className="p-2 border font-bold text-gray-700"><div>{staff.name}</div><div className="text-[10px] text-gray-400">{staff.jobTitle}</div></td>
                                   <td className="p-2 border text-center"><button onClick={() => handleEditStaff(staff)} className="text-blue-600 hover:bg-blue-50 p-1 rounded" title="詳細・個別シフト制限を編集"><Edit2 size={14}/></button></td>
-                                  <td className="p-2 border text-center bg-red-50"><input type="checkbox" className="w-4 h-4" checked={staff.excludeFromAi || false} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, excludeFromAi: e.target.checked }; setStaffList(newList); }}/></td>
-                                  <td className="p-2 border text-center bg-orange-50/40"><input type="checkbox" className="w-4 h-4 accent-orange-600" checked={Boolean(staff.canSundayBell)} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, canSundayBell: e.target.checked }; setStaffList(newList); }}/></td>
+                                  <td className="p-2 border text-center bg-red-50"><input type="checkbox" className="w-4 h-4" checked={staff.excludeFromAi || false} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, excludeFromAi: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
+                                  <td className="p-2 border text-center bg-orange-50/40"><input type="checkbox" className="w-4 h-4 accent-orange-600" checked={Boolean(staff.canSundayBell)} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, canSundayBell: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
                                   <td className="p-2 border text-center">
                                     <div className="flex items-center justify-center gap-1">
                                       <select
@@ -16688,7 +16915,7 @@ ${messageText}`;
                                             minCool3: val,
                                             maxCool3: Math.max(val, staff.maxCool3 ?? 5),
                                           };
-                                          setStaffList(newList);
+                                          updateStaffListAutoSave(newList);
                                         }}
                                       >
                                         {buildNumericOptions(COOL3_LIMIT_OPTIONS, staff.minCool3 ?? 0).map(n => (
@@ -16708,7 +16935,7 @@ ${messageText}`;
                                             maxCool3: val,
                                             minCool3: Math.min(staff.minCool3 ?? 0, val),
                                           };
-                                          setStaffList(newList);
+                                          updateStaffListAutoSave(newList);
                                         }}
                                       >
                                         {buildNumericOptions(COOL3_LIMIT_OPTIONS, staff.maxCool3 ?? 5).map(n => (
@@ -16736,7 +16963,7 @@ ${messageText}`;
                                               contractWorkDaysMin: val,
                                               contractWorkDaysMax: val !== null && curMax !== null && curMax < val ? val : curMax,
                                             };
-                                            setStaffList(newList);
+                                            updateStaffListAutoSave(newList);
                                           }}
                                         >
                                           <option value="">-</option>
@@ -16760,7 +16987,7 @@ ${messageText}`;
                                               contractWorkDaysMax: val,
                                               contractWorkDaysMin: val !== null && curMin !== null && curMin > val ? val : curMin,
                                             };
-                                            setStaffList(newList);
+                                            updateStaffListAutoSave(newList);
                                           }}
                                         >
                                           <option value="">-</option>
@@ -16788,7 +17015,7 @@ ${messageText}`;
                                                 : exCats.filter(id => id !== group.id);
                                               const newList = [...staffList];
                                               newList[index] = { ...staff, excludedCategories: nextExCats };
-                                              setStaffList(newList);
+                                              updateStaffListAutoSave(newList);
                                             }}
                                             className={`px-1.5 py-0.5 rounded border text-[10px] font-bold transition select-none ${
                                               isAllowed
@@ -16813,14 +17040,28 @@ ${messageText}`;
                                       )}
                                     </div>
                                   </td>
-                                  {STAFF_SKILLS.map(skill => (<td key={skill.key} className="p-2 border text-center cursor-pointer hover:bg-blue-50" onClick={() => { const newList = [...staffList]; const currentVal = staff.skills?.[skill.key] || false; newList[index] = { ...staff, skills: { ...(staff.skills || {}), [skill.key]: !currentVal } }; setStaffList(newList); }}>{staff.skills?.[skill.key] ? <Check size={16} className="text-green-600 mx-auto"/> : <div className="w-3 h-3 mx-auto border rounded-sm border-gray-300"></div>}</td>))}
+                                  {STAFF_SKILLS.map(skill => (<td key={skill.key} className="p-2 border text-center cursor-pointer hover:bg-blue-50" onClick={() => { const newList = [...staffList]; const currentVal = staff.skills?.[skill.key] || false; newList[index] = { ...staff, skills: { ...(staff.skills || {}), [skill.key]: !currentVal } }; updateStaffListAutoSave(newList); }}>{staff.skills?.[skill.key] ? <Check size={16} className="text-green-600 mx-auto"/> : <div className="w-3 h-3 mx-auto border rounded-sm border-gray-300"></div>}</td>))}
                                 </tr>
                               );
                             })}
                           </tbody>
                         </table>
                       </div>
-                      <div className="mt-4 flex justify-end"><button onClick={() => saveAllStaffSettings(staffList)} className="px-6 py-2 bg-blue-600 text-white rounded font-bold hover:bg-blue-700 shadow">全変更を保存</button></div>
+                      <div className="mt-3 flex items-center justify-end text-xs">
+                        {staffListAutoSaveStatus === 'saving' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                            <Loader2 size={13} className="animate-spin" />
+                            <span>自動保存中...</span>
+                          </span>
+                        ) : staffListAutoSaveStatus === 'saved' ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                            <Check size={13} />
+                            <span>自動保存済</span>
+                          </span>
+                        ) : (
+                          <span className="text-gray-500">※変更は自動で保存されます</span>
+                        )}
+                      </div>
                     </div>
                   )}
                   {activeSettingsTab === 'teamAdmin' && isMasterAdmin && (() => {
@@ -17668,7 +17909,7 @@ ${messageText}`;
 
         {/* スタッフ詳細（サブモーダル） (z-index 110) */}
         {showStaffModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[110] flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/50 z-[110] flex items-center justify-center p-4" onClick={closeStaffModal}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden" onClick={e => e.stopPropagation()}>
               <div className="p-4 border-b flex justify-between items-center gap-2 bg-gray-50">
                 <h3 className="font-bold text-gray-800 flex items-center gap-2 min-w-0">
@@ -17681,7 +17922,7 @@ ${messageText}`;
                     </span>
                   )}
                 </h3>
-                <button onClick={() => setShowStaffModal(false)} className="shrink-0"><X size={20} className="text-gray-400"/></button>
+                <button onClick={closeStaffModal} className="shrink-0"><X size={20} className="text-gray-400"/></button>
               </div>
               <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
                 <div className="grid grid-cols-2 gap-3">
@@ -17989,7 +18230,42 @@ ${messageText}`;
                     ※セキュリティ保護のため管理者画面でも伏せ文字表示にしています（入力すると上書き変更されます）。
                   </p>
                 </div>
-                <div className="pt-2"><button onClick={saveStaff} className="w-full py-2 bg-blue-600 text-white rounded font-bold hover:bg-blue-700">保存</button></div>
+                {targetStaff.id ? (
+                  <div className="pt-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      {staffModalAutoSaveStatus === 'invalid' && staffModalValidationError ? (
+                        <span className="text-red-600 font-bold bg-red-50 border border-red-200 px-2 py-1 rounded">
+                          {staffModalValidationError}
+                        </span>
+                      ) : staffModalAutoSaveStatus === 'saving' ? (
+                        <span className="inline-flex items-center gap-1 text-blue-700 bg-blue-50 border border-blue-200 px-2 py-1 rounded font-bold">
+                          <Loader2 size={12} className="animate-spin" />
+                          <span>自動保存中...</span>
+                        </span>
+                      ) : staffModalAutoSaveStatus === 'saved' ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded font-bold">
+                          <Check size={12} />
+                          <span>自動保存済</span>
+                        </span>
+                      ) : (
+                        <span className="text-gray-500">※変更は自動で保存されます</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={closeStaffModal}
+                        className="px-4 py-1.5 bg-gray-200 hover:bg-gray-300 text-gray-800 rounded font-bold transition shrink-0"
+                      >
+                        閉じる
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pt-2">
+                    <button onClick={saveStaff} className="w-full py-2 bg-blue-600 text-white rounded font-bold hover:bg-blue-700">
+                      職員を追加して保存
+                    </button>
+                  </div>
+                )}
                 {targetStaff.id && <button onClick={() => { removeStaff(targetStaff.id); setShowStaffModal(false); }} className="w-full py-2 text-red-500 text-xs hover:underline">この職員を削除</button>}
               </div>
             </div>
@@ -18044,11 +18320,11 @@ ${messageText}`;
 
         {/* 必要人数設定モーダル (z-index 100) */}
         {showTargetCountModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={closeTargetCountModal}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
                <div className="p-4 border-b flex justify-between items-center bg-gray-50">
                  <h3 className="font-bold text-gray-800 flex items-center gap-2"><Users size={18}/> 必要人数・目標スコア・必須スキル設定</h3>
-                 <button onClick={() => setShowTargetCountModal(false)}><X size={20} className="text-gray-400"/></button>
+                 <button onClick={closeTargetCountModal}><X size={20} className="text-gray-400"/></button>
                </div>
                <div className="p-4 overflow-y-auto">
                  <p className="text-xs text-gray-500 mb-4 leading-relaxed">
@@ -18103,13 +18379,15 @@ ${messageText}`;
                                    value={splitMode}
                                    onChange={(e) => {
                                      const nextMode = e.target.value;
-                                     setAdminSettings(prev => ({
-                                       ...prev,
+                                     const nextAdminSettings = {
+                                       ...adminSettings,
                                        facilitySplitDays: {
-                                         ...(prev.facilitySplitDays || {}),
+                                         ...(adminSettings.facilitySplitDays || {}),
                                          [group.id]: nextMode,
                                        },
-                                     }));
+                                     };
+                                     setAdminSettings(nextAdminSettings);
+                                     scheduleTargetCountAutoSave({ adminSettings: nextAdminSettings });
                                    }}
                                    className="bg-transparent text-[11px] font-bold text-blue-700 focus:outline-none cursor-pointer"
                                  >
@@ -18126,13 +18404,15 @@ ${messageText}`;
                                      onChange={(e) => {
                                        const isAuto = e.target.value === 'auto';
                                        const nextScore = isAuto ? (DEFAULT_FACILITY_POWER_TARGETS[group.id] || 30) : 0;
-                                       setAdminSettings(prev => ({
-                                         ...prev,
+                                       const nextAdminSettings = {
+                                         ...adminSettings,
                                          facilityPowerTargets: {
-                                           ...(prev.facilityPowerTargets || {}),
+                                           ...(adminSettings.facilityPowerTargets || {}),
                                            [group.id]: nextScore,
                                          },
-                                       }));
+                                       };
+                                       setAdminSettings(nextAdminSettings);
+                                       scheduleTargetCountAutoSave({ adminSettings: nextAdminSettings });
                                      }}
                                      className="px-1.5 py-0.5 border border-gray-300 rounded text-center text-[11px] font-bold bg-white text-indigo-700 cursor-pointer"
                                      title="その日の出勤スタッフの平均スコア×人数比から動的に期待スコア・施設間バランスを判定します"
@@ -18187,7 +18467,12 @@ ${messageText}`;
                                            <select
                                              className="w-16 p-1 border rounded text-center bg-white"
                                              value={String(val1)}
-                                             onChange={(e) => { const v = parseInt(e.target.value, 10) || 0; setTargetCounts(prev => ({ ...prev, [code]: { ...(prev[code] || {}), 1:v, 3:v, 5:v } })); }}
+                                             onChange={(e) => {
+                                               const v = parseInt(e.target.value, 10) || 0;
+                                               const nextTC = { ...targetCounts, [code]: { ...(targetCounts[code] || {}), 1: v, 3: v, 5: v } };
+                                               setTargetCounts(nextTC);
+                                               scheduleTargetCountAutoSave({ targetCounts: nextTC });
+                                             }}
                                            >
                                              {buildNumericOptions(SHIFT_TARGET_COUNT_OPTIONS, val1).map(n => (
                                                <option key={n} value={String(n)}>{n}</option>
@@ -18198,7 +18483,12 @@ ${messageText}`;
                                            <select
                                              className="w-16 p-1 border rounded text-center bg-white"
                                              value={String(val2)}
-                                             onChange={(e) => { const v = parseInt(e.target.value, 10) || 0; setTargetCounts(prev => ({ ...prev, [code]: { ...(prev[code] || {}), 2:v, 4:v, 6:v } })); }}
+                                             onChange={(e) => {
+                                               const v = parseInt(e.target.value, 10) || 0;
+                                               const nextTC = { ...targetCounts, [code]: { ...(targetCounts[code] || {}), 2: v, 4: v, 6: v } };
+                                               setTargetCounts(nextTC);
+                                               scheduleTargetCountAutoSave({ targetCounts: nextTC });
+                                             }}
                                            >
                                              {buildNumericOptions(SHIFT_TARGET_COUNT_OPTIONS, val2).map(n => (
                                                <option key={n} value={String(n)}>{n}</option>
@@ -18216,10 +18506,12 @@ ${messageText}`;
                                                value={String(dVal)}
                                                onChange={(e) => {
                                                  const v = parseInt(e.target.value, 10) || 0;
-                                                 setTargetCounts(prev => ({
-                                                   ...prev,
-                                                   [code]: { ...(prev[code] || {}), [dow]: v },
-                                                 }));
+                                                 const nextTC = {
+                                                   ...targetCounts,
+                                                   [code]: { ...(targetCounts[code] || {}), [dow]: v },
+                                                 };
+                                                 setTargetCounts(nextTC);
+                                                 scheduleTargetCountAutoSave({ targetCounts: nextTC });
                                                }}
                                              >
                                                {buildNumericOptions(SHIFT_TARGET_COUNT_OPTIONS, dVal).map(n => (
@@ -18234,7 +18526,12 @@ ${messageText}`;
                                          <select
                                            className="w-16 p-1 border rounded text-center bg-white"
                                            value={String(val1)}
-                                           onChange={(e) => { const v = parseInt(e.target.value, 10) || 0; setTargetCounts(prev => ({ ...prev, [code]: { ...(prev[code] || {}), 1:v, 2:v, 3:v, 4:v, 5:v, 6:v } })); }}
+                                           onChange={(e) => {
+                                             const v = parseInt(e.target.value, 10) || 0;
+                                             const nextTC = { ...targetCounts, [code]: { ...(targetCounts[code] || {}), 1: v, 2: v, 3: v, 4: v, 5: v, 6: v } };
+                                             setTargetCounts(nextTC);
+                                             scheduleTargetCountAutoSave({ targetCounts: nextTC });
+                                           }}
                                          >
                                            {buildNumericOptions(SHIFT_TARGET_COUNT_OPTIONS, val1).map(n => (
                                              <option key={n} value={String(n)}>{n}</option>
@@ -18278,22 +18575,22 @@ ${messageText}`;
                                          value={String(reqVal)}
                                          onChange={(e) => {
                                            const nextNum = Math.max(0, Math.min(5, parseInt(e.target.value, 10) || 0));
-                                           setAdminSettings(prev => {
-                                             const baseTargets = prev.facilitySkillTargets || DEFAULT_FACILITY_SKILL_TARGETS;
-                                             const currentCatTargets = {
-                                               ...(DEFAULT_FACILITY_SKILL_TARGETS[group.id] || {}),
-                                               ...(baseTargets[group.id] || {}),
-                                               [sk.key]: nextNum,
-                                             };
-                                             return {
-                                               ...prev,
-                                               facilitySkillTargets: {
-                                                 ...DEFAULT_FACILITY_SKILL_TARGETS,
-                                                 ...baseTargets,
-                                                 [group.id]: currentCatTargets,
-                                               },
-                                             };
-                                           });
+                                           const baseTargets = adminSettings.facilitySkillTargets || DEFAULT_FACILITY_SKILL_TARGETS;
+                                           const currentCatTargets = {
+                                             ...(DEFAULT_FACILITY_SKILL_TARGETS[group.id] || {}),
+                                             ...(baseTargets[group.id] || {}),
+                                             [sk.key]: nextNum,
+                                           };
+                                           const nextAdminSettings = {
+                                             ...adminSettings,
+                                             facilitySkillTargets: {
+                                               ...DEFAULT_FACILITY_SKILL_TARGETS,
+                                               ...baseTargets,
+                                               [group.id]: currentCatTargets,
+                                             },
+                                           };
+                                           setAdminSettings(nextAdminSettings);
+                                           scheduleTargetCountAutoSave({ adminSettings: nextAdminSettings });
                                          }}
                                        >
                                          {buildNumericOptions(SKILL_TARGET_COUNT_OPTIONS, reqVal).map(n => (
@@ -18313,9 +18610,23 @@ ${messageText}`;
                    })}
                  </div>
                </div>
-               <div className="p-4 border-t flex justify-end gap-2 bg-gray-50">
-                 <button onClick={() => setShowTargetCountModal(false)} className="px-4 py-2 bg-gray-200 text-gray-700 rounded font-bold">キャンセル</button>
-                 <button onClick={saveTargetCounts} className="px-4 py-2 bg-blue-600 text-white rounded font-bold">保存する</button>
+               <div className="p-4 border-t flex items-center justify-between gap-2 bg-gray-50">
+                 <div className="text-xs">
+                   {targetCountAutoSaveStatus === 'saving' ? (
+                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                       <Loader2 size={13} className="animate-spin" />
+                       <span>自動保存中...</span>
+                     </span>
+                   ) : targetCountAutoSaveStatus === 'saved' ? (
+                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                       <Check size={13} />
+                       <span>自動保存済</span>
+                     </span>
+                   ) : (
+                     <span className="text-gray-500">※変更は自動で保存されます</span>
+                   )}
+                 </div>
+                 <button onClick={closeTargetCountModal} className="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-800 rounded font-bold transition">閉じる</button>
                </div>
             </div>
           </div>
