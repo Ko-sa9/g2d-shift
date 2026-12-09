@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, RefreshCw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen } from 'lucide-react';
+import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen } from 'lucide-react';
 import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport';
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
 import { validateShiftCode, migrateMasterDataShiftCode, migrateScheduleDocShiftCode } from './utils/shiftCodeMigration';
@@ -2260,6 +2260,7 @@ export default function WorkScheduleApp() {
   const [overallSubViewMode, setOverallSubViewMode] = useState('monthly'); // 'monthly' | 'daily'
   const [selectedDailyViewDay, setSelectedDailyViewDay] = useState(() => new Date().getDate());
   const dailyMeRowRef = useRef(null);
+  const dailyScrollContainerRef = useRef(null);
   const [adminCountDisplayMode, setAdminCountDisplayMode] = useState('slot'); // 'slot' (<シフト表示別>) | 'facility' (<施設別>)
 
 // 設定モーダル内のタブ管理
@@ -11056,11 +11057,22 @@ ${messageText}`;
     navigateToYearMonth(ny, nm);
   };
 
-  // 施設別ビューで職員本人の行（「自分」）へ自動スクロール
+  // 施設別ビューで職員本人の行（「自分」）へ自動スクロール（iOS Safariでヘッダーが上に押し出されないよう内部スクロール領域のみを移動）
   useEffect(() => {
     if (appUser?.role === 'staff' && viewMode === 'all' && overallSubViewMode === 'daily') {
       const timer = setTimeout(() => {
-        dailyMeRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        const container = dailyScrollContainerRef.current;
+        const row = dailyMeRowRef.current;
+        if (container && row) {
+          const containerRect = container.getBoundingClientRect();
+          const rowRect = row.getBoundingClientRect();
+          const targetTop =
+            rowRect.top -
+            containerRect.top +
+            container.scrollTop -
+            Math.max(0, (container.clientHeight - rowRect.height) / 2);
+          container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+        }
       }, 80);
       return () => clearTimeout(timer);
     }
@@ -12367,7 +12379,7 @@ ${messageText}`;
   return (
     <>
       <div
-        className={`flex flex-col h-screen bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal || showLeaveLedgerModal ? 'print:hidden' : ''}`}
+        className={`flex flex-col h-[100dvh] overflow-hidden bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal || showLeaveLedgerModal ? 'print:hidden' : ''}`}
         onClick={() => {
           if (popupJustDraggedRef.current) {
             popupJustDraggedRef.current = false;
@@ -12645,7 +12657,7 @@ ${messageText}`;
                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
                }`}
              >
-               <RefreshCw size={17} />
+               <ArrowLeftRight size={17} />
                {pendingChangeRequests.length > 0 && (
                  <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] leading-tight">
                    {pendingChangeRequests.length}
@@ -12743,7 +12755,7 @@ ${messageText}`;
       {isMasterAdmin && pendingChangeRequests.length > 0 && (
         <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-6 py-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 shadow-sm shrink-0 z-10">
           <div className="flex items-center gap-2 text-amber-900 text-xs sm:text-sm font-bold">
-            <RefreshCw size={16} className="text-amber-600 shrink-0" />
+            <ArrowLeftRight size={16} className="text-amber-600 shrink-0" />
             <span>
               スタッフから勤務変更の申請が <strong className="text-amber-700 underline">{pendingChangeRequests.length}件</strong> 届いています。
             </span>
@@ -12836,11 +12848,12 @@ ${messageText}`;
                         onClick={() => openStaffChangeRequestModal(defaultCrDay, 'swap')}
                         title="勤務変更申請（交換・単独変更）"
                         aria-label="勤務変更申請"
-                        className="relative flex items-center justify-center w-8 h-8 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-300 shadow-2xs transition shrink-0"
+                        className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
                       >
-                        <RefreshCw size={15} />
+                        <ArrowLeftRight size={13} />
+                        <span>変更</span>
                         {myPendingCount > 0 && (
-                          <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white text-[9px] font-extrabold flex items-center justify-center leading-none shadow-xs">
+                          <span className="min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white text-[9px] font-extrabold flex items-center justify-center leading-none">
                             {myPendingCount}
                           </span>
                         )}
@@ -13246,6 +13259,29 @@ ${messageText}`;
                         </div>
                       )}
                     </div>
+                    {appUser.role === 'staff' && (() => {
+                      const myPendingCount = myChangeRequests.filter(r => r && r.status === 'pending').length;
+                      const nowObj = new Date();
+                      const fallbackDay = year === nowObj.getFullYear() && month === nowObj.getMonth() + 1 ? nowObj.getDate() : 1;
+                      const targetDayForBtn = overallSubViewMode === 'daily' ? (selectedDailyViewDay || fallbackDay) : fallbackDay;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => openStaffChangeRequestModal(targetDayForBtn, 'swap')}
+                          title="勤務変更申請（交換・単独変更）"
+                          aria-label="勤務変更申請"
+                          className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
+                        >
+                          <ArrowLeftRight size={13} />
+                          <span>変更</span>
+                          {myPendingCount > 0 && (
+                            <span className="min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white text-[9px] font-extrabold flex items-center justify-center leading-none">
+                              {myPendingCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -13823,7 +13859,7 @@ ${messageText}`;
                           </div>
                         </div>
 
-                        <main className="flex-1 overflow-auto bg-gray-100 px-2 sm:px-4 pb-4">
+                        <main ref={dailyScrollContainerRef} className="flex-1 overflow-auto bg-gray-100 px-2 sm:px-4 pb-4">
                           <div className="bg-white rounded-lg shadow border border-gray-200 p-2.5 sm:p-4 space-y-3 sm:space-y-4 w-full max-w-full overflow-x-hidden">
                             {/* セクション1: 管理者時は未割当確認＆変更案内を表示。個人カレンダーから見た際は「施設シフト以外の…」注意文章を削除し、該当者がいる場合のみ簡潔表示 */}
                         {appUser.role === 'admin' ? (
@@ -15328,7 +15364,7 @@ ${messageText}`;
                 <div className="mb-2 p-2 bg-amber-50 border border-amber-300 rounded-lg text-xs text-amber-900 shrink-0">
                   <div className="font-bold flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1">
-                      <RefreshCw size={13} className="text-amber-600" />
+                      <ArrowLeftRight size={13} className="text-amber-600" />
                       この日の勤務変更申請が届いています
                     </span>
                     <button
@@ -15347,7 +15383,7 @@ ${messageText}`;
               {appUser.role === 'staff' && activePopup.staffId === appUser.id && isAfterDeadlineForCurrentMonth && (
                 <div className="mb-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 shrink-0">
                   <div className="font-bold mb-1.5 flex items-center gap-1">
-                    <RefreshCw size={13} className="text-amber-600" />
+                    <ArrowLeftRight size={13} className="text-amber-600" />
                     締切後の勤務変更申請
                   </div>
                   <div className="flex gap-1.5">
@@ -19441,7 +19477,7 @@ ${messageText}`;
             >
               <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
-                  <RefreshCw size={18} className="text-amber-600" />
+                  <ArrowLeftRight size={18} className="text-amber-600" />
                   <h3 className="font-bold text-gray-800 text-sm sm:text-base">
                     { year }年{ month }月 勤務変更申請
                   </h3>
@@ -19807,7 +19843,7 @@ ${messageText}`;
             >
               <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
-                  <RefreshCw size={18} className="text-amber-600" />
+                  <ArrowLeftRight size={18} className="text-amber-600" />
                   <h3 className="font-bold text-gray-800 text-sm sm:text-base">
                     {year}年{month}月 勤務変更申請確認
                   </h3>
