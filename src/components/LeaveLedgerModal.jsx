@@ -391,7 +391,10 @@ export default function LeaveLedgerModal({
   if (!isOpen) return null;
 
   // 紙台帳レイアウトの1名分レンダラー（画面表示とA4印刷で共通利用）
-  const renderStaffLedgerCard = (staff, compactForPrint = false) => {
+  // printVariant: false (画面) | 'single' (1名/頁) | 'triple' (3名/頁)
+  const renderStaffLedgerCard = (staff, printVariant = false) => {
+    const compactForPrint = Boolean(printVariant);
+    const isTriplePrint = printVariant === 'triple';
     const st = summary.byStaff[staff.id];
     if (!st) return null;
     const { entry } = st;
@@ -436,8 +439,8 @@ export default function LeaveLedgerModal({
       : 0;
     const holidayColIndexes = Array.from({ length: maxHolidayCols }, (_, i) => i);
 
-    const rowHeightClass = compactForPrint ? 'h-[23px]' : 'h-[36px]';
-    const fontSizeClass = compactForPrint ? 'text-[10px]' : 'text-xs';
+    const rowHeightClass = isTriplePrint ? 'h-[17px]' : compactForPrint ? 'h-[24px]' : 'h-[36px]';
+    const fontSizeClass = isTriplePrint ? 'text-[9px]' : compactForPrint ? 'text-[10px]' : 'text-xs';
 
     const formatSpecialDate = (ev) =>
       `${ev.month}/${ev.day}${ev.days === 0.5 ? '(半)' : ''}`;
@@ -456,34 +459,44 @@ export default function LeaveLedgerModal({
 
     return (
       <div
-        className={`bg-white border-2 border-gray-800 text-gray-900 select-none ${
-          compactForPrint ? 'p-1.5' : 'p-2.5 rounded-lg shadow-sm'
+        className={`bg-white text-gray-900 select-none break-inside-avoid ${
+          isTriplePrint
+            ? 'border border-gray-800 p-1'
+            : compactForPrint
+              ? 'border-2 border-gray-800 p-1.5'
+              : 'border-2 border-gray-800 p-2.5 rounded-lg shadow-sm'
         }`}
       >
         {/* 上部ヘッダー（紙台帳の氏名・特別枠見出し） */}
-        <div className="flex items-center justify-between gap-2 pb-1 mb-1 border-b-2 border-gray-800">
-          <div className="flex items-baseline gap-2 flex-wrap">
-            <span className={`${compactForPrint ? 'text-xs' : 'text-base'} font-extrabold tracking-wide`}>
+        <div
+          className={`flex items-center justify-between gap-2 ${
+            isTriplePrint
+              ? 'pb-0.5 mb-0.5 border-b border-gray-800'
+              : 'pb-1 mb-1 border-b-2 border-gray-800'
+          }`}
+        >
+          <div className="flex items-baseline gap-1.5 flex-wrap">
+            <span className={`${isTriplePrint ? 'text-[11px]' : compactForPrint ? 'text-xs' : 'text-base'} font-extrabold tracking-wide`}>
               {staff.name}
             </span>
-            <span className="text-[10px] text-gray-600 font-bold">
+            <span className={`${isTriplePrint ? 'text-[8.5px]' : 'text-[10px]'} text-gray-600 font-bold`}>
               （{LEAVE_SCOPE_OPTIONS.find((o) => o.value === entry.scope)?.label || '正職員'}
               {partContractLbl ? `・${partContractLbl}` : ''}）
             </span>
             {allowanceBadges.length > 0 && (
-              <span className={`${compactForPrint ? 'text-[9.5px]' : 'text-xs'} font-bold text-gray-800`}>
+              <span className={`${isTriplePrint ? 'text-[8.5px]' : compactForPrint ? 'text-[9.5px]' : 'text-xs'} font-bold text-gray-800`}>
                 {allowanceBadges.map((b) => `(${b})`).join(' ')}
               </span>
             )}
           </div>
-          <div className={`flex items-center gap-2 ${compactForPrint ? 'text-[9px]' : 'text-[11px]'} font-bold`}>
+          <div className={`flex items-center gap-1.5 ${isTriplePrint ? 'text-[8px]' : compactForPrint ? 'text-[9px]' : 'text-[11px]'} font-bold`}>
             <span className="text-gray-600">{fiscalYear}年度</span>
-            <span className="px-1.5 py-0.5 rounded border border-emerald-400 bg-emerald-50 text-emerald-900">
+            <span className={`${isTriplePrint ? 'px-1 py-0' : 'px-1.5 py-0.5'} rounded border border-emerald-400 bg-emerald-50 text-emerald-900`}>
               通常残 {formatLeaveDays(st.regularRem)}/{formatLeaveDays(st.regularTotal)}
             </span>
             {st.requiresFiveDays && (
               <span
-                className={`px-1.5 py-0.5 rounded border ${
+                className={`${isTriplePrint ? 'px-1 py-0' : 'px-1.5 py-0.5'} rounded border ${
                   st.fiveDayMet
                     ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
                     : 'border-amber-400 bg-amber-50 text-amber-800'
@@ -499,32 +512,32 @@ export default function LeaveLedgerModal({
         <table className={`w-full border-collapse table-fixed ${fontSizeClass}`}>
           <thead>
             <tr className="bg-gray-100">
-              <th className="border border-gray-700 w-[64px] py-0.5 text-center font-bold text-[10px]">
+              <th className={`border border-gray-700 ${isTriplePrint ? 'w-[52px] text-[8.5px] py-0' : 'w-[64px] text-[10px] py-0.5'} text-center font-bold`}>
                 保有内訳
               </th>
-              <th className="border border-gray-700 w-[26px] py-0.5 text-center font-bold">
+              <th className={`border border-gray-700 ${isTriplePrint ? 'w-[20px] py-0' : 'w-[26px] py-0.5'} text-center font-bold`}>
                 月
               </th>
               <th
                 colSpan={maxMonthCells}
-                className="border border-gray-700 py-0.5 text-center font-bold"
+                className={`border border-gray-700 ${isTriplePrint ? 'py-0' : 'py-0.5'} text-center font-bold`}
               >
                 年次有給休暇 取得日（半休0.5日＝斜線分割）
               </th>
-              <th className="border border-gray-700 w-[36px] py-0.5 text-center font-bold bg-amber-100">
+              <th className={`border border-gray-700 ${isTriplePrint ? 'w-[28px] py-0' : 'w-[36px] py-0.5'} text-center font-bold bg-amber-100`}>
                 計
               </th>
               {isFulltimeSheet && (
                 <>
                   <th
                     colSpan={maxDesignatedCols}
-                    className="border border-gray-700 py-0.5 text-center font-bold bg-sky-50"
+                    className={`border border-gray-700 ${isTriplePrint ? 'py-0' : 'py-0.5'} text-center font-bold bg-sky-50`}
                   >
                     指定休
                   </th>
                   <th
                     colSpan={maxHolidayCols}
-                    className="border border-gray-700 py-0.5 text-center font-bold bg-rose-50"
+                    className={`border border-gray-700 ${isTriplePrint ? 'py-0' : 'py-0.5'} text-center font-bold bg-rose-50`}
                   >
                     祝日・振休
                   </th>
@@ -562,7 +575,7 @@ export default function LeaveLedgerModal({
                   if (colIdx >= Math.ceil(quota)) {
                     return (
                       <td key={key} title={summaryHint} className="border border-gray-400 p-0 bg-gray-50/40 align-middle">
-                        <div className={`w-full relative overflow-hidden ${compactForPrint ? 'h-[23px]' : 'h-[36px]'}`}>
+                        <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
                           <svg
                             className="absolute inset-0 w-full h-full pointer-events-none"
                             preserveAspectRatio="none"
@@ -594,7 +607,7 @@ export default function LeaveLedgerModal({
                       key={key}
                       title={`${m}/${cell.day}（${cell.shiftLabel}） / ${summaryHint}`}
                       className={`border border-gray-500 text-center font-extrabold ${highlightBg} ${highlightText} ${
-                        compactForPrint ? 'text-[10px]' : 'text-xs'
+                        isTriplePrint ? 'text-[8.5px]' : compactForPrint ? 'text-[10px]' : 'text-xs'
                       }`}
                     >
                       {cell.day}
@@ -613,7 +626,7 @@ export default function LeaveLedgerModal({
                     } / ${summaryHint}`}
                     className={`border border-gray-500 p-0 ${highlightBg} align-middle`}
                   >
-                    <div className={`w-full relative overflow-hidden ${compactForPrint ? 'h-[23px]' : 'h-[36px]'}`}>
+                    <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
                       <svg
                         className="absolute inset-0 w-full h-full pointer-events-none"
                         preserveAspectRatio="none"
@@ -624,7 +637,7 @@ export default function LeaveLedgerModal({
                       </svg>
                       <span
                         className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
-                          compactForPrint ? 'top-[1px] left-[2px] text-[9px]' : 'top-[2px] left-[3px] text-[10.5px]'
+                          isTriplePrint ? 'top-[0.5px] left-[1.5px] text-[7.5px]' : compactForPrint ? 'top-[1px] left-[2px] text-[9px]' : 'top-[2px] left-[3px] text-[10.5px]'
                         }`}
                       >
                         {cell.topDay}
@@ -632,7 +645,7 @@ export default function LeaveLedgerModal({
                       {cell.bottomDay && (
                         <span
                           className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
-                            compactForPrint ? 'bottom-[1px] right-[2px] text-[9px]' : 'bottom-[2px] right-[3px] text-[10.5px]'
+                            isTriplePrint ? 'bottom-[0.5px] right-[1.5px] text-[7.5px]' : compactForPrint ? 'bottom-[1px] right-[2px] text-[9px]' : 'bottom-[2px] right-[3px] text-[10.5px]'
                           }`}
                         >
                           {cell.bottomDay}
@@ -650,26 +663,26 @@ export default function LeaveLedgerModal({
                       rowSpan={12}
                       className="border border-gray-700 align-middle text-center px-1 py-1 bg-slate-50/60"
                     >
-                      <div className="flex flex-col items-center justify-between h-full gap-1 leading-tight">
+                      <div className={`flex flex-col items-center justify-between h-full ${isTriplePrint ? 'gap-0.5 leading-none' : 'gap-1 leading-tight'}`}>
                         <div className="text-center">
-                          <div className="text-[9px] text-gray-500 font-bold">積立</div>
+                          <div className={`${isTriplePrint ? 'text-[7.5px]' : 'text-[9px]'} text-gray-500 font-bold`}>積立</div>
                           <div className="font-extrabold text-gray-800">{formatLeaveDays(entry.accumulated)}</div>
                         </div>
-                        <div className="text-[9px] text-gray-400">＋</div>
+                        <div className={`${isTriplePrint ? 'text-[7px]' : 'text-[9px]'} text-gray-400`}>＋</div>
                         <div className="text-center">
-                          <div className="text-[9px] text-gray-500 font-bold">前年度</div>
+                          <div className={`${isTriplePrint ? 'text-[7.5px]' : 'text-[9px]'} text-gray-500 font-bold`}>前年度</div>
                           <div className="font-extrabold text-gray-800">{formatLeaveDays(entry.carryOver)}</div>
                         </div>
-                        <div className="text-[9px] text-gray-400">＋</div>
+                        <div className={`${isTriplePrint ? 'text-[7px]' : 'text-[9px]'} text-gray-400`}>＋</div>
                         <div className="text-center">
-                          <div className="text-[9px] text-gray-500 font-bold">今年度</div>
+                          <div className={`${isTriplePrint ? 'text-[7.5px]' : 'text-[9px]'} text-gray-500 font-bold`}>今年度</div>
                           <div className="font-extrabold text-gray-800">{formatLeaveDays(entry.granted)}</div>
                         </div>
-                        <div className="mt-0.5 pt-1 border-t border-gray-400 w-full flex flex-col items-center">
-                          <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-full border-2 border-red-500 text-red-700 font-extrabold text-[10px] leading-none">
+                        <div className={`${isTriplePrint ? 'pt-0.5' : 'mt-0.5 pt-1'} border-t border-gray-400 w-full flex flex-col items-center`}>
+                          <span className={`inline-flex items-center justify-center rounded-full border-red-500 text-red-700 font-extrabold leading-none ${isTriplePrint ? 'px-1 py-[1px] border text-[8.5px]' : 'px-1.5 py-0.5 border-2 text-[10px]'}`}>
                             {formatLeaveDays(st.grandTotal)}
                           </span>
-                          <span className="text-[8.5px] text-gray-500 mt-0.5">日</span>
+                          <span className={`${isTriplePrint ? 'text-[7px]' : 'text-[8.5px] mt-0.5'} text-gray-500`}>日</span>
                         </div>
                       </div>
                     </td>
@@ -688,7 +701,7 @@ export default function LeaveLedgerModal({
                           key={colIdx}
                           title={`${m}/${cell.day}（${cell.shiftLabel}：1日）`}
                           className={`border border-gray-500 text-center font-extrabold text-gray-900 bg-white ${
-                            compactForPrint ? 'text-[10.5px]' : 'text-xs sm:text-sm'
+                            isTriplePrint ? 'text-[9px]' : compactForPrint ? 'text-[10.5px]' : 'text-xs sm:text-sm'
                           }`}
                         >
                           {cell.day}
@@ -706,7 +719,7 @@ export default function LeaveLedgerModal({
                         }
                         className="border border-gray-500 p-0 bg-white align-middle"
                       >
-                        <div className={`w-full relative overflow-hidden ${compactForPrint ? 'h-[23px]' : 'h-[36px]'}`}>
+                        <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
                           <svg
                             className="absolute inset-0 w-full h-full pointer-events-none"
                             preserveAspectRatio="none"
@@ -717,7 +730,7 @@ export default function LeaveLedgerModal({
                           </svg>
                           <span
                             className={`absolute font-extrabold leading-none text-blue-900 ${
-                              compactForPrint ? 'top-[1px] left-[2px] text-[9.5px]' : 'top-[2px] left-[4px] text-[11px] sm:text-xs'
+                              isTriplePrint ? 'top-[0.5px] left-[1.5px] text-[7.5px]' : compactForPrint ? 'top-[1px] left-[2px] text-[9.5px]' : 'top-[2px] left-[4px] text-[11px] sm:text-xs'
                             }`}
                           >
                             {cell.topDay}
@@ -725,7 +738,7 @@ export default function LeaveLedgerModal({
                           {cell.bottomDay && (
                             <span
                               className={`absolute font-extrabold leading-none text-blue-900 ${
-                                compactForPrint ? 'bottom-[1px] right-[2px] text-[9.5px]' : 'bottom-[2px] right-[4px] text-[11px] sm:text-xs'
+                                isTriplePrint ? 'bottom-[0.5px] right-[1.5px] text-[7.5px]' : compactForPrint ? 'bottom-[1px] right-[2px] text-[9.5px]' : 'bottom-[2px] right-[4px] text-[11px] sm:text-xs'
                               }`}
                             >
                               {cell.bottomDay}
@@ -772,14 +785,16 @@ export default function LeaveLedgerModal({
         </table>
 
         {/* 下段：その他特別休暇（特休・永年休・旅行 / 積休・リフレ） */}
-        <div className={`mt-1 border border-gray-700 divide-y divide-gray-700 ${compactForPrint ? 'text-[9px]' : 'text-[10.5px]'}`}>
+        <div
+          className={`${isTriplePrint ? 'mt-0.5 text-[8px]' : compactForPrint ? 'mt-1 text-[9px]' : 'mt-1 text-[10.5px]'} border border-gray-700 divide-y divide-gray-700`}
+        >
           {/* 1段目：特休 / 永年休 / 旅行 */}
           <div className="grid grid-cols-12">
             <div className="col-span-6 flex items-stretch border-r border-gray-700">
-              <div className="w-[46px] shrink-0 bg-red-50/70 border-r border-gray-700 font-bold text-red-800 flex items-center justify-center px-1 py-0.5">
+              <div className={`${isTriplePrint ? 'w-[34px] py-0' : 'w-[46px] py-0.5'} shrink-0 bg-red-50/70 border-r border-gray-700 font-bold text-red-800 flex items-center justify-center px-1`}>
                 特休
               </div>
-              <div className="flex-1 px-1.5 py-0.5 flex items-center flex-wrap gap-1 min-h-[22px]">
+              <div className={`flex-1 px-1 ${isTriplePrint ? 'py-0 min-h-[16px]' : 'py-0.5 min-h-[22px]'} flex items-center flex-wrap gap-1`}>
                 {combinedTokkyuList.length > 0 ? (
                   combinedTokkyuList.map((ev, idx) => (
                     <span
@@ -859,10 +874,10 @@ export default function LeaveLedgerModal({
           {/* 2段目：積休 / リフレ */}
           <div className="grid grid-cols-12">
             <div className="col-span-8 flex items-stretch border-r border-gray-700">
-              <div className="w-[46px] shrink-0 bg-gray-100 border-r border-gray-700 font-bold text-gray-800 flex items-center justify-center px-1 py-0.5">
+              <div className={`${isTriplePrint ? 'w-[34px] py-0' : 'w-[46px] py-0.5'} shrink-0 bg-gray-100 border-r border-gray-700 font-bold text-gray-800 flex items-center justify-center px-1`}>
                 積休
               </div>
-              <div className="flex-1 px-1.5 py-0.5 flex items-center flex-wrap gap-1 min-h-[22px]">
+              <div className={`flex-1 px-1 ${isTriplePrint ? 'py-0 min-h-[16px]' : 'py-0.5 min-h-[22px]'} flex items-center flex-wrap gap-1`}>
                 {sekkyuList.length > 0 ? (
                   sekkyuList.map((ev, idx) => (
                     <span key={idx} className="px-1 rounded bg-slate-100 border border-slate-300 font-bold">
@@ -903,9 +918,7 @@ export default function LeaveLedgerModal({
 
         {/* フッター集計サマリー */}
         <div
-          className={`mt-1 flex flex-wrap items-center justify-between gap-2 text-gray-700 ${
-            compactForPrint ? 'text-[8.5px]' : 'text-[10.5px]'
-          }`}
+          className={`${isTriplePrint ? 'mt-0.5 text-[7.5px]' : compactForPrint ? 'mt-1 text-[8.5px]' : 'mt-1 text-[10.5px]'} flex flex-wrap items-center justify-between gap-2 text-gray-700`}
         >
           <div className="flex items-center gap-2.5 flex-wrap">
             <span>
@@ -937,13 +950,13 @@ export default function LeaveLedgerModal({
   const sheetStaffOrder = managedStaffList.length > 0 ? managedStaffList : staffList;
   const selectedSheetIdx = selectedStaff ? sheetStaffOrder.findIndex((s) => s.id === selectedStaff.id) : -1;
 
-  // A4縦・2名/ページの印刷ページ配列
+  // A4縦・3名/ページの印刷ページ配列（1名印刷時は1名/頁）
   const printPages = [];
   if (printMode === 'single' && selectedStaff) {
     printPages.push([selectedStaff]);
   } else {
-    for (let i = 0; i < managedStaffList.length; i += 2) {
-      printPages.push(managedStaffList.slice(i, i + 2));
+    for (let i = 0; i < managedStaffList.length; i += 3) {
+      printPages.push(managedStaffList.slice(i, i + 3));
     }
   }
 
@@ -953,7 +966,7 @@ export default function LeaveLedgerModal({
         @media print {
           @page {
             size: A4 portrait;
-            margin: 8mm;
+            margin: 5mm 6mm;
           }
           #leave-ledger-print-root {
             display: block !important;
@@ -1826,7 +1839,7 @@ export default function LeaveLedgerModal({
                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition"
                   >
                     <Printer size={14} />
-                    <span>全員を一括印刷（A4縦・2名/頁）</span>
+                    <span>全員を一括印刷（A4縦・3名/頁）</span>
                   </button>
                 </div>
               </div>
@@ -1850,9 +1863,9 @@ export default function LeaveLedgerModal({
 
       {/* A4 印刷専用シート（通常表示時は hidden、印刷時のみ block） */}
       <div id="leave-ledger-print-root" className="hidden bg-white">
-        {printPages.map((pair, pageIdx) => (
-          <div key={pageIdx} className="leave-print-page space-y-4">
-            <div className="flex items-center justify-between text-[10px] text-gray-600 border-b border-gray-300 pb-0.5">
+        {printPages.map((group, pageIdx) => (
+          <div key={pageIdx} className={`leave-print-page ${printMode === 'all' ? 'space-y-1.5' : 'space-y-4'}`}>
+            <div className="flex items-center justify-between text-[9px] text-gray-600 border-b border-gray-300 pb-0.5">
               <span className="font-bold">
                 {fiscalYear}年度 年間休暇管理簿（{fiscalYear}年4月〜{fiscalYear + 1}年3月）
               </span>
@@ -1860,8 +1873,8 @@ export default function LeaveLedgerModal({
                 {pageIdx + 1} / {printPages.length} ページ
               </span>
             </div>
-            {pair.map((stf) => (
-              <div key={stf.id}>{renderStaffLedgerCard(stf, true)}</div>
+            {group.map((stf) => (
+              <div key={stf.id}>{renderStaffLedgerCard(stf, printMode === 'all' ? 'triple' : 'single')}</div>
             ))}
           </div>
         ))}

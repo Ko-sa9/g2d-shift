@@ -737,6 +737,15 @@ const isKoushutsuShiftDef = (def, categoryDefs = {}) => {
   return false;
 };
 
+// 日曜日のセルに入力可能なシフトかどうかを判定（allowSundayが明示設定されていれば優先、未設定時は従来の「公出」のみ）
+const isSundayAllowedShiftDef = (def, categoryDefs = {}) => {
+  if (!def) return false;
+  if (getEffectiveShiftType(def, categoryDefs) !== 'shift') return false;
+  if (def.allowSunday === true) return true;
+  if (def.allowSunday === false) return false;
+  return isKoushutsuShiftDef(def, categoryDefs);
+};
+
 // 休み・希望休・または公出（＝出勤日数・連勤・日別出勤人数にカウントしないシフト）かどうかを判定
 // ※施設シフト以外の「委・日勤・3以外・出勤」は出勤希望（出勤扱い）のためfalseを返す
 const isNonWorkOrKoushutsuShiftDef = (def, categoryDefs = {}) => {
@@ -3662,8 +3671,8 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     }
     if (isSunday(year, month, day)) {
       if (type !== 'shift') return;
-      if (toolCode && (!shiftDefs[toolCode] || !isKoushutsuShiftDef(shiftDefs[toolCode], categoryDefs))) {
-        alert('日曜日は「公出」のみ入力可能です。');
+      if (toolCode && (!shiftDefs[toolCode] || !isSundayAllowedShiftDef(shiftDefs[toolCode], categoryDefs))) {
+        alert('日曜日は、シフト設定で「日曜入力可」に設定されたシフトのみ入力可能です。');
         return;
       }
     }
@@ -4068,8 +4077,8 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       if (type === 'task') {
         if (!appUser || appUser.role !== 'admin') return;
       } else {
-        const hasKoushutsu = Object.values(shiftDefs).some(s => isKoushutsuShiftDef(s, categoryDefs));
-        if (type !== 'shift' || !hasKoushutsu) return;
+        const hasSundayShift = Object.values(shiftDefs).some(s => isSundayAllowedShiftDef(s, categoryDefs));
+        if (type !== 'shift' || !hasSundayShift) return;
       }
     }
     const rect = e.currentTarget.getBoundingClientRect();
@@ -4771,6 +4780,10 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       cleanShift.paidLeaveDays = Number(cleanShift.paidLeaveDays) || 0;
       cleanShift.furikyuUseDays = Number(cleanShift.furikyuUseDays) || 0;
       cleanShift.specialLeaveType = cleanShift.specialLeaveType || '';
+      cleanShift.allowSunday = Boolean(cleanShift.allowSunday);
+      cleanShift.sundayFurikyuEarnDays = cleanShift.allowSunday
+        ? roundHalf(Math.max(0, Math.min(1, Number(cleanShift.sundayFurikyuEarnDays) || 0)))
+        : 0;
     } else {
       const normalizedTargets = getRoleFacilityTargets(cleanShift, categoryDefs);
       if (Object.keys(normalizedTargets).length > 0) {
@@ -4784,6 +4797,8 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       delete cleanShift.paidLeaveDays;
       delete cleanShift.furikyuUseDays;
       delete cleanShift.specialLeaveType;
+      delete cleanShift.allowSunday;
+      delete cleanShift.sundayFurikyuEarnDays;
     }
 
     const prevDef = oldCode ? newDefs[oldCode] : newDefs[nextCode];
@@ -10449,7 +10464,7 @@ ${messageText}`;
     ]
   );
 
-  // 各職員の当月における祝日・休診日出勤による振休発生数と振休取得数・残数を0.5日単位で集計
+  // 各職員の当月における祝日・休診日・日曜出勤による振休発生数と振休取得数・残数を0.5日単位で集計
   const staffFurikyuStats = useMemo(() => {
     const result = {};
     staffList.forEach(staff => {
@@ -10458,7 +10473,7 @@ ${messageText}`;
       let earned = 0;
       let used = 0;
       daysArray.forEach(day => {
-        if (isSunday(year, month, day)) return;
+        const isSun = isSunday(year, month, day);
         const code = shiftData[staff.id]?.[day];
         const def = code ? shiftDefs[code] : null;
         if (!def || getEffectiveShiftType(def, categoryDefs) !== 'shift') return;
@@ -10467,14 +10482,18 @@ ${messageText}`;
           shiftDef: def,
           categoryDefs,
           isHolidayOrClosed: isHolOrClosed,
-          isSunday: false,
+          isSunday: isSun,
           halfDayMode: halfDayModes[staff.id]?.[day] || null,
           helpers: leaveCalcHelpers,
         });
         if (eff.furikyuEarned > 0) {
           earned = roundHalf(earned + eff.furikyuEarned);
           workedHolidayEntries.push(
-            eff.furikyuEarned === 0.5 ? `${month}/${day}(0.5)` : `${month}/${day}`
+            isSun
+              ? `${month}/${day}(日${eff.furikyuEarned === 0.5 ? '0.5' : ''})`
+              : eff.furikyuEarned === 0.5
+                ? `${month}/${day}(0.5)`
+                : `${month}/${day}`
           );
         }
         if (eff.furikyuUsed > 0) {
@@ -10490,7 +10509,7 @@ ${messageText}`;
       const usedStr = usedFurikyuEntries.join(', ');
       const tooltip =
         earned === 0 && used === 0
-          ? '当月の祝日・休診日出勤および振休取得はありません'
+          ? '当月の祝日・休診日・日曜出勤および振休取得はありません'
           : `振休発生: ${formatLeaveDays(earned)}日${workedStr ? `（${workedStr}）` : ''} / 振休消化: ${formatLeaveDays(used)}日${usedStr ? `（${usedStr}）` : ''} / 残: ${formatLeaveDays(rem)}日${isOver ? `（${formatLeaveDays(used - earned)}日超過）` : ''}`;
       result[staff.id] = {
         earned,
@@ -10503,8 +10522,8 @@ ${messageText}`;
     return result;
   }, [staffList, daysArray, year, month, shiftData, halfDayModes, shiftDefs, categoryDefs, clinicClosedDays, leaveCalcHelpers]);
 
-  const hasKoushutsuShiftDef = useMemo(() => {
-    return Object.values(shiftDefs).some(s => isKoushutsuShiftDef(s, categoryDefs));
+  const hasSundayShiftDef = useMemo(() => {
+    return Object.values(shiftDefs).some(s => isSundayAllowedShiftDef(s, categoryDefs));
   }, [shiftDefs, categoryDefs]);
 
   // 各日付の休み希望人数をカウント（平日・平日の祝日・土曜すべて対象、日曜およびパートは対象外）
@@ -11539,10 +11558,13 @@ ${messageText}`;
     const orderedCodes = dynamicPaletteGroups.flatMap(g => g.items);
     let opts = orderedCodes.map(code => shiftDefs[code]).filter(s => s && getEffectiveShiftType(s, categoryDefs) === type);
 
-    // 日曜日は「公出」のみ入力可能（タスクは対象外）
+    // 日曜日はシフト設定で「日曜入力可」にしたシフトのみ入力可能（タスクは対象外）
     if (day && isSunday(year, month, day)) {
       if (type !== 'shift') return [];
-      opts = opts.filter(s => isKoushutsuShiftDef(s, categoryDefs));
+      opts = opts.filter(s => isSundayAllowedShiftDef(s, categoryDefs));
+      if (appUser.role === 'staff') {
+        opts = opts.filter(s => s.isRequestable || isKoushutsuShiftDef(s, categoryDefs));
+      }
       const activeTeamOnSun = getActiveTeamAdminKey();
       if (activeTeamOnSun) {
         const allowedSunSet = new Set(resolveTeamAllowedShiftCodes(activeTeamOnSun, adminSettings, shiftDefs, categoryDefs));
@@ -11909,7 +11931,7 @@ ${messageText}`;
       if (!isDailyMode) {
         // 月間全体表: 左右＝日付移動 / 上下＝1.A案（同じ職員のシフト⇔タスクを1段ずつ上下して次職員へ）
         const canEditMonthly = (d, t) => {
-          if (t === 'shift') return !isSunday(year, month, d) || hasKoushutsuShiftDef;
+          if (t === 'shift') return !isSunday(year, month, d) || hasSundayShiftDef;
           return true;
         };
         if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -12875,7 +12897,7 @@ ${messageText}`;
                     const isSat = cell.date.getDay() === 6;
                     const isHol = isHoliday(cellYear, cellMonth, cellDay, clinicClosedDays);
                     const closedRule = getClinicClosedRuleMatch(cellYear, cellMonth, cellDay, clinicClosedDays);
-                    const isEditable = cell.currentMonth && (!isSun || hasKoushutsuShiftDef || isAfterDeadlineForCurrentMonth);
+                    const isEditable = cell.currentMonth && (!isSun || hasSundayShiftDef || isAfterDeadlineForCurrentMonth);
                     const offCount = day && !isSun ? (dailyOffRequestCounts[day] || 0) : 0;
                     const myPendingReqsForDay = day ? (pendingChangeRequestMapByStaffDay[`${appUser.id}_${day}`] || []) : [];
                     const alertThreshold = parseInt(adminSettings.offRequestAlertCount, 10);
@@ -13151,7 +13173,7 @@ ${messageText}`;
                       const hasBell = Boolean(bellData[staff.id]?.[d]);
                       const teamShiftLock = appUser.role === 'admin' ? getTeamLockedShiftSource(staff.id, d) : null;
                       const isShiftEditable =
-                        (!isSun || hasKoushutsuShiftDef) &&
+                        (!isSun || hasSundayShiftDef) &&
                         (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id));
                       const isTaskEditable =
                         (!isSun && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id))) ||
@@ -13834,8 +13856,11 @@ ${messageText}`;
                                           ? `${!isSun && pBal.isImbalancedLow ? '⚠ ' : ''}スコア:${actualPower}${pBal.expectedScore > 0 ? `/目安${pBal.expectedScore}` : ''}${totalActual > 0 ? ` (平均${pBal.actualAvg})` : ''}`
                                           : `スコア:${actualPower}${totalActual > 0 ? ` (平均${(actualPower / totalActual).toFixed(1)})` : ''}`}
                                       </span>
-                                      <span className="px-1.5 py-0.5 rounded bg-white/80 text-blue-700">
-                                        L:{skillCounts.isLeader || 0} V:{skillCounts.isVeteran || 0}
+                                      <span
+                                        className="px-1.5 py-0.5 rounded bg-white/80 text-blue-700"
+                                        title={`リーダー: ${skillCounts.isLeader || 0}名 / ベテラン: ${skillCounts.isVeteran || 0}名`}
+                                      >
+                                        リ:{skillCounts.isLeader || 0} ベ:{skillCounts.isVeteran || 0}
                                       </span>
                                     </div>
                                   )}
@@ -14347,7 +14372,7 @@ ${messageText}`;
                               : null;
                             const showMonthlyHalfFuri = Boolean(monthlyHalfEffect?.isExplicitFurikyuHalfUse);
                             const isTaskEditable = (!isSun && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id))) || (isSun && appUser.role === 'admin');
-                            const isShiftEditable = (!isSun || hasKoushutsuShiftDef) && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id));
+                            const isShiftEditable = (!isSun || hasSundayShiftDef) && (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id));
                             
                             // 該当するログを探す
                             const targetLog = changeLogs.find(log => log.staffId === staff.id && log.targetDay === day && log.type === 'shift');
@@ -15001,7 +15026,7 @@ ${messageText}`;
                         const isTarget = wc.inMonth && wc.dNum === curDay;
                         const canJump =
                           wc.inMonth &&
-                          (wc.dowIdx !== 0 || hasKoushutsuShiftDef || activePopup.type === 'task') &&
+                          (wc.dowIdx !== 0 || hasSundayShiftDef || activePopup.type === 'task') &&
                           (appUser.role === 'admin' || popupStaff.id === appUser.id);
                         return (
                           <div
@@ -15126,7 +15151,7 @@ ${messageText}`;
                               <div
                                 key={cIdx}
                                 onClick={() => {
-                                  if (dNum && (!isSunCell || hasKoushutsuShiftDef || activePopup.type === 'task')) {
+                                  if (dNum && (!isSunCell || hasSundayShiftDef || activePopup.type === 'task')) {
                                     if (activePopup.type === 'shift') {
                                       setPopupReasonText(getUserRequestedReason(popupStaff.id, dNum));
                                     }
@@ -16448,6 +16473,24 @@ ${messageText}`;
                                             ))}
                                           </select>
                                         )}
+                                        {isSundayAllowedShiftDef(sItem, categoryDefs) && (
+                                          <span
+                                            className={`px-1 py-0.5 rounded border text-[9px] font-bold shrink-0 ${
+                                              Number(sItem.sundayFurikyuEarnDays) > 0
+                                                ? 'bg-orange-50 text-orange-700 border-orange-300'
+                                                : 'bg-sky-50 text-sky-700 border-sky-200'
+                                            }`}
+                                            title={
+                                              Number(sItem.sundayFurikyuEarnDays) > 0
+                                                ? `日曜入力可（日曜出勤で振休 +${formatLeaveDays(Number(sItem.sundayFurikyuEarnDays))}日）`
+                                                : '日曜入力可（日曜出勤時の振休発生なし）'
+                                            }
+                                          >
+                                            {Number(sItem.sundayFurikyuEarnDays) > 0
+                                              ? `日曜+${formatLeaveDays(Number(sItem.sundayFurikyuEarnDays))}`
+                                              : '日曜可'}
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
                                   );
@@ -16589,6 +16632,11 @@ ${messageText}`;
                                 const curPaid = editingShift.paidLeaveDays !== undefined ? Number(editingShift.paidLeaveDays) : resolvedCfg.paidLeaveDays;
                                 const curFuri = editingShift.furikyuUseDays !== undefined ? Number(editingShift.furikyuUseDays) : resolvedCfg.furikyuUseDays;
                                 const curSpecial = editingShift.specialLeaveType !== undefined ? editingShift.specialLeaveType : resolvedCfg.specialLeaveType;
+                                const curAllowSunday = editingShift.allowSunday !== undefined ? Boolean(editingShift.allowSunday) : resolvedCfg.allowSunday;
+                                const curSundayFurikyu =
+                                  editingShift.sundayFurikyuEarnDays !== undefined
+                                    ? Number(editingShift.sundayFurikyuEarnDays) || 0
+                                    : resolvedCfg.sundayFurikyuEarnDays;
                                 return (
                                   <div className="p-3 rounded-lg border border-teal-200 bg-teal-50/30 space-y-2.5">
                                     <div className="flex items-center justify-between gap-2">
@@ -16678,6 +16726,69 @@ ${messageText}`;
                                     <p className="text-[10px] text-gray-500 leading-tight">
                                       ※「半振/半年」のように1日で年休0.5＋振休0.5を同時消化するシフトは、年休消化=0.5・振休消化=0.5を両方指定できます。
                                     </p>
+
+                                    <div className="pt-2.5 border-t border-teal-200/80 space-y-2">
+                                      <label className="flex items-start gap-2 cursor-pointer text-xs bg-white p-2 rounded border border-orange-200">
+                                        <input
+                                          type="checkbox"
+                                          checked={curAllowSunday}
+                                          onChange={(e) => {
+                                            const checked = e.target.checked;
+                                            setEditingShift({
+                                              ...editingShift,
+                                              allowSunday: checked,
+                                              ...(!checked ? { sundayFurikyuEarnDays: 0 } : {}),
+                                            });
+                                          }}
+                                          className="mt-0.5 rounded accent-orange-600"
+                                        />
+                                        <span className="leading-snug">
+                                          <strong className="text-orange-900">日曜日のセルに入力できるようにする（日曜入力可）</strong>
+                                          <span className="block text-[10px] text-gray-500 mt-0.5">
+                                            公出・研修・立会など、日曜日のシフト選択ポップアップに表示したいシフトのみONにします。
+                                          </span>
+                                        </span>
+                                      </label>
+                                      {curAllowSunday && (
+                                        <div className="bg-orange-50/60 border border-orange-200 rounded p-2 space-y-1.5">
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="text-[11px] font-bold text-orange-950">
+                                              日曜出勤時の振休発生
+                                            </span>
+                                            <div className="inline-flex gap-1">
+                                              {[
+                                                { value: 0, label: 'なし (0)' },
+                                                { value: 0.5, label: '+0.5日' },
+                                                { value: 1, label: '+1.0日' },
+                                              ].map((opt) => (
+                                                <button
+                                                  key={opt.value}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditingShift({
+                                                      ...editingShift,
+                                                      sundayFurikyuEarnDays: opt.value,
+                                                    })
+                                                  }
+                                                  className={`px-2.5 py-1 rounded border text-xs font-bold transition ${
+                                                    curSundayFurikyu === opt.value
+                                                      ? opt.value > 0
+                                                        ? 'bg-orange-600 text-white border-orange-700'
+                                                        : 'bg-gray-700 text-white border-gray-800'
+                                                      : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
+                                                  }`}
+                                                >
+                                                  {opt.label}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          </div>
+                                          <p className="text-[10px] text-orange-900/80 leading-snug">
+                                            ※「+1.0日」または「+0.5日」にすると、日曜にこのシフトを入れただけで当月の「振休: 残/回数」と年間休暇管理簿の「祝日・振休」枠へ自動で加算されます。
+                                          </p>
+                                        </div>
+                                      )}
+                                    </div>
                                   </div>
                                 );
                               })()}
