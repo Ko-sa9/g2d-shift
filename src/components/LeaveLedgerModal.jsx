@@ -426,9 +426,12 @@ export default function LeaveLedgerModal({
     const maxHolidayCols = isFulltimeSheet
       ? Math.max(
           4,
-          ...FISCAL_MONTH_ORDER.map((m) =>
-            Math.max(quotasByMonth[m]?.holidayQuota ?? 0, (st.monthlyHolidayOffCells?.[m] || []).length)
-          )
+          ...FISCAL_MONTH_ORDER.map((m) => {
+            const effHolQuota = roundHalf(
+              (quotasByMonth[m]?.holidayQuota ?? 0) + (st.monthlySundayFurikyuEarned?.[m] || 0)
+            );
+            return Math.max(Math.ceil(effHolQuota), (st.monthlyHolidayOffCells?.[m] || []).length);
+          })
         )
       : 0;
     const holidayColIndexes = Array.from({ length: maxHolidayCols }, (_, i) => i);
@@ -539,23 +542,24 @@ export default function LeaveLedgerModal({
               const holTotal = st.monthlyHolidayOffTotals?.[m] || 0;
               const hasSched = Boolean(st.monthHasScheduleData?.[m]);
               const desQuota = quotasByMonth[m]?.designatedQuota ?? 4;
-              const holQuota = quotasByMonth[m]?.holidayQuota ?? 0;
+              const sundayEarn = st.monthlySundayFurikyuEarned?.[m] || 0;
+              const holQuota = roundHalf((quotasByMonth[m]?.holidayQuota ?? 0) + sundayEarn);
 
-              const renderOffSlotCell = ({ key, cell, colIdx, quota, total, hasData, categoryTitle }) => {
+              const renderOffSlotCell = ({ key, cell, colIdx, quota, total, hasData, categoryTitle, extraNote = '' }) => {
                 const isShort = hasData && total < quota;
                 const isOver = hasData && total > quota;
                 const summaryHint = hasData
-                  ? `${m}月 ${categoryTitle}: 取得 ${formatLeaveDays(total)}日 / 基準 ${quota}日${
+                  ? `${m}月 ${categoryTitle}: 取得 ${formatLeaveDays(total)}日 / 基準 ${formatLeaveDays(quota)}日${extraNote}${
                       isShort
                         ? `（あと${formatLeaveDays(quota - total)}日）`
                         : isOver
                           ? `（${formatLeaveDays(total - quota)}日超過）`
                           : ''
                     }`
-                  : `${m}月 ${categoryTitle}: 基準 ${quota}日（未作成）`;
+                  : `${m}月 ${categoryTitle}: 基準 ${formatLeaveDays(quota)}日${extraNote}（未作成）`;
 
                 if (!cell) {
-                  if (colIdx >= quota) {
+                  if (colIdx >= Math.ceil(quota)) {
                     return (
                       <td key={key} title={summaryHint} className="border border-gray-400 p-0 bg-gray-50/40 align-middle">
                         <div className={`w-full relative overflow-hidden ${compactForPrint ? 'h-[23px]' : 'h-[36px]'}`}>
@@ -756,6 +760,7 @@ export default function LeaveLedgerModal({
                           total: holTotal,
                           hasData: hasSched,
                           categoryTitle: '祝日・振休',
+                          extraNote: sundayEarn > 0 ? `（うち日曜出勤振休+${formatLeaveDays(sundayEarn)}日）` : '',
                         })
                       )}
                     </>

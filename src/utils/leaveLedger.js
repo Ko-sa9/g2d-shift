@@ -218,11 +218,28 @@ export const resolveShiftLeaveConfig = (def, categoryDefs = {}, helpers = {}) =>
     }
   }
 
+  // 5) 日曜入力可・日曜出勤時の振休発生日数（0 / 0.5 / 1）
+  const allowSunday =
+    def.allowSunday === true
+      ? true
+      : def.allowSunday === false
+        ? false
+        : isKoushutsu;
+  const sundayFurikyuEarnDays =
+    def.sundayFurikyuEarnDays !== undefined &&
+    def.sundayFurikyuEarnDays !== null &&
+    def.sundayFurikyuEarnDays !== '' &&
+    Number.isFinite(Number(def.sundayFurikyuEarnDays))
+      ? roundHalf(Math.max(0, Math.min(1, Number(def.sundayFurikyuEarnDays))))
+      : 0;
+
   return {
     paidLeaveDays,
     furikyuUseDays,
     specialLeaveType,
     isHalfWorkShift,
+    allowSunday,
+    sundayFurikyuEarnDays,
   };
 };
 
@@ -251,11 +268,20 @@ export const resolveCellLeaveEffect = ({
 
   const { isNonWorkOrKoushutsuShiftDef } = helpers;
   const cfg = resolveShiftLeaveConfig(shiftDef, categoryDefs, helpers);
+
+  // 日曜日は通常休暇消化は行わず、シフト設定の「日曜出勤で振休発生（0 / 0.5 / 1）」のみを反映
+  if (isSunday) {
+    return {
+      ...zero,
+      furikyuEarned: cfg.sundayFurikyuEarnDays || 0,
+    };
+  }
+
   const isWorkShift = isNonWorkOrKoushutsuShiftDef
     ? !isNonWorkOrKoushutsuShiftDef(shiftDef, categoryDefs)
     : true;
 
-  if (cfg.isHalfWorkShift && !isSunday) {
+  if (cfg.isHalfWorkShift) {
     const defaultMode = isHolidayOrClosed ? 'furikyu_earn' : 'paid';
     const mode =
       halfDayMode === 'paid' || halfDayMode === 'furikyu_use' || halfDayMode === 'furikyu_earn'
@@ -500,6 +526,7 @@ export const computeFiscalYearLeaveSummary = ({
     const monthlyHolidayOffEvents = {};
     const monthlyHolidayOffCells = {};
     const monthlyHolidayOffTotals = {};
+    const monthlySundayFurikyuEarned = {};
     const monthHasScheduleData = {};
     const specialEvents = {
       sekkyu: [],
@@ -535,6 +562,7 @@ export const computeFiscalYearLeaveSummary = ({
       let monthPaidSum = 0;
       let monthDesignatedSum = 0;
       let monthHolidayOffSum = 0;
+      let monthSundayFurikyuEarnedSum = 0;
 
       // 未作成月（希望休や「日勤・3以外・委・出勤」等の出勤希望のみ先に入力されている未来月など）で
       // 空欄を公休誤カウントしないため、施設・ME室の実勤務シフトが確定・配置されている月のみ集計対象とする
@@ -609,6 +637,10 @@ export const computeFiscalYearLeaveSummary = ({
           helpers,
         });
 
+        if (isFulltime && isSun && effect.furikyuEarned > 0) {
+          monthSundayFurikyuEarnedSum = roundHalf(monthSundayFurikyuEarnedSum + effect.furikyuEarned);
+        }
+
         if (isFulltime && !isSun) {
           if (isDesignatedOffShiftDef(def, categoryDefs, helpers)) {
             designatedEvents.push({
@@ -680,6 +712,7 @@ export const computeFiscalYearLeaveSummary = ({
       monthlyHolidayOffEvents[m] = holidayOffEvents;
       monthlyHolidayOffCells[m] = buildLedgerDayCells(holidayOffEvents);
       monthlyHolidayOffTotals[m] = monthHolidayOffSum;
+      monthlySundayFurikyuEarned[m] = roundHalf(monthSundayFurikyuEarnedSum);
       paidUsedFromSchedules = roundHalf(paidUsedFromSchedules + monthPaidSum);
     });
 
@@ -770,6 +803,7 @@ export const computeFiscalYearLeaveSummary = ({
       monthlyHolidayOffEvents,
       monthlyHolidayOffCells,
       monthlyHolidayOffTotals,
+      monthlySundayFurikyuEarned,
       monthHasScheduleData,
       paidUsedFromSchedules,
       paidUsedTotal,
