@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import {
   X,
   ChevronLeft,
@@ -61,6 +61,7 @@ export default function LeaveLedgerModal({
   db,
   appId,
   isEditable = false,
+  onJumpToDate,
 }) {
   const [fiscalYear, setFiscalYear] = useState(initialFiscalYear);
   const [activeTab, setActiveTab] = useState('list'); // 'list' | 'sheet'
@@ -69,7 +70,12 @@ export default function LeaveLedgerModal({
   const [showPresetGuide, setShowPresetGuide] = useState(false);
   const [showMonthlyQuotaPanel, setShowMonthlyQuotaPanel] = useState(false);
   const [presetPickerStaffId, setPresetPickerStaffId] = useState(null);
+  const [presetAnchorRect, setPresetAnchorRect] = useState(null);
+  const [presetPopoverPos, setPresetPopoverPos] = useState(null);
   const [specialEditStaffId, setSpecialEditStaffId] = useState(null);
+  const modalContainerRef = useRef(null);
+  const presetPopoverRef = useRef(null);
+  const specialEditRowRef = useRef(null);
 
   const [fetchedLedgerDoc, setFetchedLedgerDoc] = useState(null);
   const [fetchedSchedulesById, setFetchedSchedulesById] = useState({});
@@ -97,10 +103,78 @@ export default function LeaveLedgerModal({
     if (!isOpen) return;
     setFiscalYear(initialFiscalYear);
     setPresetPickerStaffId(null);
+    setPresetAnchorRect(null);
+    setPresetPopoverPos(null);
     setSpecialEditStaffId(null);
     setIsDirty(false);
     setAutoSaveStatus('idle');
   }, [isOpen, initialFiscalYear]);
+
+  // ▼プリセットポップオーバーをモーダル枠内に自動で収まる位置へ配置（下部なら上側へ反転）
+  useLayoutEffect(() => {
+    if (!presetPickerStaffId || !presetAnchorRect) {
+      setPresetPopoverPos(null);
+      return;
+    }
+    const updatePos = () => {
+      const popEl = presetPopoverRef.current;
+      const modalEl = modalContainerRef.current;
+      if (!popEl || !modalEl) return;
+      const modalRect = modalEl.getBoundingClientRect();
+      const popRect = popEl.getBoundingClientRect();
+      const margin = 12;
+      const gap = 6;
+      const minTop = modalRect.top + margin;
+      const maxTop = Math.max(minTop, modalRect.bottom - margin - popRect.height);
+      const spaceBelow = modalRect.bottom - margin - (presetAnchorRect.bottom + gap);
+      const spaceAbove = presetAnchorRect.top - gap - minTop;
+
+      let top;
+      if (spaceBelow >= popRect.height) {
+        top = presetAnchorRect.bottom + gap;
+      } else if (spaceAbove >= popRect.height) {
+        top = presetAnchorRect.top - gap - popRect.height;
+      } else {
+        top = Math.max(minTop, Math.min(maxTop, modalRect.bottom - margin - popRect.height));
+      }
+
+      const minLeft = modalRect.left + margin;
+      const maxLeft = Math.max(minLeft, modalRect.right - margin - popRect.width);
+      const left = Math.max(minLeft, Math.min(maxLeft, presetAnchorRect.left - 24));
+
+      setPresetPopoverPos({
+        top: Math.round(top),
+        left: Math.round(left),
+        maxWidth: Math.max(240, Math.round(modalRect.width - margin * 2)),
+        maxHeight: Math.max(180, Math.round(modalRect.height - margin * 2)),
+      });
+    };
+    updatePos();
+    window.addEventListener('resize', updatePos);
+    return () => window.removeEventListener('resize', updatePos);
+  }, [presetPickerStaffId, presetAnchorRect]);
+
+  // Escキーでプリセットポップオーバーを閉じる
+  useEffect(() => {
+    if (!presetPickerStaffId) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setPresetPickerStaffId(null);
+        setPresetAnchorRect(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [presetPickerStaffId]);
+
+  // 枠設定インライン行を開いたときモーダル内に自動でスクロール表示
+  useEffect(() => {
+    if (!specialEditStaffId) return;
+    const rafId = requestAnimationFrame(() => {
+      specialEditRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [specialEditStaffId]);
 
   const isViewingCurrentFY = fiscalYear === currentFiscalYear;
 
@@ -368,8 +442,24 @@ export default function LeaveLedgerModal({
   }, [isEditable, persistLedgerDraft]);
 
   const handleCloseModal = async () => {
+    setPresetPickerStaffId(null);
+    setPresetAnchorRect(null);
     await flushBeforeLeave();
     onClose();
+  };
+
+  const handleJumpToDate = async (targetYear, targetMonth, targetDay, staffObj) => {
+    if (!onJumpToDate) return;
+    setPresetPickerStaffId(null);
+    setPresetAnchorRect(null);
+    await flushBeforeLeave();
+    onJumpToDate({
+      year: targetYear,
+      month: targetMonth,
+      day: targetDay,
+      staffId: staffObj?.id || '',
+      staffName: staffObj?.name || '',
+    });
   };
 
   const handleChangeFiscalYear = async (delta) => {
@@ -377,6 +467,7 @@ export default function LeaveLedgerModal({
     setIsDirty(false);
     setAutoSaveStatus('idle');
     setPresetPickerStaffId(null);
+    setPresetAnchorRect(null);
     setSpecialEditStaffId(null);
     setFiscalYear((prev) => prev + delta);
   };
@@ -547,6 +638,8 @@ export default function LeaveLedgerModal({
           </thead>
           <tbody>
             {FISCAL_MONTH_ORDER.map((m, mIdx) => {
+              const rowYear = m >= 4 ? fiscalYear : fiscalYear + 1;
+              const canJumpDate = !compactForPrint && Boolean(onJumpToDate);
               const cells = st.monthlyPaidCells[m] || [];
               const mTotal = st.monthlyPaidTotals[m] || 0;
               const desCells = st.monthlyDesignatedCells?.[m] || [];
@@ -605,10 +698,11 @@ export default function LeaveLedgerModal({
                   return (
                     <td
                       key={key}
-                      title={`${m}/${cell.day}（${cell.shiftLabel}） / ${summaryHint}`}
+                      onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.day, staff) : undefined}
+                      title={`${m}/${cell.day}（${cell.shiftLabel}） / ${summaryHint}${canJumpDate ? `\nクリックで${rowYear}年${m}月${cell.day}日のシフト表へ移動` : ''}`}
                       className={`border border-gray-500 text-center font-extrabold ${highlightBg} ${highlightText} ${
                         isTriplePrint ? 'text-[8.5px]' : compactForPrint ? 'text-[10px]' : 'text-xs'
-                      }`}
+                      } ${canJumpDate ? 'cursor-pointer hover:bg-blue-100/80 hover:text-blue-800 transition' : ''}`}
                     >
                       {cell.day}
                     </td>
@@ -623,7 +717,7 @@ export default function LeaveLedgerModal({
                       cell.bottomDay
                         ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5)`
                         : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5)`
-                    } / ${summaryHint}`}
+                    } / ${summaryHint}${canJumpDate ? '\n数字クリックで対象月のシフト表へ移動' : ''}`}
                     className={`border border-gray-500 p-0 ${highlightBg} align-middle`}
                   >
                     <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
@@ -636,17 +730,21 @@ export default function LeaveLedgerModal({
                         <line x1="100" y1="0" x2="0" y2="100" stroke="#94a3b8" strokeWidth="1" vectorEffect="non-scaling-stroke" />
                       </svg>
                       <span
+                        onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.topDay, staff) : undefined}
+                        title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.topDay}日のシフト表へ移動` : undefined}
                         className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
                           isTriplePrint ? 'top-[0.5px] left-[1.5px] text-[7.5px]' : compactForPrint ? 'top-[1px] left-[2px] text-[9px]' : 'top-[2px] left-[3px] text-[10.5px]'
-                        }`}
+                        } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-700 z-10' : ''}`}
                       >
                         {cell.topDay}
                       </span>
                       {cell.bottomDay && (
                         <span
+                          onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.bottomDay, staff) : undefined}
+                          title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.bottomDay}日のシフト表へ移動` : undefined}
                           className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
                             isTriplePrint ? 'bottom-[0.5px] right-[1.5px] text-[7.5px]' : compactForPrint ? 'bottom-[1px] right-[2px] text-[9px]' : 'bottom-[2px] right-[3px] text-[10.5px]'
-                          }`}
+                          } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-700 z-10' : ''}`}
                         >
                           {cell.bottomDay}
                         </span>
@@ -687,7 +785,13 @@ export default function LeaveLedgerModal({
                       </div>
                     </td>
                   )}
-                  <td className="border border-gray-700 text-center font-bold bg-gray-50">
+                  <td
+                    onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, 1, staff) : undefined}
+                    title={canJumpDate ? `クリックで${rowYear}年${m}月のシフト表へ移動` : undefined}
+                    className={`border border-gray-700 text-center font-bold bg-gray-50 ${
+                      canJumpDate ? 'cursor-pointer hover:bg-blue-100 hover:text-blue-800 transition' : ''
+                    }`}
+                  >
                     {m}
                   </td>
                   {dayColIndexes.map((colIdx) => {
@@ -699,10 +803,11 @@ export default function LeaveLedgerModal({
                       return (
                         <td
                           key={colIdx}
-                          title={`${m}/${cell.day}（${cell.shiftLabel}：1日）`}
+                          onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.day, staff) : undefined}
+                          title={`${m}/${cell.day}（${cell.shiftLabel}：1日）${canJumpDate ? `\nクリックで${rowYear}年${m}月${cell.day}日のシフト表へ移動` : ''}`}
                           className={`border border-gray-500 text-center font-extrabold text-gray-900 bg-white ${
                             isTriplePrint ? 'text-[9px]' : compactForPrint ? 'text-[10.5px]' : 'text-xs sm:text-sm'
-                          }`}
+                          } ${canJumpDate ? 'cursor-pointer hover:bg-blue-100 hover:text-blue-800 transition' : ''}`}
                         >
                           {cell.day}
                         </td>
@@ -712,11 +817,11 @@ export default function LeaveLedgerModal({
                     return (
                       <td
                         key={colIdx}
-                        title={
+                        title={`${
                           cell.bottomDay
                             ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5日)`
                             : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日)`
-                        }
+                        }${canJumpDate ? '\n数字クリックで対象月のシフト表へ移動' : ''}`}
                         className="border border-gray-500 p-0 bg-white align-middle"
                       >
                         <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
@@ -729,17 +834,21 @@ export default function LeaveLedgerModal({
                             <line x1="100" y1="0" x2="0" y2="100" stroke="#94a3b8" strokeWidth="1" vectorEffect="non-scaling-stroke" />
                           </svg>
                           <span
+                            onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.topDay, staff) : undefined}
+                            title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.topDay}日のシフト表へ移動` : undefined}
                             className={`absolute font-extrabold leading-none text-blue-900 ${
                               isTriplePrint ? 'top-[0.5px] left-[1.5px] text-[7.5px]' : compactForPrint ? 'top-[1px] left-[2px] text-[9.5px]' : 'top-[2px] left-[4px] text-[11px] sm:text-xs'
-                            }`}
+                            } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-600 z-10' : ''}`}
                           >
                             {cell.topDay}
                           </span>
                           {cell.bottomDay && (
                             <span
+                              onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.bottomDay, staff) : undefined}
+                              title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.bottomDay}日のシフト表へ移動` : undefined}
                               className={`absolute font-extrabold leading-none text-blue-900 ${
                                 isTriplePrint ? 'bottom-[0.5px] right-[1.5px] text-[7.5px]' : compactForPrint ? 'bottom-[1px] right-[2px] text-[9.5px]' : 'bottom-[2px] right-[4px] text-[11px] sm:text-xs'
-                              }`}
+                              } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-600 z-10' : ''}`}
                             >
                               {cell.bottomDay}
                             </span>
@@ -799,14 +908,15 @@ export default function LeaveLedgerModal({
                   combinedTokkyuList.map((ev, idx) => (
                     <span
                       key={idx}
+                      onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
                       className={`px-1 py-0.2 rounded border font-bold text-gray-800 ${
                         ev.specialType === 'kango'
                           ? 'bg-pink-50 border-pink-200'
                           : ev.specialType === 'kekkon'
                             ? 'bg-rose-50 border-rose-300'
                             : 'bg-gray-50 border-gray-300'
-                      }`}
-                      title={ev.shiftLabel}
+                      } ${!compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''}`}
+                      title={`${ev.shiftLabel}${!compactForPrint && onJumpToDate ? `（クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動）` : ''}`}
                     >
                       {formatTokkyuDate(ev)}
                     </span>
@@ -834,7 +944,14 @@ export default function LeaveLedgerModal({
               <div className="flex-1 px-1 py-0.5 flex items-center flex-wrap gap-1">
                 {einenList.length > 0 ? (
                   einenList.map((ev, idx) => (
-                    <span key={idx} className="px-1 rounded bg-indigo-50 border border-indigo-200 font-bold">
+                    <span
+                      key={idx}
+                      onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
+                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      className={`px-1 rounded bg-indigo-50 border border-indigo-200 font-bold ${
+                        !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
+                      }`}
+                    >
                       {formatSpecialDate(ev)}
                     </span>
                   ))
@@ -855,7 +972,14 @@ export default function LeaveLedgerModal({
               <div className="flex-1 px-1 py-0.5 flex items-center flex-wrap gap-1">
                 {travelList.length > 0 ? (
                   travelList.map((ev, idx) => (
-                    <span key={idx} className="px-1 rounded bg-emerald-50 border border-emerald-200 font-bold">
+                    <span
+                      key={idx}
+                      onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
+                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      className={`px-1 rounded bg-emerald-50 border border-emerald-200 font-bold ${
+                        !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
+                      }`}
+                    >
                       {formatSpecialDate(ev)}
                     </span>
                   ))
@@ -880,7 +1004,14 @@ export default function LeaveLedgerModal({
               <div className={`flex-1 px-1 ${isTriplePrint ? 'py-0 min-h-[16px]' : 'py-0.5 min-h-[22px]'} flex items-center flex-wrap gap-1`}>
                 {sekkyuList.length > 0 ? (
                   sekkyuList.map((ev, idx) => (
-                    <span key={idx} className="px-1 rounded bg-slate-100 border border-slate-300 font-bold">
+                    <span
+                      key={idx}
+                      onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
+                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      className={`px-1 rounded bg-slate-100 border border-slate-300 font-bold ${
+                        !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
+                      }`}
+                    >
                       {formatSpecialDate(ev)}
                     </span>
                   ))
@@ -899,7 +1030,14 @@ export default function LeaveLedgerModal({
               <div className="flex-1 px-1 py-0.5 flex items-center flex-wrap gap-1">
                 {refreshList.length > 0 ? (
                   refreshList.map((ev, idx) => (
-                    <span key={idx} className="px-1 rounded bg-amber-50 border border-amber-200 font-bold">
+                    <span
+                      key={idx}
+                      onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
+                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      className={`px-1 rounded bg-amber-50 border border-amber-200 font-bold ${
+                        !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
+                      }`}
+                    >
                       {formatSpecialDate(ev)}
                     </span>
                   ))
@@ -992,7 +1130,8 @@ export default function LeaveLedgerModal({
         onClick={handleCloseModal}
       >
         <div
-          className="bg-white rounded-xl shadow-2xl w-full max-w-[1260px] max-h-[92vh] flex flex-col overflow-hidden"
+          ref={modalContainerRef}
+          className="bg-white rounded-xl shadow-2xl w-full max-w-[1260px] max-h-[92vh] flex flex-col overflow-hidden relative"
           onClick={(e) => e.stopPropagation()}
         >
           {/* ヘッダー */}
@@ -1435,7 +1574,15 @@ export default function LeaveLedgerModal({
                                 {isEditable && !isExcluded && (
                                   <button
                                     type="button"
-                                    onClick={() => setPresetPickerStaffId(isPresetOpen ? null : staff.id)}
+                                    onClick={(e) => {
+                                      if (isPresetOpen) {
+                                        setPresetPickerStaffId(null);
+                                        setPresetAnchorRect(null);
+                                      } else {
+                                        setPresetAnchorRect(e.currentTarget.getBoundingClientRect());
+                                        setPresetPickerStaffId(staff.id);
+                                      }
+                                    }}
                                     className={`px-1 py-0.5 rounded border text-[10px] font-bold transition ${
                                       isPresetOpen
                                         ? 'bg-indigo-600 text-white border-indigo-700'
@@ -1588,84 +1735,9 @@ export default function LeaveLedgerModal({
                             </td>
                           </tr>
 
-                          {/* 付与プリセット選択インライン行 */}
-                          {isPresetOpen && isEditable && (
-                            <tr className="bg-indigo-50/70">
-                              <td colSpan={11} className="border-b px-4 py-2.5 text-xs space-y-2">
-                                <div className="flex items-center justify-between">
-                                  <span className="font-bold text-indigo-900">
-                                    {staff.name}さんの今年度付与日数をプリセットから選択
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPresetPickerStaffId(null)}
-                                    className="text-xs text-gray-500 hover:text-gray-800"
-                                  >
-                                    閉じる
-                                  </button>
-                                </div>
-                                {entry.scope === 'fulltime' ? (
-                                  <div className="flex flex-wrap gap-2">
-                                    {REGULAR_GRANT_PRESETS.map((p) => (
-                                      <button
-                                        key={p.label}
-                                        type="button"
-                                        onClick={() => {
-                                          updateDraftEntry(staff.id, { granted: p.days });
-                                          setPresetPickerStaffId(null);
-                                        }}
-                                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-600 hover:text-white border border-indigo-300 font-bold text-indigo-900 transition"
-                                      >
-                                        {p.label}：{p.days}日
-                                      </button>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <div className="overflow-x-auto">
-                                    <table className="border-collapse text-[11px] bg-white border border-indigo-200">
-                                      <thead>
-                                        <tr className="bg-indigo-100/70">
-                                          <th className="border border-indigo-200 px-2 py-1 text-left">パート区分</th>
-                                          {PARTTIME_TENURE_LABELS.map((lbl) => (
-                                            <th key={lbl} className="border border-indigo-200 px-2 py-1 text-center">
-                                              {lbl}
-                                            </th>
-                                          ))}
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        {PARTTIME_GRANT_PRESETS.map((row) => (
-                                          <tr key={row.id}>
-                                            <td className="border border-indigo-200 px-2 py-1 font-medium text-gray-700">
-                                              {row.label}
-                                            </td>
-                                            {row.days.map((d, idx) => (
-                                              <td key={idx} className="border border-indigo-200 p-0.5 text-center">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    updateDraftEntry(staff.id, { granted: d });
-                                                    setPresetPickerStaffId(null);
-                                                  }}
-                                                  className="w-full py-1 px-2 rounded hover:bg-indigo-600 hover:text-white font-bold text-indigo-900 transition"
-                                                >
-                                                  {d}
-                                                </button>
-                                              </td>
-                                            ))}
-                                          </tr>
-                                        ))}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                )}
-                              </td>
-                            </tr>
-                          )}
-
                           {/* 特別休暇付与枠＆備考インライン編集行 */}
                           {isSpecialOpen && isEditable && (
-                            <tr className="bg-emerald-50/50">
+                            <tr ref={specialEditRowRef} className="bg-emerald-50/50">
                               <td colSpan={11} className="border-b px-4 py-2.5 text-xs space-y-2">
                                 <div className="flex flex-wrap items-center gap-3">
                                   <span className="font-bold text-emerald-900">
@@ -1849,7 +1921,7 @@ export default function LeaveLedgerModal({
                   <div className="max-w-5xl mx-auto space-y-3">
                     {renderStaffLedgerCard(selectedStaff, false)}
                     <p className="text-[11px] text-gray-500 text-center">
-                      ※シフト表の入力（4月〜翌3月）および「一覧・付与設定」タブの値がリアルタイムに反映されています。
+                      ※日付（または月数字）をクリックすると、該当月のシフト表へ移動して確認できます（4月〜翌3月の入力とリアルタイム連動）。
                     </p>
                   </div>
                 ) : (
@@ -1858,6 +1930,112 @@ export default function LeaveLedgerModal({
               </div>
             </div>
           )}
+          {/* ▼付与プリセット選択フローティングポップオーバー（モーダル枠内に自動で収まるよう上下左右調整） */}
+          {presetPickerStaffId && isEditable && (() => {
+            const targetPresetStaff = staffList.find((s) => s.id === presetPickerStaffId);
+            const targetPresetEntry = summary.byStaff[presetPickerStaffId]?.entry;
+            if (!targetPresetStaff || !targetPresetEntry) return null;
+            return (
+              <>
+                <div
+                  className="fixed inset-0 z-[125]"
+                  onClick={() => {
+                    setPresetPickerStaffId(null);
+                    setPresetAnchorRect(null);
+                  }}
+                />
+                <div
+                  ref={presetPopoverRef}
+                  style={
+                    presetPopoverPos
+                      ? {
+                          top: `${presetPopoverPos.top}px`,
+                          left: `${presetPopoverPos.left}px`,
+                          maxWidth: `${presetPopoverPos.maxWidth}px`,
+                          maxHeight: `${presetPopoverPos.maxHeight}px`,
+                        }
+                      : { top: '-9999px', left: '-9999px' }
+                  }
+                  className="fixed z-[130] bg-indigo-50 border-2 border-indigo-300 rounded-xl shadow-2xl p-3 text-xs space-y-2 overflow-auto"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="font-bold text-indigo-950">
+                      {targetPresetStaff.name}さんの今年度付与日数をプリセットから選択
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPresetPickerStaffId(null);
+                        setPresetAnchorRect(null);
+                      }}
+                      className="p-0.5 rounded text-gray-500 hover:text-gray-800 hover:bg-indigo-100"
+                      title="閉じる"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                  {targetPresetEntry.scope === 'fulltime' ? (
+                    <div className="flex flex-wrap gap-2">
+                      {REGULAR_GRANT_PRESETS.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => {
+                            updateDraftEntry(targetPresetStaff.id, { granted: p.days });
+                            setPresetPickerStaffId(null);
+                            setPresetAnchorRect(null);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-600 hover:text-white border border-indigo-300 font-bold text-indigo-900 transition shadow-2xs"
+                        >
+                          {p.label}：{p.days}日
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="border-collapse text-[11px] bg-white border border-indigo-200">
+                        <thead>
+                          <tr className="bg-indigo-100/80">
+                            <th className="border border-indigo-200 px-2 py-1 text-left whitespace-nowrap">パート区分</th>
+                            {PARTTIME_TENURE_LABELS.map((lbl) => (
+                              <th key={lbl} className="border border-indigo-200 px-2 py-1 text-center whitespace-nowrap">
+                                {lbl}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {PARTTIME_GRANT_PRESETS.map((row) => (
+                            <tr key={row.id}>
+                              <td className="border border-indigo-200 px-2 py-1 font-medium text-gray-700 whitespace-nowrap">
+                                {row.label}
+                              </td>
+                              {row.days.map((d, idx) => (
+                                <td key={idx} className="border border-indigo-200 p-0.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      updateDraftEntry(targetPresetStaff.id, { granted: d });
+                                      setPresetPickerStaffId(null);
+                                      setPresetAnchorRect(null);
+                                    }}
+                                    className="w-full py-1 px-2 rounded hover:bg-indigo-600 hover:text-white font-bold text-indigo-900 transition"
+                                  >
+                                    {d}
+                                  </button>
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
 

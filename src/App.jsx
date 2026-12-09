@@ -20530,7 +20530,13 @@ ${messageText}`;
       db={db}
       appId={appId}
       isEditable={isMasterAdmin}
-      onNotify={(msg) => showHeaderNotice(msg, 'success')}
+      onJumpToDate={({ year: targetY, month: targetM, day: targetD, staffName }) => {
+        navigateToYearMonth(targetY, targetM, targetD ?? 1);
+        setShowLeaveLedgerModal(false);
+        showHeaderNotice(
+          `${targetY}年${targetM}月${targetD ? `${targetD}日` : ''}${staffName ? `（${staffName}）` : ''} のシフト表へ移動しました`
+        );
+      }}
     />
     {excelMenuAnchor && (
       <div
