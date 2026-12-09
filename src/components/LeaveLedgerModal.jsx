@@ -1224,28 +1224,28 @@ export default function LeaveLedgerModal({
                 <table className="w-full border-separate border-spacing-0 text-xs bg-white border border-gray-200 rounded-lg">
                   <thead className="sticky top-0 z-20 bg-gray-100 text-gray-700">
                     <tr>
-                      <th className="sticky left-0 z-30 bg-gray-100 border-b border-r px-2.5 py-2 text-left min-w-[116px]">
+                      <th className="sticky left-0 z-30 bg-gray-100 border-b border-r px-2.5 py-2 text-left min-w-[116px] whitespace-nowrap">
                         職員名
                       </th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[76px]">区分</th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[98px]">今年度付与</th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[70px]">前年度繰越</th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[66px]" title="積立休暇（累計上限14日）">
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[76px] whitespace-nowrap">区分</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[98px] whitespace-nowrap">今年度付与</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center min-w-[84px] whitespace-nowrap">前年度繰越</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center w-[64px] whitespace-nowrap" title="積立休暇（累計上限14日）">
                         積立
                       </th>
                       <th
-                        className="border-b border-r px-1.5 py-2 text-center w-[70px]"
+                        className="border-b border-r px-1.5 py-2 text-center min-w-[72px] whitespace-nowrap"
                         title="年度途中からの導入時に、システム未入力月の年休消化日数を0.5日単位で補正します"
                       >
                         期初調整
                       </th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[68px] bg-blue-50/60">年度取得</th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[92px] bg-emerald-50/70">
+                      <th className="border-b border-r px-1.5 py-2 text-center min-w-[72px] bg-blue-50/60 whitespace-nowrap">年度取得</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center min-w-[94px] bg-emerald-50/70 whitespace-nowrap">
                         通常残 / 可能
                       </th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[84px]">年5日義務</th>
-                      <th className="border-b border-r px-1.5 py-2 text-center w-[68px]">積立残</th>
-                      <th className="border-b px-2 py-2 text-left min-w-[260px] whitespace-nowrap">特休・子看・永年・リフレ等</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center min-w-[84px] whitespace-nowrap">年5日義務</th>
+                      <th className="border-b border-r px-1.5 py-2 text-center min-w-[68px] whitespace-nowrap">積立残</th>
+                      <th className="border-b px-2 py-2 text-center min-w-[260px] whitespace-nowrap">特休・子看・永年・リフレ等</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1442,9 +1442,9 @@ export default function LeaveLedgerModal({
                               )}
                             </td>
 
-                            <td className="border-b px-2 py-1 whitespace-nowrap">
-                              <div className="flex items-center justify-between gap-2 flex-nowrap">
-                                <div className="flex items-center gap-1 flex-nowrap text-[10px]">
+                            <td className="border-b px-2 py-1 text-center whitespace-nowrap">
+                              <div className="flex items-center justify-center gap-2 flex-nowrap">
+                                <div className="flex-1 flex items-center justify-center gap-1 flex-nowrap text-[10px]">
                                   {[
                                     { key: 'refresh', short: 'リ', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
                                     { key: 'kango', short: '子', cls: 'bg-pink-50 text-pink-800 border-pink-200' },

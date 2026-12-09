@@ -12529,94 +12529,96 @@ ${messageText}`;
                     sp: myLeaveStat.specialStats?.[meta.key],
                   })).filter(({ sp }) => sp && sp.shouldShowBadge);
                   return (
-                    <div className="px-3 sm:px-4 py-1.5 bg-emerald-50/40 border-b border-emerald-100 space-y-1">
-                      <div className="flex items-center gap-1.5 flex-wrap text-[10px] sm:text-[11px]">
-                        <span className="font-bold text-emerald-800/80 shrink-0 text-[10px]">
-                          {activeFiscalYear}年度:
+                    <div className="bg-emerald-50/40 border-b border-emerald-100">
+                      <button
+                        type="button"
+                        onClick={() => setShowPersonalLeaveDetail((prev) => !prev)}
+                        className="w-full px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50/90 transition cursor-pointer"
+                        aria-expanded={showPersonalLeaveDetail}
+                      >
+                        <span>{activeFiscalYear}年度 休暇残数</span>
+                        <span className="text-[10px] text-emerald-700/80">
+                          {showPersonalLeaveDetail ? '▲ 閉じる' : '▼ 表示'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setShowPersonalLeaveDetail((prev) => !prev);
-                          }}
-                          title={`${myLeaveStat.tooltip}\n（タップで内訳を開閉）`}
-                          className={`px-1.5 py-0.5 rounded font-bold border inline-flex items-center gap-1 transition cursor-pointer ${
-                            myLeaveStat.isRegularOver
-                              ? 'bg-red-100 text-red-700 border-red-300'
-                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-300'
-                          }`}
-                        >
-                          <span>
-                            有休: {formatLeaveDays(myLeaveStat.regularRem)}/{formatLeaveDays(myLeaveStat.regularTotal)}
-                          </span>
-                          <span className="text-[9px] opacity-70">{showPersonalLeaveDetail ? '▲' : '▼'}</span>
-                        </button>
-                        {myLeaveStat.entry.accumulated > 0 && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-bold border ${
-                              myLeaveStat.isAccumulatedOver
-                                ? 'bg-red-100 text-red-700 border-red-300'
-                                : 'bg-slate-50 text-slate-700 border-slate-200'
-                            }`}
-                            title={`積立休暇: 残 ${formatLeaveDays(myLeaveStat.remAccumulated)}日 / 保有 ${formatLeaveDays(myLeaveStat.entry.accumulated)}日`}
-                          >
-                            積立: {formatLeaveDays(myLeaveStat.remAccumulated)}/{formatLeaveDays(myLeaveStat.entry.accumulated)}
-                          </span>
-                        )}
-                        {showMyFurikyu && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-bold border ${
-                              myFurikyu.isOver
-                                ? 'bg-red-100 text-red-700 border-red-300'
-                                : myFurikyu.rem > 0
-                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                  : 'bg-sky-50 text-sky-900 border-sky-200'
-                            }`}
-                            title={myFurikyu.tooltip}
-                          >
-                            振休: {formatLeaveDays(myFurikyu.rem)}/{formatLeaveDays(myFurikyu.earned)}
-                          </span>
-                        )}
-                        {visibleSpecials.map(({ meta, sp }) => (
-                          <span
-                            key={meta.key}
-                            title={sp.tooltip}
-                            className={`px-1.5 py-0.5 rounded font-bold border ${
-                              sp.isOver ? 'bg-red-100 text-red-700 border-red-300' : meta.colorClass
-                            }`}
-                          >
-                            {sp.hasAllowance
-                              ? `${meta.label}: ${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
-                              : `${meta.label}: 取${formatLeaveDays(sp.used)}`}
-                          </span>
-                        ))}
-                      </div>
+                      </button>
                       {showPersonalLeaveDetail && (
-                        <div className="pt-1 border-t border-emerald-200/70 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-gray-700">
-                          <span>
-                            前年度: <strong>{formatLeaveDays(myLeaveStat.remCarryOver)}/{formatLeaveDays(myLeaveStat.entry.carryOver)}</strong>
-                          </span>
-                          <span>
-                            今年度: <strong>{formatLeaveDays(myLeaveStat.remGranted)}/{formatLeaveDays(myLeaveStat.entry.granted)}</strong>
-                          </span>
-                          <span>
-                            積立: <strong>{formatLeaveDays(myLeaveStat.remAccumulated)}/{formatLeaveDays(myLeaveStat.entry.accumulated)}</strong>
-                          </span>
-                          <span>
-                            総数: <strong>{formatLeaveDays(myLeaveStat.grandRem)}/{formatLeaveDays(myLeaveStat.grandTotal)}</strong>
-                          </span>
-                          {myLeaveStat.requiresFiveDays && (
+                        <div className="px-3 sm:px-4 pb-2 pt-1 border-t border-emerald-100/80 space-y-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap text-[10px] sm:text-[11px]">
                             <span
-                              className={`font-bold ${
-                                myLeaveStat.fiveDayMet ? 'text-emerald-700' : 'text-amber-700'
+                              title={myLeaveStat.tooltip}
+                              className={`px-1.5 py-0.5 rounded font-bold border inline-flex items-center gap-1 ${
+                                myLeaveStat.isRegularOver
+                                  ? 'bg-red-100 text-red-700 border-red-300'
+                                  : 'bg-emerald-50 text-emerald-900 border-emerald-300'
                               }`}
                             >
-                              {myLeaveStat.fiveDayMet
-                                ? '年5日義務: 達成済'
-                                : `年5日義務: あと${formatLeaveDays(myLeaveStat.fiveDayRemaining)}日`}
+                              有休: {formatLeaveDays(myLeaveStat.regularRem)}/{formatLeaveDays(myLeaveStat.regularTotal)}
                             </span>
-                          )}
+                            {myLeaveStat.entry.accumulated > 0 && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-bold border ${
+                                  myLeaveStat.isAccumulatedOver
+                                    ? 'bg-red-100 text-red-700 border-red-300'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                                }`}
+                                title={`積立休暇: 残 ${formatLeaveDays(myLeaveStat.remAccumulated)}日 / 保有 ${formatLeaveDays(myLeaveStat.entry.accumulated)}日`}
+                              >
+                                積立: {formatLeaveDays(myLeaveStat.remAccumulated)}/{formatLeaveDays(myLeaveStat.entry.accumulated)}
+                              </span>
+                            )}
+                            {showMyFurikyu && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-bold border ${
+                                  myFurikyu.isOver
+                                    ? 'bg-red-100 text-red-700 border-red-300'
+                                    : myFurikyu.rem > 0
+                                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                      : 'bg-sky-50 text-sky-900 border-sky-200'
+                                }`}
+                                title={myFurikyu.tooltip}
+                              >
+                                振休: {formatLeaveDays(myFurikyu.rem)}/{formatLeaveDays(myFurikyu.earned)}
+                              </span>
+                            )}
+                            {visibleSpecials.map(({ meta, sp }) => (
+                              <span
+                                key={meta.key}
+                                title={sp.tooltip}
+                                className={`px-1.5 py-0.5 rounded font-bold border ${
+                                  sp.isOver ? 'bg-red-100 text-red-700 border-red-300' : meta.colorClass
+                                }`}
+                              >
+                                {sp.hasAllowance
+                                  ? `${meta.label}: ${formatLeaveDays(sp.rem)}/${formatLeaveDays(sp.allowance)}`
+                                  : `${meta.label}: 取${formatLeaveDays(sp.used)}`}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="pt-1 border-t border-emerald-200/70 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-gray-700">
+                            <span>
+                              前年度: <strong>{formatLeaveDays(myLeaveStat.remCarryOver)}/{formatLeaveDays(myLeaveStat.entry.carryOver)}</strong>
+                            </span>
+                            <span>
+                              今年度: <strong>{formatLeaveDays(myLeaveStat.remGranted)}/{formatLeaveDays(myLeaveStat.entry.granted)}</strong>
+                            </span>
+                            <span>
+                              積立: <strong>{formatLeaveDays(myLeaveStat.remAccumulated)}/{formatLeaveDays(myLeaveStat.entry.accumulated)}</strong>
+                            </span>
+                            <span>
+                              総数: <strong>{formatLeaveDays(myLeaveStat.grandRem)}/{formatLeaveDays(myLeaveStat.grandTotal)}</strong>
+                            </span>
+                            {myLeaveStat.requiresFiveDays && (
+                              <span
+                                className={`font-bold ${
+                                  myLeaveStat.fiveDayMet ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {myLeaveStat.fiveDayMet
+                                  ? '年5日義務: 達成済'
+                                  : `年5日義務: あと${formatLeaveDays(myLeaveStat.fiveDayRemaining)}日`}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
