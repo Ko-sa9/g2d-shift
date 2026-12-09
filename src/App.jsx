@@ -410,7 +410,17 @@ const getEffectiveShiftType = (def, categoryDefs = {}) => {
     : 'shift';
 };
 
-// 施設シフト以外の出勤希望・業務シフト（委・日勤・3以外・出勤など＝休み扱いではなく出勤扱いにするシフト）を判定
+// 希望カテゴリ内で初期値を「休み希望（週休充当）」とするシフト（「休(HOPE)」のみ）を判定
+const isDefaultHopeOffShift = (def) => {
+  if (!def) return false;
+  const codeUpper = String(def.code || '').trim().toUpperCase();
+  const lbl = String(def.label || '').trim();
+  if (codeUpper === 'HOPE') return true;
+  if (lbl === '休' || lbl === '希望' || lbl === '希望休') return true;
+  return false;
+};
+
+// 施設シフト以外の出勤希望・業務シフト（休み扱いではなく出勤扱いにするシフト）を判定
 const isWorkRequestShiftDef = (def, categoryDefs = {}) => {
   if (!def) return false;
   if (getEffectiveShiftType(def, categoryDefs) !== 'shift') return false;
@@ -420,36 +430,19 @@ const isWorkRequestShiftDef = (def, categoryDefs = {}) => {
     return false;
   }
   const catKind = getCategoryKindById(def.category, categoryDefs);
-  if (catKind === 'facility' || catKind === 'me') return false;
+  if (catKind === 'facility' || catKind === 'me' || catKind === 'off') return false;
+
+  // シフト設定で明示的に「出勤希望(true) / 休み希望(false)」が選択されていれば最優先
   if (def.isWorkRequest === true) return true;
-  if (
-    lbl.includes('休') ||
-    lbl === '希望' ||
-    lbl === '有' ||
-    lbl.includes('有給') ||
-    lbl.includes('年休') ||
-    lbl.includes('夏') ||
-    lbl.includes('リフ')
-  ) {
-    return false;
+  if (def.isWorkRequest === false) return false;
+
+  // 「希望」カテゴリの初期分類: 「休(HOPE)」のみ休み希望(false)、それ以外（半休・日勤・3以外・委など）はすべて出勤希望(true)
+  if (catKind === 'req') {
+    return !isDefaultHopeOffShift(def);
   }
-  if (
-    lbl === '委' ||
-    lbl.includes('委員') ||
-    lbl === '日勤' ||
-    lbl.includes('日勤') ||
-    lbl.includes('3以外') ||
-    lbl.includes('３以外') ||
-    lbl.includes('3クール以外') ||
-    lbl.includes('３クール以外') ||
-    lbl.includes('2まで') ||
-    lbl.includes('２まで') ||
-    lbl === '出勤' ||
-    lbl === '出張' ||
-    lbl === '研' ||
-    lbl.includes('研修') ||
-    catKind === 'basic'
-  ) {
+
+  // 「その他(basic)」カテゴリ（公出を除く「出勤」等）は出勤扱い
+  if (catKind === 'basic') {
     return true;
   }
   return false;
@@ -1018,8 +1011,10 @@ const buildShiftSystemReferenceText = (shiftDefs = {}, categoryDefs = {}, adminS
       headerExtras.push('OPE班管理・AIからの新規出力や既存変更は禁止');
     } else if (kind === 'basic') {
       headerExtras.push('管理者・個人入力用・AIからの新規出力や既存変更は禁止');
-    } else if (kind === 'off' || kind === 'req') {
+    } else if (kind === 'off') {
       headerExtras.push('AIは公休を空欄のまま残すため出力禁止');
+    } else if (kind === 'req') {
+      headerExtras.push('職員希望入力用・AIからの新規出力や既存セルの上書き変更は禁止');
     }
 
     lines.push(
@@ -1034,7 +1029,11 @@ const buildShiftSystemReferenceText = (shiftDefs = {}, categoryDefs = {}, adminS
       if (effType === 'task') {
         lines.push(`  ・タスク コード "${s.code}" ＝ 表示名「${s.label}」`);
       } else if (kind === 'off' || kind === 'req') {
-        lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:週休枠の休み（その週の休み1日分として扱い、残り5日は出勤配置）]`);
+        if (kind === 'req' && isWorkRequestShiftDef(s, categoryDefs)) {
+          lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:出勤希望（AIからの出力・上書き変更は禁止 / 管理者が後から実シフトを割り当てる前提のため、その日は出勤1日・連勤対象としてカウントし、同じ週の別日に公休の空欄を1日確保すること）]`);
+        } else {
+          lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:週休枠の休み（その週の休み1日分として扱い、残り5日は出勤配置）]`);
+        }
       } else if (kind === 'basic') {
         if (isKoushutsuShiftDef(s, categoryDefs)) {
           lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:公出（AI出力・変更禁止 / 業務出張扱いのため出勤人数・現場出勤日数・連勤には含めず、公出のみの週は別日に空欄の公休を1日残して現場出勤4日にする）${otPart}]`);
@@ -1202,7 +1201,12 @@ const evaluateScheduleValidation = ({
     const hasWork = staffList.some(s => {
       const c = shiftsMap?.[s.id]?.[d];
       const def = c ? shiftDefs[c] : null;
-      return !!(def && getEffectiveShiftType(def, categoryDefs) === 'shift' && !isNonWorkOrKoushutsuShiftDef(def, categoryDefs));
+      return !!(
+        def &&
+        getEffectiveShiftType(def, categoryDefs) === 'shift' &&
+        !isNonWorkOrKoushutsuShiftDef(def, categoryDefs) &&
+        !isReqCategoryId(def.category, categoryDefs)
+      );
     });
     if (hasWork) filledOperatingDaysCount++;
   }
@@ -4702,6 +4706,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       facilityTargets: {},
       originalCode: null,
       isRequestable: getCategoryKindById(defaultCatId, categoryDefs) === 'req',
+      isWorkRequest: getCategoryKindById(defaultCatId, categoryDefs) === 'req',
     });
   };
 
@@ -4729,6 +4734,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       }),
       facilityTargets: getRoleFacilityTargets(target, categoryDefs),
       isRequestable: isShiftRequestableDef(target, categoryDefs),
+      isWorkRequest: catKind === 'req' ? isWorkRequestShiftDef(target, categoryDefs) : Boolean(target.isWorkRequest),
       originalCode: code,
     });
   };
@@ -4779,12 +4785,19 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       if (catKind === 'off') {
         cleanShift.offSubType = resolveOffSubType(cleanShift, categoryDefs) || 'regular_off';
         delete cleanShift.shiftSlot;
+        delete cleanShift.isWorkRequest;
       } else if (catKind === 'req') {
-        cleanShift.offSubType = 'regular_off';
+        cleanShift.isWorkRequest = Boolean(cleanShift.isWorkRequest);
+        if (cleanShift.isWorkRequest) {
+          delete cleanShift.offSubType;
+        } else {
+          cleanShift.offSubType = 'regular_off';
+        }
         delete cleanShift.shiftSlot;
       } else {
         cleanShift.shiftSlot = resolveShiftWorkSlot(cleanShift, categoryDefs) || 'other';
         delete cleanShift.offSubType;
+        delete cleanShift.isWorkRequest;
       }
       delete cleanShift.facilityTargets;
       cleanShift.isHalfWorkShift = Boolean(cleanShift.isHalfWorkShift);
@@ -4804,6 +4817,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       }
       delete cleanShift.shiftSlot;
       delete cleanShift.offSubType;
+      delete cleanShift.isWorkRequest;
       delete cleanShift.isHalfWorkShift;
       delete cleanShift.paidLeaveDays;
       delete cleanShift.furikyuUseDays;
@@ -4908,11 +4922,13 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     }
 
     setShiftDefs(newDefs);
-    // 新規シフト作成時に「休み」「希望」カテゴリまたは「公出」であれば、休み希望カウント対象(countedOffShifts)にも自動追加
+    // 新規シフト作成時に「休み」カテゴリ、「希望」カテゴリの休み希望、または「公出」であれば、休み希望カウント対象(countedOffShifts)にも自動追加
     if (
       isNewShiftCreation &&
       cleanShift.type === 'shift' &&
-      (catKind === 'off' || catKind === 'req' || isKoushutsuShiftDef(cleanShift, categoryDefs))
+      (catKind === 'off' ||
+        (catKind === 'req' && !isWorkRequestShiftDef(cleanShift, categoryDefs)) ||
+        isKoushutsuShiftDef(cleanShift, categoryDefs))
     ) {
       const currentCounted = resolveEffectiveCountedOffShifts(adminSettings, shiftDefs, categoryDefs);
       if (!currentCounted.includes(cleanShift.code)) {
@@ -5344,7 +5360,13 @@ const handleResetSchedule = () => {
       const staffPrevMap = prevMonthShiftData[s.id] || {};
       const staffHasPrevWorkShift = Object.keys(staffPrevMap).some(dKey => {
         const c = staffPrevMap[dKey];
-        return c && shiftDefs[c] && getEffectiveShiftType(shiftDefs[c], categoryDefs) === 'shift' && !isNonWorkOrKoushutsuShiftDef(shiftDefs[c], categoryDefs);
+        return (
+          c &&
+          shiftDefs[c] &&
+          getEffectiveShiftType(shiftDefs[c], categoryDefs) === 'shift' &&
+          !isNonWorkOrKoushutsuShiftDef(shiftDefs[c], categoryDefs) &&
+          !isReqCategoryId(shiftDefs[c].category, categoryDefs)
+        );
       });
 
       let trailingWorkStreak = 0;
@@ -5568,7 +5590,12 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       const hasAnyWork = staffList.some(st => {
         const c = customShifts?.[st.id]?.[d];
         const def = c ? shiftDefs[c] : null;
-        return !!(def && getEffectiveShiftType(def, categoryDefs) === 'shift' && !isNonWorkOrKoushutsuShiftDef(def, categoryDefs));
+        return !!(
+          def &&
+          getEffectiveShiftType(def, categoryDefs) === 'shift' &&
+          !isNonWorkOrKoushutsuShiftDef(def, categoryDefs) &&
+          !isReqCategoryId(def.category, categoryDefs)
+        );
       });
       if (hasAnyWork) filledDaySet.add(d);
     }
@@ -10755,11 +10782,12 @@ ${messageText}`;
         items: g.items.filter(code => {
           const s = shiftDefs[code];
           if (!s || getEffectiveShiftType(s, categoryDefs) !== 'shift') return false;
+          if (isWorkRequestShiftDef(s, categoryDefs)) return false;
           const catKind = getCategoryKindById(s.category, categoryDefs);
           return (
             catKind === 'req' ||
             catKind === 'off' ||
-            catKind === 'basic' ||
+            isKoushutsuShiftDef(s, categoryDefs) ||
             Boolean(s.isRequestable) ||
             countedSet.has(code)
           );
@@ -16589,9 +16617,23 @@ ${messageText}`;
                                             </span>
                                           );
                                         })() : catKind === 'req' ? (
-                                          <span className="px-1.5 py-0.5 rounded bg-pink-50 text-pink-700 border border-pink-200 text-[10px] font-bold">
-                                            希望枠
-                                          </span>
+                                          <select
+                                            value={isWorkRequestShiftDef(sItem, categoryDefs) ? 'work_req' : 'off_req'}
+                                            onChange={e =>
+                                              handleQuickShiftMetaChange(code, {
+                                                isWorkRequest: e.target.value === 'work_req',
+                                              })
+                                            }
+                                            className={`text-[10px] font-bold rounded border px-1.5 py-0.5 cursor-pointer focus:outline-none ${
+                                              isWorkRequestShiftDef(sItem, categoryDefs)
+                                                ? 'bg-sky-50 text-sky-700 border-sky-300'
+                                                : 'bg-pink-50 text-pink-700 border-pink-300'
+                                            }`}
+                                            title="希望の種類を切り替え（即時保存）：休み希望＝週休1日分に充当 ／ 出勤希望＝出勤1日・連勤対象として別日に週休確保"
+                                          >
+                                            <option value="off_req">休み希望(週休)</option>
+                                            <option value="work_req">出勤希望</option>
+                                          </select>
                                         ) : catKind === 'off' ? (
                                           <span
                                             className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold"
@@ -16728,8 +16770,14 @@ ${messageText}`;
                                       ...editingShift,
                                       category: nextCat,
                                       type: nextType,
-                                      ...(!editingShift.originalCode && nextKind === 'req'
-                                        ? { isRequestable: true }
+                                      ...(nextKind === 'req'
+                                        ? {
+                                            ...(!editingShift.originalCode ? { isRequestable: true } : {}),
+                                            isWorkRequest:
+                                              typeof editingShift.isWorkRequest === 'boolean'
+                                                ? editingShift.isWorkRequest
+                                                : !isDefaultHopeOffShift(editingShift),
+                                          }
                                         : {}),
                                     });
                                   }}
@@ -16793,11 +16841,60 @@ ${messageText}`;
                                 </div>
                               )}
 
-                              {editEffType === 'shift' && (editCatKind === 'off' || editCatKind === 'req') && (
+                              {editEffType === 'shift' && editCatKind === 'off' && (
                                 <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/40 text-[11px] text-emerald-900 leading-relaxed">
-                                  <strong>※休み・希望カテゴリ（週休1日分として充当）：</strong>このシフトが1日入っている週は、その週の休み1日分として扱われ、残り5日間はAIが出勤シフトを割り当てます。
+                                  <strong>※休みカテゴリ（週休1日分として充当）：</strong>このシフトが1日入っている週は、その週の休み1日分として扱われ、残り5日間はAIが出勤シフトを割り当てます。
                                 </div>
                               )}
+
+                              {editEffType === 'shift' && editCatKind === 'req' && (() => {
+                                const curIsWorkReq =
+                                  typeof editingShift.isWorkRequest === 'boolean'
+                                    ? editingShift.isWorkRequest
+                                    : isWorkRequestShiftDef({ ...editingShift, type: editEffType }, categoryDefs);
+                                return (
+                                  <div className="p-3 rounded-lg border border-pink-200 bg-pink-50/30 space-y-2.5">
+                                    <label className="block text-xs font-bold text-pink-900">
+                                      希望の種類（AI作成・週休カウントでの扱い）
+                                    </label>
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingShift({ ...editingShift, isWorkRequest: false })}
+                                        className={`py-2 px-2.5 rounded-lg border text-xs font-bold transition text-left ${
+                                          !curIsWorkReq
+                                            ? 'bg-pink-100 text-pink-800 border-pink-400 ring-2 ring-pink-400 shadow-xs'
+                                            : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                        }`}
+                                      >
+                                        <div>休み希望</div>
+                                        <div className="text-[10px] font-normal opacity-80">週休1日分として充当</div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingShift({ ...editingShift, isWorkRequest: true })}
+                                        className={`py-2 px-2.5 rounded-lg border text-xs font-bold transition text-left ${
+                                          curIsWorkReq
+                                            ? 'bg-sky-100 text-sky-900 border-sky-400 ring-2 ring-sky-400 shadow-xs'
+                                            : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+                                        }`}
+                                      >
+                                        <div>出勤希望</div>
+                                        <div className="text-[10px] font-normal opacity-80">シフト割当予定（出勤扱い）</div>
+                                      </button>
+                                    </div>
+                                    {!curIsWorkReq ? (
+                                      <div className="p-2.5 rounded border border-emerald-200 bg-emerald-50/60 text-[11px] text-emerald-900 leading-relaxed">
+                                        <strong>※休み希望（週休1日分として充当）：</strong>この希望が1日入っている週は、その週の休み1日分として扱われ、残り5日間にAIが出勤シフトを割り当てます（休み希望人数カウントの対象）。
+                                      </div>
+                                    ) : (
+                                      <div className="p-2.5 rounded border border-sky-200 bg-sky-50/60 text-[11px] text-sky-900 leading-relaxed">
+                                        <strong>※出勤希望（シフト割当予定）：</strong>AIはこの希望セルを上書きせず残したまま、「その日は出勤1日・連勤対象」として計算し、<strong>同じ週の別日に公休（空欄）を1日確保</strong>します（実シフトへの置き換えは管理者が手動で行い、休み希望人数にはカウントしません）。
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               {editEffType === 'shift' && (() => {
                                 const resolvedCfg = resolveShiftLeaveConfig({ ...editingShift, type: editEffType }, categoryDefs, leaveCalcHelpers);
