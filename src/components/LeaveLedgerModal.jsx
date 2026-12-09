@@ -26,6 +26,7 @@ import {
   resolveStaffLedgerEntry,
   resolveMonthlyOffQuotas,
   computeFiscalYearLeaveSummary,
+  resolveLeaveThemeByOffCategory,
 } from '../utils/leaveLedger';
 
 const FISCAL_MONTH_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
@@ -177,6 +178,7 @@ export default function LeaveLedgerModal({
   }, [specialEditStaffId]);
 
   const isViewingCurrentFY = fiscalYear === currentFiscalYear;
+  const leaveTheme = useMemo(() => resolveLeaveThemeByOffCategory(categoryDefs), [categoryDefs]);
 
   // 別年度を選んだ場合のみ Firestore からその年度の台帳マスタ＆12ヶ月スケジュールを取得
   useEffect(() => {
@@ -699,7 +701,7 @@ export default function LeaveLedgerModal({
                     <td
                       key={key}
                       onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.day, staff) : undefined}
-                      title={`${m}/${cell.day}（${cell.shiftLabel}） / ${summaryHint}${canJumpDate ? `\nクリックで${rowYear}年${m}月${cell.day}日のシフト表へ移動` : ''}`}
+                      title={`${m}/${cell.day}（${cell.shiftLabel}） / ${summaryHint}`}
                       className={`border border-gray-500 text-center font-extrabold ${highlightBg} ${highlightText} ${
                         isTriplePrint ? 'text-[8.5px]' : compactForPrint ? 'text-[10px]' : 'text-xs'
                       } ${canJumpDate ? 'cursor-pointer hover:bg-blue-100/80 hover:text-blue-800 transition' : ''}`}
@@ -717,7 +719,7 @@ export default function LeaveLedgerModal({
                       cell.bottomDay
                         ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5)`
                         : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5)`
-                    } / ${summaryHint}${canJumpDate ? '\n数字クリックで対象月のシフト表へ移動' : ''}`}
+                    } / ${summaryHint}`}
                     className={`border border-gray-500 p-0 ${highlightBg} align-middle`}
                   >
                     <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
@@ -731,7 +733,7 @@ export default function LeaveLedgerModal({
                       </svg>
                       <span
                         onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.topDay, staff) : undefined}
-                        title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.topDay}日のシフト表へ移動` : undefined}
+                        title={`${m}/${cell.topDay}（${cell.topShiftLabel}:0.5）`}
                         className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
                           isTriplePrint ? 'top-[0.5px] left-[1.5px] text-[7.5px]' : compactForPrint ? 'top-[1px] left-[2px] text-[9px]' : 'top-[2px] left-[3px] text-[10.5px]'
                         } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-700 z-10' : ''}`}
@@ -741,7 +743,7 @@ export default function LeaveLedgerModal({
                       {cell.bottomDay && (
                         <span
                           onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.bottomDay, staff) : undefined}
-                          title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.bottomDay}日のシフト表へ移動` : undefined}
+                          title={`${m}/${cell.bottomDay}（${cell.bottomShiftLabel}:0.5）`}
                           className={`absolute font-extrabold leading-none ${isOver ? 'text-red-700' : 'text-amber-900'} ${
                             isTriplePrint ? 'bottom-[0.5px] right-[1.5px] text-[7.5px]' : compactForPrint ? 'bottom-[1px] right-[2px] text-[9px]' : 'bottom-[2px] right-[3px] text-[10.5px]'
                           } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-700 z-10' : ''}`}
@@ -787,7 +789,6 @@ export default function LeaveLedgerModal({
                   )}
                   <td
                     onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, 1, staff) : undefined}
-                    title={canJumpDate ? `クリックで${rowYear}年${m}月のシフト表へ移動` : undefined}
                     className={`border border-gray-700 text-center font-bold bg-gray-50 ${
                       canJumpDate ? 'cursor-pointer hover:bg-blue-100 hover:text-blue-800 transition' : ''
                     }`}
@@ -804,7 +805,7 @@ export default function LeaveLedgerModal({
                         <td
                           key={colIdx}
                           onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.day, staff) : undefined}
-                          title={`${m}/${cell.day}（${cell.shiftLabel}：1日）${canJumpDate ? `\nクリックで${rowYear}年${m}月${cell.day}日のシフト表へ移動` : ''}`}
+                          title={`${m}/${cell.day}（${cell.shiftLabel}：1日）`}
                           className={`border border-gray-500 text-center font-extrabold text-gray-900 bg-white ${
                             isTriplePrint ? 'text-[9px]' : compactForPrint ? 'text-[10.5px]' : 'text-xs sm:text-sm'
                           } ${canJumpDate ? 'cursor-pointer hover:bg-blue-100 hover:text-blue-800 transition' : ''}`}
@@ -817,11 +818,11 @@ export default function LeaveLedgerModal({
                     return (
                       <td
                         key={colIdx}
-                        title={`${
+                        title={
                           cell.bottomDay
                             ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5日)`
                             : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日)`
-                        }${canJumpDate ? '\n数字クリックで対象月のシフト表へ移動' : ''}`}
+                        }
                         className="border border-gray-500 p-0 bg-white align-middle"
                       >
                         <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
@@ -835,7 +836,7 @@ export default function LeaveLedgerModal({
                           </svg>
                           <span
                             onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.topDay, staff) : undefined}
-                            title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.topDay}日のシフト表へ移動` : undefined}
+                            title={`${m}/${cell.topDay}（${cell.topShiftLabel}:0.5日）`}
                             className={`absolute font-extrabold leading-none text-blue-900 ${
                               isTriplePrint ? 'top-[0.5px] left-[1.5px] text-[7.5px]' : compactForPrint ? 'top-[1px] left-[2px] text-[9.5px]' : 'top-[2px] left-[4px] text-[11px] sm:text-xs'
                             } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-600 z-10' : ''}`}
@@ -845,7 +846,7 @@ export default function LeaveLedgerModal({
                           {cell.bottomDay && (
                             <span
                               onClick={canJumpDate ? () => handleJumpToDate(rowYear, m, cell.bottomDay, staff) : undefined}
-                              title={canJumpDate ? `クリックで${rowYear}年${m}月${cell.bottomDay}日のシフト表へ移動` : undefined}
+                              title={`${m}/${cell.bottomDay}（${cell.bottomShiftLabel}:0.5日）`}
                               className={`absolute font-extrabold leading-none text-blue-900 ${
                                 isTriplePrint ? 'bottom-[0.5px] right-[1.5px] text-[7.5px]' : compactForPrint ? 'bottom-[1px] right-[2px] text-[9.5px]' : 'bottom-[2px] right-[4px] text-[11px] sm:text-xs'
                               } ${canJumpDate ? 'cursor-pointer hover:underline hover:text-blue-600 z-10' : ''}`}
@@ -916,7 +917,7 @@ export default function LeaveLedgerModal({
                             ? 'bg-rose-50 border-rose-300'
                             : 'bg-gray-50 border-gray-300'
                       } ${!compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''}`}
-                      title={`${ev.shiftLabel}${!compactForPrint && onJumpToDate ? `（クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動）` : ''}`}
+                      title={ev.shiftLabel}
                     >
                       {formatTokkyuDate(ev)}
                     </span>
@@ -947,7 +948,7 @@ export default function LeaveLedgerModal({
                     <span
                       key={idx}
                       onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
-                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      title={`${ev.month}/${ev.day}（${ev.shiftLabel}）`}
                       className={`px-1 rounded bg-indigo-50 border border-indigo-200 font-bold ${
                         !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
                       }`}
@@ -975,7 +976,7 @@ export default function LeaveLedgerModal({
                     <span
                       key={idx}
                       onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
-                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      title={`${ev.month}/${ev.day}（${ev.shiftLabel}）`}
                       className={`px-1 rounded bg-emerald-50 border border-emerald-200 font-bold ${
                         !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
                       }`}
@@ -1007,7 +1008,7 @@ export default function LeaveLedgerModal({
                     <span
                       key={idx}
                       onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
-                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      title={`${ev.month}/${ev.day}（${ev.shiftLabel}）`}
                       className={`px-1 rounded bg-slate-100 border border-slate-300 font-bold ${
                         !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
                       }`}
@@ -1033,7 +1034,7 @@ export default function LeaveLedgerModal({
                     <span
                       key={idx}
                       onClick={!compactForPrint && onJumpToDate ? () => handleJumpToDate(ev.year, ev.month, ev.day, staff) : undefined}
-                      title={!compactForPrint && onJumpToDate ? `クリックで${ev.year}年${ev.month}月${ev.day}日のシフト表へ移動` : undefined}
+                      title={`${ev.month}/${ev.day}（${ev.shiftLabel}）`}
                       className={`px-1 rounded bg-amber-50 border border-amber-200 font-bold ${
                         !compactForPrint && onJumpToDate ? 'cursor-pointer hover:ring-1 hover:ring-blue-400 transition' : ''
                       }`}
@@ -1135,49 +1136,49 @@ export default function LeaveLedgerModal({
           onClick={(e) => e.stopPropagation()}
         >
           {/* ヘッダー */}
-          <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${leaveTheme.modalHeader}`}>
             <div className="flex items-center gap-2.5 flex-wrap">
               <div className="flex items-center gap-1.5">
-                <BookOpen size={19} className="text-emerald-700" />
+                <BookOpen size={19} className={leaveTheme.iconText} />
                 <h3 className="font-bold text-gray-800 text-sm sm:text-base">年間休暇管理簿</h3>
               </div>
-              <div className="inline-flex items-center bg-white border border-emerald-300 rounded-lg p-0.5 shadow-xs">
+              <div className={`inline-flex items-center bg-white border rounded-lg p-0.5 shadow-xs ${leaveTheme.yearBoxBorder}`}>
                 <button
                   type="button"
                   onClick={() => handleChangeFiscalYear(-1)}
-                  className="p-1 hover:bg-emerald-50 rounded text-gray-600"
+                  className={`p-1 rounded text-gray-600 ${leaveTheme.yearBtnHover}`}
                   title="前年度"
                 >
                   <ChevronLeft size={16} />
                 </button>
-                <span className="px-2 text-xs sm:text-sm font-extrabold text-emerald-900 whitespace-nowrap">
+                <span className={`px-2 text-xs sm:text-sm font-extrabold whitespace-nowrap ${leaveTheme.yearText}`}>
                   {fiscalYear}年度（{fiscalYear}/4〜{fiscalYear + 1}/3）
                 </span>
                 <button
                   type="button"
                   onClick={() => handleChangeFiscalYear(1)}
-                  className="p-1 hover:bg-emerald-50 rounded text-gray-600"
+                  className={`p-1 rounded text-gray-600 ${leaveTheme.yearBtnHover}`}
                   title="翌年度"
                 >
                   <ChevronRight size={16} />
                 </button>
               </div>
               {isLoadingFY && (
-                <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-bold">
+                <span className={`inline-flex items-center gap-1 text-xs font-bold ${leaveTheme.loadingText}`}>
                   <Loader2 size={14} className="animate-spin" /> 読込中...
                 </span>
               )}
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="inline-flex rounded-lg border border-emerald-200 bg-white p-0.5">
+              <div className={`inline-flex rounded-lg border bg-white p-0.5 ${leaveTheme.tabWrapperBorder}`}>
                 <button
                   type="button"
                   onClick={() => setActiveTab('list')}
                   className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
                     activeTab === 'list'
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'text-gray-600 hover:bg-emerald-50'
+                      ? leaveTheme.tabActive
+                      : `text-gray-600 ${leaveTheme.tabInactiveHover}`
                   }`}
                 >
                   <Users size={13} />
@@ -1188,8 +1189,8 @@ export default function LeaveLedgerModal({
                   onClick={() => setActiveTab('sheet')}
                   className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
                     activeTab === 'sheet'
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'text-gray-600 hover:bg-emerald-50'
+                      ? leaveTheme.tabActive
+                      : `text-gray-600 ${leaveTheme.tabInactiveHover}`
                   }`}
                 >
                   <FileText size={13} />
@@ -1199,7 +1200,7 @@ export default function LeaveLedgerModal({
               <button
                 type="button"
                 onClick={handleCloseModal}
-                className="p-1.5 text-gray-500 hover:text-gray-700 hover:bg-emerald-100 rounded transition"
+                className={`p-1.5 text-gray-500 hover:text-gray-700 rounded transition ${leaveTheme.closeBtnHover}`}
               >
                 <X size={18} />
               </button>
@@ -1514,7 +1515,7 @@ export default function LeaveLedgerModal({
                                 className="text-left group flex items-center gap-1.5"
                                 title="クリックして個人台帳（紙レイアウト）を開く"
                               >
-                                <span className="font-bold text-gray-800 group-hover:text-emerald-700 group-hover:underline">
+                                <span className={`font-bold text-gray-800 group-hover:underline ${leaveTheme.staffHoverText}`}>
                                   {staff.name}
                                 </span>
                                 <span className="text-[10px] text-gray-400">{staff.jobTitle}</span>
@@ -1908,7 +1909,7 @@ export default function LeaveLedgerModal({
                     type="button"
                     disabled={managedStaffList.length === 0}
                     onClick={() => handleTriggerPrint('all')}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition"
+                    className={`px-3 py-1.5 rounded-lg text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition ${leaveTheme.printAllBtn}`}
                   >
                     <Printer size={14} />
                     <span>全員を一括印刷（A4縦・3名/頁）</span>
