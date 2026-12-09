@@ -10547,7 +10547,7 @@ ${messageText}`;
   }) => {
     if (isPlaceholder) {
       return (
-        <div className="w-full max-w-[152px] mx-auto rounded-lg border-2 border-dashed border-gray-300 bg-white/70 h-[108px] flex flex-col items-center justify-center text-[11px] text-gray-400 font-bold px-2 text-center">
+        <div className="w-[86px] h-[86px] mx-auto rounded-lg border-2 border-dashed border-gray-300 bg-white/70 flex flex-col items-center justify-center text-[10px] leading-snug text-gray-400 font-bold px-1.5 text-center whitespace-pre-line">
           {placeholderText}
         </div>
       );
@@ -10577,39 +10577,39 @@ ${messageText}`;
     const isBellVisuallyActive = hasBell && highlightBell !== false;
 
     return (
-      <div className={`w-full max-w-[152px] mx-auto rounded-lg border border-gray-300 shadow-xs overflow-hidden flex flex-col ${outerBg}`}>
-        {/* 日付ヘッダー */}
-        <div className={`px-2 py-1 border-b flex items-center justify-between gap-1 ${headerBg}`}>
-          <span className={`text-[11px] font-extrabold leading-none ${dateColor}`}>
-            {month}/{validDay}({dowStr})
+      <div className={`w-[86px] h-[86px] mx-auto rounded-lg border border-gray-300 shadow-xs overflow-hidden flex flex-col ${outerBg}`}>
+        {/* 日付ヘッダー（個人カレンダーと同じ比率・コンパクト高さ） */}
+        <div className={`px-1.5 py-0.5 border-b flex items-center justify-between gap-0.5 shrink-0 ${headerBg}`}>
+          <span className={`text-[10px] font-bold leading-none whitespace-nowrap ${dateColor}`}>
+            {captionBadge ? `${validDay}(${dowStr})` : `${month}/${validDay}(${dowStr})`}
           </span>
           {captionBadge && (
-            <span className={`px-1 py-[1px] rounded text-[9px] font-bold leading-none border ${captionCls}`}>
+            <span className={`px-1 py-[0.5px] rounded text-[8px] font-bold leading-none border shrink-0 ${captionCls}`}>
               {captionBadge}
             </span>
           )}
         </div>
         {/* 内枠（個人カレンダーと同じ上段シフト／下段タスク・ベル2段構成） */}
-        <div className="m-1.5 flex-1 flex flex-col rounded border border-gray-200 overflow-hidden bg-white h-[74px]">
+        <div className="m-1 flex-1 flex flex-col rounded border border-gray-200 overflow-hidden bg-white min-h-0">
           {/* 上段：シフト */}
           <div
-            className={`h-1/2 border-b border-gray-100 flex items-center justify-center px-1 transition ${
+            className={`h-1/2 border-b border-gray-100 flex items-center justify-center px-0.5 transition ${
               isShiftHighlighted
                 ? `${highlightBgClass || 'bg-amber-50/50'} ring-1 ring-inset ring-amber-400`
                 : highlightBgClass || 'bg-white'
             } ${isShiftDimmed ? 'opacity-40' : ''}`}
           >
             {sDef ? (
-              <span className={`font-extrabold text-sm leading-tight truncate ${sDef.text || 'text-gray-800'}`}>
+              <span className={`font-bold text-xs leading-tight truncate ${sDef.text || 'text-gray-800'}`}>
                 {sDef.label}
               </span>
             ) : (
-              <span className="text-[11px] font-bold text-gray-400">公休</span>
+              <span className="text-[10px] font-bold text-gray-400">公休</span>
             )}
           </div>
           {/* 下段：タスク・ベル */}
           <div
-            className={`h-1/2 flex items-center justify-center gap-1 px-1 transition ${
+            className={`h-1/2 flex items-center justify-center gap-0.5 px-0.5 transition ${
               isBellVisuallyActive
                 ? 'bg-orange-200'
                 : hasBell
@@ -10623,7 +10623,7 @@ ${messageText}`;
           >
             {hasBell && (
               <Bell
-                size={12}
+                size={11}
                 className={`shrink-0 ${
                   highlightBell === false ? 'text-orange-400 opacity-50' : 'text-orange-700'
                 }`}
@@ -10631,14 +10631,14 @@ ${messageText}`;
             )}
             {tDef ? (
               <span
-                className={`font-bold text-xs leading-tight truncate ${tDef.text || 'text-gray-700'} ${
+                className={`font-bold text-[11px] leading-tight truncate ${tDef.text || 'text-gray-700'} ${
                   highlightTask === false ? 'opacity-45' : ''
                 }`}
               >
                 {tDef.label}
               </span>
             ) : !hasBell ? (
-              <span className="text-[10px] text-gray-300">-</span>
+              <span className="text-[9px] text-gray-300">-</span>
             ) : null}
           </div>
         </div>
@@ -19500,10 +19500,10 @@ ${messageText}`;
                       </div>
 
                       {/* カード一体型：左（自分）⇔ 右（交換相手）カレンダーセル比較 */}
-                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
+                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 max-w-[360px] mx-auto">
                         {/* 左カード：自分 */}
-                        <div className="p-2.5 bg-gray-50 border border-gray-200 rounded-xl space-y-2 min-w-0">
-                          <div className="text-[11px] font-bold text-gray-700 truncate text-center">
+                        <div className="p-2 bg-gray-50 border border-gray-200 rounded-lg space-y-1.5 min-w-0">
+                          <div className="text-[10px] font-bold text-gray-700 truncate text-center">
                             あなた（{appUser.name}）
                           </div>
                           <select
@@ -19513,7 +19513,7 @@ ${messageText}`;
                               setCrRequesterDay(d);
                               if (crSameDay) setCrTargetDay(d);
                             }}
-                            className="w-full border border-gray-300 rounded-md px-2 py-1 bg-white font-bold text-gray-800 text-xs"
+                            className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
                             {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(d => (
                               <option key={d} value={d}>
@@ -19534,21 +19534,21 @@ ${messageText}`;
                         </div>
 
                         {/* 中央：交換アイコン */}
-                        <div className="flex flex-col items-center justify-center gap-1 shrink-0">
-                          <div className="w-9 h-9 rounded-full bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shadow-xs">
-                            <ArrowLeftRight size={17} />
+                        <div className="flex flex-col items-center justify-center gap-0.5 shrink-0">
+                          <div className="w-7 h-7 rounded-full bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shadow-xs">
+                            <ArrowLeftRight size={14} />
                           </div>
-                          <span className="text-[10px] font-extrabold text-amber-800">交換</span>
+                          <span className="text-[9px] font-extrabold text-amber-800">交換</span>
                         </div>
 
                         {/* 右カード：交換相手 */}
-                        <div className="p-2.5 bg-gray-50 border border-gray-200 rounded-xl space-y-2 min-w-0">
+                        <div className="p-2 bg-gray-50 border border-gray-200 rounded-lg space-y-1.5 min-w-0">
                           <select
                             value={crTargetStaffId}
                             onChange={e => setCrTargetStaffId(e.target.value)}
-                            className="w-full border border-gray-300 rounded-md px-2 py-1 bg-white font-bold text-gray-800 text-xs"
+                            className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
-                            <option value="">-- 交換相手を選択 --</option>
+                            <option value="">-- 相手を選択 --</option>
                             {staffList
                               .filter(s => s.id !== appUser.id)
                               .map(s => (
@@ -19561,7 +19561,7 @@ ${messageText}`;
                             <select
                               value={crTargetDay}
                               onChange={e => setCrTargetDay(Number(e.target.value))}
-                              className="w-full border border-gray-300 rounded-md px-2 py-1 bg-white font-bold text-gray-800 text-xs"
+                              className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                             >
                               {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(d => (
                                 <option key={d} value={d}>
@@ -19570,8 +19570,8 @@ ${messageText}`;
                               ))}
                             </select>
                           ) : (
-                            <div className="w-full px-2 py-1 rounded-md bg-white/80 border border-gray-200 text-center text-[11px] font-bold text-gray-600 truncate">
-                              {month}月{crRequesterDay}日({getDayOfWeekStr(year, month, crRequesterDay)})・同日
+                            <div className="w-full px-1.5 py-0.5 rounded bg-white/80 border border-gray-200 text-center text-[10px] font-bold text-gray-600 truncate">
+                              {month}/{crRequesterDay}({getDayOfWeekStr(year, month, crRequesterDay)}) 同日
                             </div>
                           )}
                           {renderChangeRequestCalendarCell({
@@ -19584,7 +19584,7 @@ ${messageText}`;
                             highlightTask: crSwapTask,
                             highlightBell: crSwapBell,
                             isPlaceholder: !crTargetStaffId,
-                            placeholderText: '交換相手を選ぶと\nシフトが表示されます',
+                            placeholderText: '相手を選択',
                           })}
                         </div>
                       </div>
@@ -19652,14 +19652,14 @@ ${messageText}`;
                       </div>
 
                       {/* カード一体型：左（変更前）→ 右（変更後）カレンダーセル比較 */}
-                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
+                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 max-w-[360px] mx-auto">
                         {/* 左カード：変更前 */}
-                        <div className="p-2.5 bg-gray-50 border border-gray-200 rounded-xl space-y-2 min-w-0">
-                          <div className="text-[11px] font-bold text-gray-700 text-center">変更前（対象日）</div>
+                        <div className="p-2 bg-gray-50 border border-gray-200 rounded-lg space-y-1.5 min-w-0">
+                          <div className="text-[10px] font-bold text-gray-700 text-center">変更前（対象日）</div>
                           <select
                             value={crRequesterDay}
                             onChange={e => setCrRequesterDay(Number(e.target.value))}
-                            className="w-full border border-gray-300 rounded-md px-2 py-1 bg-white font-bold text-gray-800 text-xs"
+                            className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
                             {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(d => (
                               <option key={d} value={d}>
@@ -19679,20 +19679,20 @@ ${messageText}`;
                         </div>
 
                         {/* 中央：変更矢印 */}
-                        <div className="flex flex-col items-center justify-center gap-1 shrink-0">
-                          <div className="w-9 h-9 rounded-full bg-rose-100 border border-rose-300 text-rose-700 flex items-center justify-center shadow-xs">
-                            <ArrowRight size={17} />
+                        <div className="flex flex-col items-center justify-center gap-0.5 shrink-0">
+                          <div className="w-7 h-7 rounded-full bg-rose-100 border border-rose-300 text-rose-700 flex items-center justify-center shadow-xs">
+                            <ArrowRight size={14} />
                           </div>
-                          <span className="text-[10px] font-extrabold text-rose-800">変更</span>
+                          <span className="text-[9px] font-extrabold text-rose-800">変更</span>
                         </div>
 
                         {/* 右カード：変更後 */}
-                        <div className="p-2.5 bg-rose-50/40 border border-rose-200 rounded-xl space-y-2 min-w-0">
-                          <div className="text-[11px] font-bold text-rose-800 text-center">変更後の希望</div>
+                        <div className="p-2 bg-rose-50/40 border border-rose-200 rounded-lg space-y-1.5 min-w-0">
+                          <div className="text-[10px] font-bold text-rose-800 text-center">変更後の希望</div>
                           <select
                             value={crSingleShiftCode}
                             onChange={e => setCrSingleShiftCode(e.target.value)}
-                            className="w-full border border-rose-300 rounded-md px-2 py-1 bg-white font-bold text-gray-800 text-xs"
+                            className="w-full border border-rose-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
                             <option value="__CLEAR__">空欄（公休）</option>
                             {Object.entries(shiftDefs)
@@ -19945,10 +19945,10 @@ ${messageText}`;
 
                           {/* 現在のシフト・タスク・ベルのカレンダーセル比較プレビュー */}
                           {isSwap ? (
-                            <div className="bg-white p-3 rounded-lg border border-amber-200">
-                              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 max-w-md mx-auto">
-                                <div className="space-y-1.5 min-w-0">
-                                  <div className="text-[11px] font-bold text-gray-700 text-center truncate">
+                            <div className="bg-white px-3 py-2 rounded-lg border border-amber-200">
+                              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 max-w-[270px] mx-auto">
+                                <div className="space-y-1 min-w-0">
+                                  <div className="text-[10px] font-bold text-gray-700 text-center truncate">
                                     {req.requesterName}
                                   </div>
                                   {renderChangeRequestCalendarCell({
@@ -19963,13 +19963,13 @@ ${messageText}`;
                                   })}
                                 </div>
                                 <div className="flex flex-col items-center justify-center gap-0.5 shrink-0">
-                                  <div className="w-8 h-8 rounded-full bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center">
-                                    <ArrowLeftRight size={15} />
+                                  <div className="w-7 h-7 rounded-full bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center">
+                                    <ArrowLeftRight size={13} />
                                   </div>
-                                  <span className="text-[9.5px] font-extrabold text-amber-800">交換</span>
+                                  <span className="text-[9px] font-extrabold text-amber-800">交換</span>
                                 </div>
-                                <div className="space-y-1.5 min-w-0">
-                                  <div className="text-[11px] font-bold text-gray-700 text-center truncate">
+                                <div className="space-y-1 min-w-0">
+                                  <div className="text-[10px] font-bold text-gray-700 text-center truncate">
                                     {req.targetStaffName}
                                   </div>
                                   {renderChangeRequestCalendarCell({
@@ -19989,10 +19989,10 @@ ${messageText}`;
                             const reqAfterShift = req.requestedShiftCode === '__CLEAR__' ? '' : (req.requestedShiftCode || '');
                             const clearTB = req.clearTaskAndBellOnOff !== false;
                             return (
-                              <div className="bg-white p-3 rounded-lg border border-amber-200">
-                                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 max-w-md mx-auto">
-                                  <div className="space-y-1.5 min-w-0">
-                                    <div className="text-[11px] font-bold text-gray-700 text-center truncate">
+                              <div className="bg-white px-3 py-2 rounded-lg border border-amber-200">
+                                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 max-w-[270px] mx-auto">
+                                  <div className="space-y-1 min-w-0">
+                                    <div className="text-[10px] font-bold text-gray-700 text-center truncate">
                                       {req.requesterName}（変更前）
                                     </div>
                                     {renderChangeRequestCalendarCell({
@@ -20006,13 +20006,13 @@ ${messageText}`;
                                     })}
                                   </div>
                                   <div className="flex flex-col items-center justify-center gap-0.5 shrink-0">
-                                    <div className="w-8 h-8 rounded-full bg-rose-100 border border-rose-300 text-rose-700 flex items-center justify-center">
-                                      <ArrowRight size={15} />
+                                    <div className="w-7 h-7 rounded-full bg-rose-100 border border-rose-300 text-rose-700 flex items-center justify-center">
+                                      <ArrowRight size={13} />
                                     </div>
-                                    <span className="text-[9.5px] font-extrabold text-rose-800">変更</span>
+                                    <span className="text-[9px] font-extrabold text-rose-800">変更</span>
                                   </div>
-                                  <div className="space-y-1.5 min-w-0">
-                                    <div className="text-[11px] font-bold text-rose-800 text-center truncate">
+                                  <div className="space-y-1 min-w-0">
+                                    <div className="text-[10px] font-bold text-rose-800 text-center truncate">
                                       {req.requesterName}（変更後）
                                     </div>
                                     {renderChangeRequestCalendarCell({
