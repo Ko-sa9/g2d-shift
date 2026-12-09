@@ -3146,6 +3146,33 @@ export default function WorkScheduleApp() {
     saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, nextList);
   };
 
+  // シフト変更・消去・AI反映後に半日出勤シフト以外へ変わったセルの halfDayModes を自動クリーンアップするヘルパー
+  const pruneOrphanHalfDayModes = (nextShiftsMap, baseHalfModes = halfDayModes) => {
+    if (!baseHalfModes || Object.keys(baseHalfModes).length === 0) return baseHalfModes || {};
+    let mutated = false;
+    const cleaned = {};
+    Object.keys(baseHalfModes).forEach(sId => {
+      const sModes = baseHalfModes[sId];
+      if (!sModes || typeof sModes !== 'object') return;
+      const nextSModes = {};
+      Object.keys(sModes).forEach(dKey => {
+        const sCode = nextShiftsMap?.[sId]?.[dKey];
+        const sDef = sCode ? shiftDefs[sCode] : null;
+        if (sDef && isHalfWorkFacilityShiftDef(sDef, categoryDefs)) {
+          nextSModes[dKey] = sModes[dKey];
+        } else {
+          mutated = true;
+        }
+      });
+      if (Object.keys(nextSModes).length > 0) {
+        cleaned[sId] = nextSModes;
+      } else if (Object.keys(sModes).length > 0) {
+        mutated = true;
+      }
+    });
+    return mutated ? cleaned : baseHalfModes;
+  };
+
   // カテゴリ3(B案): 全体管理者による変更・交換申請のワンクリック承認＆勤務表反映
   const handleApproveChangeRequest = (reqOrId) => {
     const req = typeof reqOrId === 'string' ? changeRequests.find(r => r && r.id === reqOrId) : reqOrId;
@@ -3354,13 +3381,15 @@ export default function WorkScheduleApp() {
       r && r.id === req.id ? { ...r, status: 'approved', resolvedAt: new Date().toISOString(), appliedDiff } : r
     );
 
+    const nextHalfDayModes = pruneOrphanHalfDayModes(nextShifts, halfDayModes);
     setShiftData(nextShifts);
     setTaskData(nextTasks);
     setUserInputs(nextUserInputs);
     setBellData(nextBells);
     setLeaderData(nextLeaders);
     setChangeRequests(nextChangeRequests);
-    saveSchedule(nextShifts, nextTasks, nextUserInputs, nextBells, nextLeaders, nextChangeRequests);
+    setHalfDayModes(nextHalfDayModes);
+    saveSchedule(nextShifts, nextTasks, nextUserInputs, nextBells, nextLeaders, nextChangeRequests, nextHalfDayModes);
   };
 
   // カテゴリ3(B案): 全体管理者による申請の却下
@@ -5279,33 +5308,6 @@ const handleResetSchedule = () => {
         );
       }
     });
-  };
-
-  // シフト変更・消去・AI反映後に半日出勤シフト以外へ変わったセルの halfDayModes を自動クリーンアップするヘルパー
-  const pruneOrphanHalfDayModes = (nextShiftsMap, baseHalfModes = halfDayModes) => {
-    if (!baseHalfModes || Object.keys(baseHalfModes).length === 0) return baseHalfModes || {};
-    let mutated = false;
-    const cleaned = {};
-    Object.keys(baseHalfModes).forEach(sId => {
-      const sModes = baseHalfModes[sId];
-      if (!sModes || typeof sModes !== 'object') return;
-      const nextSModes = {};
-      Object.keys(sModes).forEach(dKey => {
-        const sCode = nextShiftsMap?.[sId]?.[dKey];
-        const sDef = sCode ? shiftDefs[sCode] : null;
-        if (sDef && isHalfWorkFacilityShiftDef(sDef, categoryDefs)) {
-          nextSModes[dKey] = sModes[dKey];
-        } else {
-          mutated = true;
-        }
-      });
-      if (Object.keys(nextSModes).length > 0) {
-        cleaned[sId] = nextSModes;
-      } else if (Object.keys(sModes).length > 0) {
-        mutated = true;
-      }
-    });
-    return mutated ? cleaned : baseHalfModes;
   };
 
   const getTargetCount = (shiftCode, day) => {
@@ -9955,6 +9957,14 @@ ${dailyCheckExampleLines}
             if (normalizedAfter && !isAiAssignableFacilityShiftDef(normalizedAfter, shiftDefs, categoryDefs)) {
               return;
             }
+            if (normalizedAfter) {
+              const dayHasTargets = Object.values(shiftDefs).some(
+                sd => sd && isAiAssignableFacilityShiftDef(sd.code, shiftDefs, categoryDefs) && getTargetCount(sd.code, dayNum) > 0
+              );
+              if (dayHasTargets && getTargetCount(normalizedAfter, dayNum) <= 0) {
+                return;
+              }
+            }
           } else {
             if (getUserRequestedTask(staffId, dayNum)) return;
             if (getTeamLockedTaskSource(staffId, dayNum)) return;
@@ -11850,15 +11860,18 @@ ${messageText}`;
         label: 'Excel読込',
         detail: `${excelImportPreview.fileName}（${modeLabel}・${excelImportPlan.totalChanges}セル）`,
       });
+      const nextHalfDayModes = pruneOrphanHalfDayModes(excelImportPlan.nextShifts, halfDayModes);
       setShiftData(excelImportPlan.nextShifts);
-      // 上段シフトのみ更新し、下段タスク・希望履歴・理由・ベル・リーダー等はそのまま保持
+      setHalfDayModes(nextHalfDayModes);
+      // 上段シフトのみ更新し、下段タスク・希望履歴・理由・ベル・リーダー等はそのまま保持（半日以外へ変わったセルのhalfDayModesのみ整合整理）
       await saveSchedule(
         excelImportPlan.nextShifts,
         taskData,
         userInputs,
         bellData,
         leaderData,
-        changeRequests
+        changeRequests,
+        nextHalfDayModes
       );
       showHeaderNotice(
         `Excel読込完了（${excelImportPlan.affectedStaffCount}名・${excelImportPlan.totalChanges}セル反映）`
