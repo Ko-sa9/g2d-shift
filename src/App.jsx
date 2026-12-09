@@ -16049,13 +16049,13 @@ ${messageText}`;
         {/* 統合設定モーダル */}
         {showSettingsModal && isMasterAdmin && (
           <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={closeSettingsModal}>
-            <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col h-[85vh]" onClick={e => e.stopPropagation()}>
+            <div className={`bg-white rounded-xl shadow-2xl w-full overflow-hidden flex flex-col h-[85vh] transition-[max-width] duration-200 ease-out ${activeSettingsTab === 'staff' ? 'max-w-[1480px]' : 'max-w-5xl'}`} onClick={e => e.stopPropagation()}>
               <div className="p-4 border-b flex justify-between items-center bg-gray-50">
                 <h3 className="font-bold text-gray-800 flex items-center gap-2"><Settings size={20}/> システム設定</h3>
                 <button onClick={closeSettingsModal}><X size={20} className="text-gray-400 hover:text-gray-600"/></button>
               </div>
               <div className="flex flex-1 overflow-hidden">
-                <div className="w-48 bg-gray-100 border-r flex flex-col p-2 space-y-1">
+                <div className="w-48 shrink-0 bg-gray-100 border-r flex flex-col p-2 space-y-1">
                   <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('basic'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'basic' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><CalendarIcon size={16}/> 基本設定</button>
                   <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('category'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'category' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Palette size={16}/> カテゴリ設定</button>
                   <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('shift'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'shift' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Clock size={16}/> シフト設定</button>
@@ -16067,7 +16067,7 @@ ${messageText}`;
                   <div className="flex-1"></div>
                   <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('data'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'data' ? 'bg-red-50 text-red-600 border border-red-200' : 'text-gray-600 hover:bg-gray-200'}`}><Database size={16}/> データ管理</button>
                 </div>
-                <div className="flex-1 overflow-auto bg-white p-6">
+                <div className={`flex-1 overflow-auto bg-white ${activeSettingsTab === 'staff' ? 'p-4' : 'p-6'}`}>
                   {/* ... (設定タブの内容は省略せず表示) */}
                   {/* ★追加：基本設定タブの内容 */}
                   {activeSettingsTab === 'basic' && (
@@ -17144,20 +17144,23 @@ ${messageText}`;
                         <table className="w-full border-collapse text-xs bg-white">
                           <thead className="bg-gray-50 sticky top-0 z-10 shadow-sm">
                             <tr>
-                              <th className="p-2 border text-center w-8"></th>
-                              <th className="p-2 border text-left min-w-[120px]">職員名 / 役職</th>
-                              <th className="p-2 border text-center w-14">編集</th>
-                              <th className="p-2 border text-center w-16">AI除外</th>
-                              <th className="p-2 border text-center w-16 bg-orange-50/70" title="年間日曜待機番予定表の対象に含める">
+                              <th className="px-1.5 py-2 border text-center w-8"></th>
+                              <th className="px-2 py-2 border text-left whitespace-nowrap min-w-[120px]">職員名 / 役職</th>
+                              <th className="px-1.5 py-2 border text-center whitespace-nowrap w-11">編集</th>
+                              <th className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[56px]">AI除外</th>
+                              <th className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[62px] bg-orange-50/70" title="年間日曜待機番予定表の対象に含める">
                                 <div className="flex flex-col items-center">
                                   <Bell size={13} className="text-orange-600 mb-0.5" />
                                   <span>日曜ベル</span>
                                 </div>
                               </th>
-                              <th className="p-2 border text-center w-28">3クール(下限〜上限)</th>
-                              <th className="p-2 border text-center w-32">契約出勤日数</th>
-                              <th className="p-2 border text-left min-w-[210px]">AI配置可能施設 / 制限</th>
-                              {STAFF_SKILLS.map(skill => (<th key={skill.key} className="p-2 border text-center w-16"><div className="flex flex-col items-center"><skill.icon size={14} className="text-gray-600 mb-1"/><span>{skill.label}</span></div></th>))}
+                              <th className="px-2 py-2 border text-center whitespace-nowrap">
+                                <div className="leading-tight">3クール</div>
+                                <div className="text-[10px] font-normal text-gray-500 leading-tight">(下限〜上限)</div>
+                              </th>
+                              <th className="px-2 py-2 border text-center whitespace-nowrap">契約出勤日数</th>
+                              <th className="px-2 py-2 border text-left whitespace-nowrap min-w-[200px]">AI配置可能施設 / 制限</th>
+                              {STAFF_SKILLS.map(skill => (<th key={skill.key} className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[58px]"><div className="flex flex-col items-center"><skill.icon size={14} className="text-gray-600 mb-1"/><span>{skill.label}</span></div></th>))}
                             </tr>
                           </thead>
                           <tbody>
@@ -17181,7 +17184,7 @@ ${messageText}`;
                                   <td className="p-2 border text-center text-gray-400 hover:text-gray-600">
                                     <GripVertical size={14} className="mx-auto" />
                                   </td>
-                                  <td className="p-2 border font-bold text-gray-700"><div>{staff.name}</div><div className="text-[10px] text-gray-400">{staff.jobTitle}</div></td>
+                                  <td className="px-2 py-2 border font-bold text-gray-700 whitespace-nowrap"><div>{staff.name}</div><div className="text-[10px] text-gray-400">{staff.jobTitle}</div></td>
                                   <td className="p-2 border text-center"><button onClick={() => handleEditStaff(staff)} className="text-blue-600 hover:bg-blue-50 p-1 rounded" title="詳細・個別シフト制限を編集"><Edit2 size={14}/></button></td>
                                   <td className="p-2 border text-center bg-red-50"><input type="checkbox" className="w-4 h-4" checked={staff.excludeFromAi || false} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, excludeFromAi: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
                                   <td className="p-2 border text-center bg-orange-50/40"><input type="checkbox" className="w-4 h-4 accent-orange-600" checked={Boolean(staff.canSundayBell)} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, canSundayBell: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
@@ -17228,13 +17231,13 @@ ${messageText}`;
                                       </select>
                                     </div>
                                   </td>
-                                  <td className="p-2 border text-center bg-emerald-50/30">
+                                  <td className="px-2 py-2 border text-center bg-emerald-50/30 whitespace-nowrap">
                                     {staff.jobTitle === 'パート' ? (
-                                      <div className="flex items-center justify-center gap-1">
+                                      <div className="flex items-center justify-center gap-1 whitespace-nowrap">
                                         <span className="text-[10px] font-bold text-emerald-800">週</span>
                                         <select
                                           title="週あたりの契約出勤日数（下限）"
-                                          className="w-12 p-1 border rounded text-center text-xs bg-white font-bold"
+                                          className="w-11 p-1 border rounded text-center text-xs bg-white font-bold"
                                           value={staff.contractWorkDaysMin === null || staff.contractWorkDaysMin === undefined || staff.contractWorkDaysMin === '' ? '' : String(staff.contractWorkDaysMin)}
                                           onChange={(e) => {
                                             const raw = e.target.value;
@@ -17258,7 +17261,7 @@ ${messageText}`;
                                         <span className="text-gray-400 text-xs">〜</span>
                                         <select
                                           title="週あたりの契約出勤日数（上限）"
-                                          className="w-12 p-1 border rounded text-center text-xs bg-white font-bold"
+                                          className="w-11 p-1 border rounded text-center text-xs bg-white font-bold"
                                           value={staff.contractWorkDaysMax === null || staff.contractWorkDaysMax === undefined || staff.contractWorkDaysMax === '' ? '' : String(staff.contractWorkDaysMax)}
                                           onChange={(e) => {
                                             const raw = e.target.value;
