@@ -653,6 +653,18 @@ export const computeFiscalYearLeaveSummary = ({
             });
             monthDesignatedSum = roundHalf(monthDesignatedSum + 1);
           }
+          // 祝日・休診日に半日出勤（振休発生+0.5日）をした場合、残りの半日休み（0.5日）を祝日・振休カウントへ計上
+          if (isHol && effect.isHalfWorkShift && effect.resolvedHalfDayMode === 'furikyu_earn') {
+            holidayOffEvents.push({
+              year: y,
+              month: m,
+              day: d,
+              amount: 0.5,
+              shiftCode: code,
+              shiftLabel: `${def.label || code}・祝日半休`,
+            });
+            monthHolidayOffSum = roundHalf(monthHolidayOffSum + 0.5);
+          }
           if (effect.furikyuUsed > 0) {
             holidayOffEvents.push({
               year: y,
