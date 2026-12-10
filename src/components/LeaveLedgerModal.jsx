@@ -1756,12 +1756,15 @@ export default function LeaveLedgerModal({
                                     {
                                       key: 'einen',
                                       label: '永年休',
-                                      presets: [{ lbl: '5', val: 5, title: '10・20・30周年: 5日' }],
+                                      presets: [
+                                        { lbl: '5', val: 5, title: '10周年: 5日' },
+                                        { lbl: '7', val: 7, title: '20周年以降: 7日' },
+                                      ],
                                     },
                                     {
                                       key: 'kekkon',
                                       label: '結婚',
-                                      presets: [{ lbl: '5', val: 5, title: '結婚休暇: 5日' }],
+                                      presets: [{ lbl: '6', val: 6, title: '結婚休暇: 6日' }],
                                     },
                                     {
                                       key: 'travel',
