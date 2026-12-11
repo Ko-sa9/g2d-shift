@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen } from 'lucide-react';
+import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils } from 'lucide-react';
 import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport';
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
 import { validateShiftCode, migrateMasterDataShiftCode, migrateScheduleDocShiftCode } from './utils/shiftCodeMigration';
@@ -18,6 +18,8 @@ import {
 import { WheelTimeInput, WheelDurationInput } from './components/WheelTimePicker';
 import AnnualSundayBellModal from './components/AnnualSundayBellModal';
 import LeaveLedgerModal from './components/LeaveLedgerModal';
+import MealScheduleModal from './components/MealScheduleModal';
+import { MEAL_PLAN_OPTIONS, normalizeMealPlan } from './utils/mealSchedule';
 import { buildUndoHistoryKey, loadUndoHistory, saveUndoHistory, deleteUndoHistory, clearAllUndoHistories } from './utils/undoHistoryStorage';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
@@ -2319,6 +2321,9 @@ export default function WorkScheduleApp() {
   const [showAnnualBellModal, setShowAnnualBellModal] = useState(false);
   // 年間休暇管理簿モーダル用状態
   const [showLeaveLedgerModal, setShowLeaveLedgerModal] = useState(false);
+  // 職員食事表モーダル用状態・食事設定
+  const [showMealScheduleModal, setShowMealScheduleModal] = useState(false);
+  const [mealSettings, setMealSettings] = useState({ staffOrder: [], shiftMealRules: {} });
   // 個人カレンダーの年休内訳（スマホ向けタップ開閉）
   const [showPersonalLeaveDetail, setShowPersonalLeaveDetail] = useState(false);
   const [printPaperSize, setPrintPaperSize] = useState('A4');
@@ -2526,6 +2531,7 @@ export default function WorkScheduleApp() {
             contractWorkDaysMax: resolvedMax,
             excludeFromAi: s.excludeFromAi || false,
             canSundayBell: Boolean(s.canSundayBell),
+            mealPlan: normalizeMealPlan(s.mealPlan),
             excludedCategories: (Array.isArray(s.excludedCategories) ? s.excludedCategories : []).filter(
               cid => loadedCategoryDefs[cid] && resolveCategoryKind(loadedCategoryDefs[cid]) === 'facility'
             ),
@@ -2564,6 +2570,17 @@ export default function WorkScheduleApp() {
         setShiftDefs(loadedShiftDefs);
         setCategoryDefs(loadedCategoryDefs); 
         setTargetCounts(data.targetCounts || {});
+        setMealSettings(
+          data.mealSettings && typeof data.mealSettings === 'object'
+            ? {
+                staffOrder: Array.isArray(data.mealSettings.staffOrder) ? data.mealSettings.staffOrder : [],
+                shiftMealRules:
+                  data.mealSettings.shiftMealRules && typeof data.mealSettings.shiftMealRules === 'object'
+                    ? data.mealSettings.shiftMealRules
+                    : {},
+              }
+            : { staffOrder: [], shiftMealRules: {} }
+        );
         
         let loadedAdminSettings = data.adminSettings || DEFAULT_ADMIN_SETTINGS;
         if (loadedAdminSettings['opera']) {
@@ -2593,6 +2610,7 @@ export default function WorkScheduleApp() {
         setCategoryDefs(DEFAULT_CATEGORY_DEFS);
         setAdminSettings(DEFAULT_ADMIN_SETTINGS);
         setTargetCounts({});
+        setMealSettings({ staffOrder: [], shiftMealRules: {} });
       }
       setIsDataLoaded(true); // ★追加: データの有無に関わらず、通信が終わったらフラグを立てる
     });
@@ -4511,6 +4529,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       contractWorkDaysMax: null,
       excludeFromAi: false,
       canSundayBell: false,
+      mealPlan: 'none',
       excludedCategories: [],
       excludedShifts: [],
       requestNote: '',
@@ -4548,6 +4567,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           : (staff.contractWorkDays ?? null),
       excludeFromAi: staff.excludeFromAi || false,
       canSundayBell: Boolean(staff.canSundayBell),
+      mealPlan: normalizeMealPlan(staff.mealPlan),
       excludedCategories: exCats,
       excludedShifts: exShifts,
       requestNote: staff.requestNote || '',
@@ -4691,6 +4711,29 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
   const closeSettingsModal = () => {
     flushStaffListAutoSave();
     setShowSettingsModal(false);
+  };
+
+  // 食事表モーダルからの職員食事区分更新（職員設定と自動連動・即時保存）
+  const handleUpdateStaffMealPlan = (staffId, nextPlan) => {
+    if (!isMasterAdmin || !staffId) return;
+    const normalized = normalizeMealPlan(nextPlan);
+    const nextList = staffList.map((s) => (s.id === staffId ? { ...s, mealPlan: normalized } : s));
+    setStaffList(nextList);
+    saveMasterData({ staffList: nextList });
+  };
+
+  // 食事表設定（専用並び順・対象シフトルール）の自動保存
+  const handleUpdateMealSettings = (nextSettings) => {
+    if (!isMasterAdmin || !nextSettings || typeof nextSettings !== 'object') return;
+    const clean = {
+      staffOrder: Array.isArray(nextSettings.staffOrder) ? nextSettings.staffOrder : [],
+      shiftMealRules:
+        nextSettings.shiftMealRules && typeof nextSettings.shiftMealRules === 'object'
+          ? nextSettings.shiftMealRules
+          : {},
+    };
+    setMealSettings(clean);
+    saveMasterData({ mealSettings: clean });
   };
 
   const removeStaff = (id) => {
@@ -12266,6 +12309,7 @@ ${messageText}`;
       showPrintModal ||
       showAnnualBellModal ||
       showLeaveLedgerModal ||
+      showMealScheduleModal ||
       showUndoHistoryModal ||
       showSettingsModal ||
       showAutoFillModal ||
@@ -13140,6 +13184,18 @@ ${messageText}`;
                >
                  <BookOpen size={17} />
                </button>
+               <button
+                 type="button"
+                 onClick={() => { hideHeaderTooltip(); setShowMealScheduleModal(true); }}
+                 onMouseEnter={(e) => showHeaderTooltip(e, '職員食事表（自動反映・Excel貼り付けコピー・設定）')}
+                 onMouseLeave={hideHeaderTooltip}
+                 onFocus={(e) => showHeaderTooltip(e, '職員食事表（自動反映・Excel貼り付けコピー・設定）')}
+                 onBlur={hideHeaderTooltip}
+                 aria-label="職員食事表"
+                 className="flex items-center justify-center w-9 h-9 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded transition font-bold border border-amber-300 shadow-sm shrink-0"
+               >
+                 <Utensils size={17} />
+               </button>
              </>
            ) : (
              <button
@@ -13346,6 +13402,15 @@ ${messageText}`;
                     >
                       <Bell size={13} />
                       <span>日曜</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowMealScheduleModal(true)}
+                      className="px-2.5 py-1 rounded-md text-xs font-bold text-amber-700 hover:text-amber-800 hover:bg-amber-50/90 transition flex items-center gap-1"
+                      title="食事表を確認・自分の注文を変更・全体表をコピー"
+                    >
+                      <Utensils size={13} />
+                      <span>食事</span>
                     </button>
                   </div>
                   {(() => {
@@ -13724,6 +13789,15 @@ ${messageText}`;
                             >
                               <Bell size={13} />
                               <span>日曜</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowMealScheduleModal(true)}
+                              className="px-2.5 py-1 rounded-md text-xs font-bold text-amber-700 hover:text-amber-800 hover:bg-amber-50/90 transition flex items-center gap-1"
+                              title="食事表を確認・自分の注文を変更・全体表をコピー"
+                            >
+                              <Utensils size={13} />
+                              <span>食事</span>
                             </button>
                           </>
                         ) : (
@@ -17779,6 +17853,12 @@ ${messageText}`;
                                   <span>日曜ベル</span>
                                 </div>
                               </th>
+                              <th className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[78px] bg-amber-50/70" title="職員食事表の注文区分（対象外 / 昼・夕 / 昼のみ / 夕のみ）">
+                                <div className="flex flex-col items-center">
+                                  <Utensils size={13} className="text-amber-600 mb-0.5" />
+                                  <span>食事</span>
+                                </div>
+                              </th>
                               <th className="px-2 py-2 border text-center whitespace-nowrap">
                                 <div className="leading-tight">3クール</div>
                                 <div className="text-[10px] font-normal text-gray-500 leading-tight">(下限〜上限)</div>
@@ -17813,6 +17893,22 @@ ${messageText}`;
                                   <td className="p-2 border text-center"><button onClick={() => handleEditStaff(staff)} className="text-blue-600 hover:bg-blue-50 p-1 rounded" title="詳細・個別シフト制限を編集"><Edit2 size={14}/></button></td>
                                   <td className="p-2 border text-center bg-red-50"><input type="checkbox" className="w-4 h-4" checked={staff.excludeFromAi || false} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, excludeFromAi: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
                                   <td className="p-2 border text-center bg-orange-50/40"><input type="checkbox" className="w-4 h-4 accent-orange-600" checked={Boolean(staff.canSundayBell)} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, canSundayBell: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
+                                  <td className="px-1.5 py-2 border text-center bg-amber-50/40">
+                                    <select
+                                      title="職員食事表の注文区分"
+                                      className="p-1 border border-amber-200 rounded text-[11px] bg-white font-bold text-gray-700"
+                                      value={normalizeMealPlan(staff.mealPlan)}
+                                      onChange={(e) => {
+                                        const newList = [...staffList];
+                                        newList[index] = { ...staff, mealPlan: normalizeMealPlan(e.target.value) };
+                                        updateStaffListAutoSave(newList);
+                                      }}
+                                    >
+                                      {MEAL_PLAN_OPTIONS.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                      ))}
+                                    </select>
+                                  </td>
                                   <td className="p-2 border text-center">
                                     <div className="flex items-center justify-center gap-1">
                                       <select
@@ -18854,6 +18950,22 @@ ${messageText}`;
                     <Bell size={14} className="text-orange-600 shrink-0" />
                     <span>日曜ベル可能（年間日曜待機番予定表の対象に含める）</span>
                   </label>
+                </div>
+
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                    <Utensils size={14} className="text-amber-600 shrink-0" />
+                    <span>職員食事表の注文区分</span>
+                  </label>
+                  <select
+                    className="border border-amber-300 rounded px-2 py-1 text-xs font-bold bg-white text-gray-800"
+                    value={normalizeMealPlan(targetStaff.mealPlan)}
+                    onChange={e => setTargetStaff({ ...targetStaff, mealPlan: normalizeMealPlan(e.target.value) })}
+                  >
+                    {MEAL_PLAN_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="border-t pt-3">
@@ -21365,6 +21477,28 @@ ${messageText}`;
           `${targetY}年${targetM}月${targetD ? `${targetD}日` : ''}${staffName ? `（${staffName}）` : ''} のシフト表へ移動しました`
         );
       }}
+    />
+    <MealScheduleModal
+      isOpen={showMealScheduleModal}
+      onClose={() => setShowMealScheduleModal(false)}
+      initialYear={year}
+      initialMonth={month}
+      currentYear={year}
+      currentMonth={month}
+      currentShiftData={shiftData}
+      staffList={staffList}
+      shiftDefs={shiftDefs}
+      categoryDefs={categoryDefs}
+      clinicClosedDays={clinicClosedDays}
+      isHolidayFn={isHoliday}
+      mealSettings={mealSettings}
+      appUser={appUser}
+      isEditable={isMasterAdmin}
+      db={db}
+      appId={appId}
+      onUpdateStaffMealPlan={handleUpdateStaffMealPlan}
+      onUpdateMealSettings={handleUpdateMealSettings}
+      onNotify={(msg) => showHeaderNotice(msg, 'success')}
     />
     {excelMenuAnchor && (
       <div
