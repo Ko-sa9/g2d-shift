@@ -21,8 +21,8 @@ import {
   MEAL_MARK_KIMIZU,
   MEAL_MARK_KIKURI,
   WEEKDAY_LABELS,
+  resolveMealCategoryKind,
   resolveStaffMealConfig,
-  formatMealConfigSummary,
   getMealConfigShortBadges,
   getMealBlocks,
   resolveShiftMealRule,
@@ -117,16 +117,30 @@ const MealScheduleModal = ({
   const [copiedBlockId, setCopiedBlockId] = useState(null);
   const [dragStaffId, setDragStaffId] = useState(null);
   const copyTimerRef = useRef(null);
+  const wasOpenRef = useRef(false);
+  const myRowRef = useRef(null);
 
-  // モーダルを開いたときに初期年月・初期タブへ同期
+  // モーダルを開いた瞬間のみ初期年月・初期タブへ同期（操作中のstaffList更新でタブが戻らないようにする）
   useEffect(() => {
-    if (!isOpen) return;
-    setViewYear(initialYear);
-    setViewMonth(initialMonth);
-    setActiveTab(isEditable ? 'all' : myStaff ? 'personal' : 'all');
-    setActiveBlockIdx(getDefaultBlockIndexForMonth(initialYear, initialMonth));
-    setCopiedBlockId(null);
+    if (isOpen && !wasOpenRef.current) {
+      setViewYear(initialYear);
+      setViewMonth(initialMonth);
+      setActiveTab(isEditable ? 'all' : myStaff ? 'personal' : 'all');
+      setActiveBlockIdx(getDefaultBlockIndexForMonth(initialYear, initialMonth));
+      setCopiedBlockId(null);
+    }
+    wasOpenRef.current = isOpen;
   }, [isOpen, initialYear, initialMonth, isEditable, myStaff]);
+
+  // 個人ユーザー（myStaff）が全体食事表タブを開いたとき、自分の行へ自動スクロール
+  const myStaffId = myStaff?.id || null;
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'all' || !myStaffId) return;
+    const rafId = requestAnimationFrame(() => {
+      myRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [isOpen, activeTab, myStaffId, activeBlockIdx, viewYear, viewMonth]);
 
   useEffect(() => {
     return () => {
@@ -449,15 +463,16 @@ const MealScheduleModal = ({
     onNotify?.('食事表の並び順を職員設定の順に戻しました');
   }, [isEditable, mealSettings, onUpdateMealSettings, onNotify]);
 
-  // 職員の食事チェック設定（☑️注文 / ☑️昼 / ☑️夜 / ☑️木クリ）を変更
+  // 職員の食事チェック設定（☑️注文 / ☑️昼 / ☑️夜 / ☑️木クリ）を変更（管理者または本人のみ）
   const handleChangeStaffMealConfig = useCallback(
     (staff, patch) => {
-      if (!isEditable || !onUpdateStaffMealConfig || !staff) return;
+      const canEdit = isEditable || (myStaff && staff && myStaff.id === staff.id);
+      if (!canEdit || !onUpdateStaffMealConfig || !staff) return;
       const prevConfig = resolveStaffMealConfig(staff);
       const nextConfig = { ...prevConfig, ...patch };
       onUpdateStaffMealConfig(staff.id, nextConfig);
 
-      if (onUpdateMealSettings && Object.prototype.hasOwnProperty.call(patch, 'enabled')) {
+      if (isEditable && onUpdateMealSettings && Object.prototype.hasOwnProperty.call(patch, 'enabled')) {
         const currentIds = orderedMealStaff.map((s) => s.id);
         if (nextConfig.enabled && !currentIds.includes(staff.id)) {
           onUpdateMealSettings({
@@ -472,7 +487,7 @@ const MealScheduleModal = ({
         }
       }
     },
-    [isEditable, onUpdateStaffMealConfig, onUpdateMealSettings, orderedMealStaff, mealSettings]
+    [isEditable, myStaff, onUpdateStaffMealConfig, onUpdateMealSettings, orderedMealStaff, mealSettings]
   );
 
   // 対象シフトルールの変更
@@ -510,10 +525,14 @@ const MealScheduleModal = ({
     onNotify?.('対象シフト設定を初期ルールに戻しました');
   }, [isEditable, onUpdateMealSettings, mealSettings, onNotify]);
 
-  // 食事設定タブ用のカテゴリ別シフト一覧（休み・希望・タスク以外）
+  // 食事設定タブ用のカテゴリ別シフト一覧（休み・希望・役割タスクを確実に除外）
   const groupedWorkShifts = useMemo(() => {
     const cats = Object.values(categoryDefs || {})
-      .filter((c) => c && c.kind !== 'off' && c.kind !== 'req' && c.kind !== 'role')
+      .filter((c) => {
+        if (!c) return false;
+        const kind = resolveMealCategoryKind(c);
+        return kind !== 'off' && kind !== 'req' && kind !== 'role';
+      })
       .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
 
     const groups = cats
@@ -566,7 +585,9 @@ const MealScheduleModal = ({
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-xl shadow-2xl w-full max-w-6xl h-[92dvh] flex flex-col overflow-hidden border border-amber-200"
+        className={`bg-white rounded-xl shadow-2xl w-full ${
+          activeTab === 'settings' ? 'max-w-5xl' : 'max-w-3xl'
+        } h-[92dvh] flex flex-col overflow-hidden border border-amber-200 transition-[max-width] duration-200`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* ヘッダー */}
@@ -580,7 +601,7 @@ const MealScheduleModal = ({
                 職員食事表
               </h2>
               <p className="text-[11px] text-amber-800/80 hidden sm:block">
-                シフトから自動反映（○:本院 / ◎:木クリ）・Excel貼り付けコピー対応
+                シフトから自動反映（○ / ◎）・Excel貼り付けコピー対応
               </p>
             </div>
             {/* 月切替 */}
@@ -738,7 +759,7 @@ const MealScheduleModal = ({
               <div className="px-3 sm:px-5 py-1.5 bg-amber-50/50 border-b text-[11px] text-gray-600 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="inline-flex items-center gap-1">
-                    <span className="font-extrabold text-blue-700 text-xs">○</span> 本院（君津）
+                    <span className="font-extrabold text-blue-700 text-xs">○</span> 君津
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <span className="font-extrabold text-amber-700 text-xs">◎</span> 木クリ
@@ -780,17 +801,17 @@ const MealScheduleModal = ({
                   )}
                 </div>
               ) : (
-                <div className="flex-1 overflow-auto p-2 sm:p-4">
-                  <div className="inline-block min-w-full align-top bg-white border border-gray-300 rounded-lg shadow-xs overflow-hidden">
-                    <table className="w-full border-collapse text-xs select-none">
+                <div className="flex-1 overflow-auto p-2 sm:p-3">
+                  <div className="w-fit mx-auto bg-white border border-gray-300 rounded-lg shadow-xs overflow-hidden">
+                    <table className="w-auto table-fixed border-collapse text-[11px] select-none">
                       <thead className="sticky top-0 z-20 bg-white shadow-xs">
                         {/* 1行目: 日付・曜日 */}
                         <tr>
                           <th
                             rowSpan={2}
-                            className="sticky left-0 z-30 bg-amber-50 border-b border-r border-gray-300 px-2.5 py-2 text-left min-w-[148px] sm:min-w-[172px]"
+                            className="sticky left-0 z-30 bg-amber-50 border-b border-r border-gray-300 px-2 py-1.5 text-left w-[132px] sm:w-[146px]"
                           >
-                            <div className="font-extrabold text-amber-950">臨床工学科</div>
+                            <div className="font-extrabold text-amber-950 text-xs">臨床工学科</div>
                             <div className="text-[10px] font-normal text-amber-800/80">
                               対象 {orderedMealStaff.length}名
                             </div>
@@ -810,9 +831,9 @@ const MealScheduleModal = ({
                               <th
                                 key={d}
                                 colSpan={2}
-                                className={`border-b border-r border-gray-300 px-1 py-1 text-center font-extrabold ${headerColor}`}
+                                className={`border-b border-r border-gray-300 px-0.5 py-1 text-center font-extrabold ${headerColor}`}
                               >
-                                <span className="text-xs">{d}</span>
+                                <span className="text-[11px]">{d}</span>
                                 <span className="text-[10px] ml-0.5 font-bold">
                                   ({WEEKDAY_LABELS[dow]})
                                 </span>
@@ -824,10 +845,10 @@ const MealScheduleModal = ({
                         <tr>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <th className="border-b border-r border-gray-200 bg-gray-50/90 px-1 py-1 text-center text-[10px] font-bold text-gray-600 min-w-[34px]">
+                              <th className="border-b border-r border-gray-200 bg-gray-50/90 px-0 py-0.5 text-center text-[10px] font-bold text-gray-600 w-[26px] sm:w-[30px]">
                                 昼
                               </th>
-                              <th className="border-b border-r border-gray-300 bg-gray-100/70 px-1 py-1 text-center text-[10px] font-bold text-gray-600 min-w-[34px]">
+                              <th className="border-b border-r border-gray-300 bg-gray-100/70 px-0 py-0.5 text-center text-[10px] font-bold text-gray-600 w-[26px] sm:w-[30px]">
                                 夕
                               </th>
                             </React.Fragment>
@@ -842,22 +863,27 @@ const MealScheduleModal = ({
                           return (
                             <tr
                               key={row.staff.id}
+                              ref={isMyRow ? myRowRef : null}
                               className={`border-b border-gray-200 ${
-                                isMyRow ? 'bg-blue-50/40' : rowIndex % 2 === 1 ? 'bg-gray-50/40' : 'bg-white'
+                                isMyRow ? 'bg-blue-50/60' : rowIndex % 2 === 1 ? 'bg-gray-50/40' : 'bg-white'
                               }`}
                             >
                               <td
-                                className={`sticky left-0 z-10 border-r border-gray-300 px-2 py-1.5 whitespace-nowrap ${
-                                  isMyRow ? 'bg-blue-50' : rowIndex % 2 === 1 ? 'bg-gray-50' : 'bg-white'
+                                className={`sticky left-0 z-10 border-r border-gray-300 px-1.5 py-1 whitespace-nowrap w-[132px] sm:w-[146px] ${
+                                  isMyRow
+                                    ? 'bg-blue-50 shadow-[inset_3px_0_0_0_#2563eb]'
+                                    : rowIndex % 2 === 1
+                                      ? 'bg-gray-50'
+                                      : 'bg-white'
                                 }`}
                               >
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="text-[10px] text-gray-400 w-4 text-right shrink-0">
+                                <div className="flex items-center justify-between gap-1">
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span className="text-[9px] text-gray-400 w-3.5 text-right shrink-0">
                                       {rowIndex + 1}
                                     </span>
                                     <span
-                                      className={`font-bold truncate ${
+                                      className={`font-bold text-[11px] truncate ${
                                         isMyRow ? 'text-blue-800' : 'text-gray-800'
                                       }`}
                                     >
@@ -868,7 +894,7 @@ const MealScheduleModal = ({
                                     {badges.map((b) => (
                                       <span
                                         key={b.key}
-                                        className={`text-[9px] font-bold px-1 py-0.5 rounded leading-none ${b.cls}`}
+                                        className={`text-[8px] font-bold px-0.5 py-0.5 rounded leading-none ${b.cls}`}
                                       >
                                         {b.label}
                                       </span>
@@ -905,7 +931,7 @@ const MealScheduleModal = ({
                                       title={`${row.staff.name} ${viewMonth}/${d} 昼｜シフト: ${shiftLabel}（自動: ${cell.autoLunch || 'なし'}）${
                                         cell.lunchOverridden ? ' ※手動変更済（右クリックで自動に戻す）' : ''
                                       }`}
-                                      className={`relative border-r border-gray-200 px-1 py-1.5 text-center transition ${
+                                      className={`relative border-r border-gray-200 px-0 py-1 text-center w-[26px] sm:w-[30px] transition ${
                                         canEditRow ? 'cursor-pointer hover:bg-amber-100/70' : ''
                                       } ${cell.lunchOverridden ? 'bg-orange-50/80' : ''} ${
                                         savingCellKey === lunchKey ? 'opacity-60' : ''
@@ -915,7 +941,7 @@ const MealScheduleModal = ({
                                         <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-orange-500" />
                                       )}
                                       <span
-                                        className={`text-sm font-extrabold leading-none ${
+                                        className={`text-xs sm:text-sm font-extrabold leading-none ${
                                           cell.lunch === MEAL_MARK_KIKURI
                                             ? 'text-amber-700'
                                             : cell.lunch === MEAL_MARK_KIMIZU
@@ -946,7 +972,7 @@ const MealScheduleModal = ({
                                       title={`${row.staff.name} ${viewMonth}/${d} 夕｜シフト: ${shiftLabel}（自動: ${cell.autoDinner || 'なし'}）${
                                         cell.dinnerOverridden ? ' ※手動変更済（右クリックで自動に戻す）' : ''
                                       }`}
-                                      className={`relative border-r border-gray-300 px-1 py-1.5 text-center transition ${
+                                      className={`relative border-r border-gray-300 px-0 py-1 text-center w-[26px] sm:w-[30px] transition ${
                                         canEditRow ? 'cursor-pointer hover:bg-amber-100/70' : ''
                                       } ${
                                         cell.dinnerOverridden ? 'bg-orange-50/80' : 'bg-gray-50/30'
@@ -956,7 +982,7 @@ const MealScheduleModal = ({
                                         <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-orange-500" />
                                       )}
                                       <span
-                                        className={`text-sm font-extrabold leading-none ${
+                                        className={`text-xs sm:text-sm font-extrabold leading-none ${
                                           cell.dinner === MEAL_MARK_KIMIZU
                                             ? 'text-blue-700'
                                             : 'text-gray-300'
@@ -974,45 +1000,45 @@ const MealScheduleModal = ({
 
                         {/* 集計行（君津合計 / 木クリ合計 / 合計） */}
                         <tr className="border-t-2 border-gray-400 bg-blue-50/60 font-bold">
-                          <td className="sticky left-0 z-10 bg-blue-50 border-r border-gray-300 px-2.5 py-1.5 text-blue-900">
+                          <td className="sticky left-0 z-10 bg-blue-50 border-r border-gray-300 px-2 py-1 text-blue-900">
                             君津合計 <span className="text-blue-700 font-extrabold">(○)</span>
                           </td>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <td className="border-r border-gray-200 px-1 py-1.5 text-center text-blue-900">
+                              <td className="border-r border-gray-200 px-0 py-1 text-center text-blue-900">
                                 {activeBlockSummary.kimitsuCounts[d]?.lunch || 0}
                               </td>
-                              <td className="border-r border-gray-300 px-1 py-1.5 text-center text-blue-900">
+                              <td className="border-r border-gray-300 px-0 py-1 text-center text-blue-900">
                                 {activeBlockSummary.kimitsuCounts[d]?.dinner || 0}
                               </td>
                             </React.Fragment>
                           ))}
                         </tr>
                         <tr className="border-t border-gray-200 bg-amber-50/70 font-bold">
-                          <td className="sticky left-0 z-10 bg-amber-50 border-r border-gray-300 px-2.5 py-1.5 text-amber-900">
+                          <td className="sticky left-0 z-10 bg-amber-50 border-r border-gray-300 px-2 py-1 text-amber-900">
                             木クリ合計 <span className="text-amber-700 font-extrabold">(◎)</span>
                           </td>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <td className="border-r border-gray-200 px-1 py-1.5 text-center text-amber-900">
+                              <td className="border-r border-gray-200 px-0 py-1 text-center text-amber-900">
                                 {activeBlockSummary.kikuriCounts[d]?.lunch || 0}
                               </td>
-                              <td className="border-r border-gray-300 px-1 py-1.5 text-center text-amber-900">
+                              <td className="border-r border-gray-300 px-0 py-1 text-center text-amber-900">
                                 {activeBlockSummary.kikuriCounts[d]?.dinner || 0}
                               </td>
                             </React.Fragment>
                           ))}
                         </tr>
                         <tr className="border-t border-gray-300 bg-gray-100 font-extrabold">
-                          <td className="sticky left-0 z-10 bg-gray-100 border-r border-gray-300 px-2.5 py-1.5 text-gray-900">
+                          <td className="sticky left-0 z-10 bg-gray-100 border-r border-gray-300 px-2 py-1 text-gray-900">
                             合計
                           </td>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <td className="border-r border-gray-200 px-1 py-1.5 text-center text-gray-900">
+                              <td className="border-r border-gray-200 px-0 py-1 text-center text-gray-900">
                                 {activeBlockSummary.totalCounts[d]?.lunch || 0}
                               </td>
-                              <td className="border-r border-gray-300 px-1 py-1.5 text-center text-gray-900">
+                              <td className="border-r border-gray-300 px-0 py-1 text-center text-gray-900">
                                 {activeBlockSummary.totalCounts[d]?.dinner || 0}
                               </td>
                             </React.Fragment>
@@ -1027,81 +1053,175 @@ const MealScheduleModal = ({
           )}
 
           {/* ==================== タブ2: 自分の食事 ==================== */}
-          {activeTab === 'personal' && myStaff && (
-            <div className="flex-1 flex flex-col overflow-hidden">
-              {!resolveStaffMealConfig(myStaff).enabled ? (
-                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-                  <AlertCircle size={38} className="text-amber-400 mb-3" />
-                  <p className="text-sm font-bold text-gray-800 mb-1">
-                    {myStaff.name} さんは現在「食事注文の対象外」になっています
-                  </p>
-                  <p className="text-xs text-gray-500 mb-4 max-w-md">
-                    食事を注文したい場合は、管理者に食事設定（注文チェック）の変更をご依頼ください。全体の食事表の確認・Excel貼り付け用コピーはそのまま利用できます。
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('all')}
-                    className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
-                  >
-                    <Users size={14} />
-                    <span>全体食事表を見る</span>
-                  </button>
-                </div>
-              ) : (
-                <>
-                  {/* サマリーカード */}
-                  <div className="px-3 sm:px-5 py-3 bg-white border-b shrink-0 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-extrabold text-gray-800">
-                          {myStaff.name}
-                        </span>
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
-                          注文設定：{formatMealConfigSummary(resolveStaffMealConfig(myStaff))}
-                        </span>
-                      </div>
-                      {myMonthlySummary?.overrideCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleResetAllMyOverrides}
-                          className="text-[11px] font-bold text-orange-700 hover:text-orange-900 bg-orange-50 hover:bg-orange-100 border border-orange-200 px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
-                        >
-                          <RotateCcw size={12} />
-                          <span>手動変更({myMonthlySummary.overrideCount}件)を全て自動に戻す</span>
-                        </button>
-                      )}
+          {activeTab === 'personal' && myStaff && (() => {
+            const myMc = resolveStaffMealConfig(myStaff);
+            return (
+              <div className="flex-1 flex flex-col overflow-hidden">
+                {!myMc.enabled ? (
+                  <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+                    <AlertCircle size={38} className="text-amber-400 mb-3" />
+                    <p className="text-sm font-bold text-gray-800 mb-1">
+                      {myStaff.name} さんは現在「食事注文の対象外」になっています
+                    </p>
+                    <p className="text-xs text-gray-500 mb-4 max-w-md">
+                      下の「注文」にチェックを入れると食事表の対象になり、ご自身の注文確認・編集ができるようになります（自動保存）。
+                    </p>
+                    <div className="inline-flex flex-wrap items-center justify-center gap-2.5 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 text-xs font-bold mb-5 shadow-2xs">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-amber-950">
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 accent-amber-600"
+                          checked={false}
+                          onChange={(e) =>
+                            handleChangeStaffMealConfig(myStaff, { enabled: e.target.checked })
+                          }
+                        />
+                        <span>注文</span>
+                      </label>
+                      <span className="text-amber-400 select-none">：</span>
+                      <label className="inline-flex items-center gap-1 cursor-pointer text-sky-800 opacity-60">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-sky-600"
+                          checked={myMc.lunch}
+                          onChange={(e) =>
+                            handleChangeStaffMealConfig(myStaff, { lunch: e.target.checked })
+                          }
+                        />
+                        <span>昼</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1 cursor-pointer text-indigo-800 opacity-60">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-indigo-600"
+                          checked={myMc.dinner}
+                          onChange={(e) =>
+                            handleChangeStaffMealConfig(myStaff, { dinner: e.target.checked })
+                          }
+                        />
+                        <span>夜</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1 cursor-pointer text-amber-800 opacity-60">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-amber-500"
+                          checked={myMc.kikuri}
+                          onChange={(e) =>
+                            handleChangeStaffMealConfig(myStaff, { kikuri: e.target.checked })
+                          }
+                        />
+                        <span>木クリ</span>
+                      </label>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('all')}
+                      className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                    >
+                      <Users size={14} />
+                      <span>全体食事表を見る</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* サマリーカード */}
+                    <div className="px-3 sm:px-5 py-3 bg-white border-b shrink-0 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-extrabold text-gray-800">
+                            {myStaff.name}
+                          </span>
+                          {/* 自分の基本注文チェック設定（本人変更可・自動保存） */}
+                          <div className="inline-flex flex-wrap items-center gap-2 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1 text-xs font-bold">
+                            <label className="inline-flex items-center gap-1 cursor-pointer text-amber-950">
+                              <input
+                                type="checkbox"
+                                className="w-3.5 h-3.5 accent-amber-600"
+                                checked={myMc.enabled}
+                                onChange={(e) =>
+                                  handleChangeStaffMealConfig(myStaff, { enabled: e.target.checked })
+                                }
+                              />
+                              <span>注文</span>
+                            </label>
+                            <span className="text-amber-400 select-none">：</span>
+                            <label className="inline-flex items-center gap-1 cursor-pointer text-sky-800">
+                              <input
+                                type="checkbox"
+                                className="w-3.5 h-3.5 accent-sky-600"
+                                checked={myMc.lunch}
+                                onChange={(e) =>
+                                  handleChangeStaffMealConfig(myStaff, { lunch: e.target.checked })
+                                }
+                              />
+                              <span>昼</span>
+                            </label>
+                            <label className="inline-flex items-center gap-1 cursor-pointer text-indigo-800">
+                              <input
+                                type="checkbox"
+                                className="w-3.5 h-3.5 accent-indigo-600"
+                                checked={myMc.dinner}
+                                onChange={(e) =>
+                                  handleChangeStaffMealConfig(myStaff, { dinner: e.target.checked })
+                                }
+                              />
+                              <span>夜</span>
+                            </label>
+                            <label className="inline-flex items-center gap-1 cursor-pointer text-amber-800">
+                              <input
+                                type="checkbox"
+                                className="w-3.5 h-3.5 accent-amber-500"
+                                checked={myMc.kikuri}
+                                onChange={(e) =>
+                                  handleChangeStaffMealConfig(myStaff, { kikuri: e.target.checked })
+                                }
+                              />
+                              <span>木クリ</span>
+                            </label>
+                          </div>
+                        </div>
+                        {myMonthlySummary?.overrideCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleResetAllMyOverrides}
+                            className="text-[11px] font-bold text-orange-700 hover:text-orange-900 bg-orange-50 hover:bg-orange-100 border border-orange-200 px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
+                          >
+                            <RotateCcw size={12} />
+                            <span>手動変更({myMonthlySummary.overrideCount}件)を全て自動に戻す</span>
+                          </button>
+                        )}
+                      </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-3 py-1.5">
-                        <div className="text-[10px] font-bold text-blue-700">昼 ○（本院）</div>
-                        <div className="text-base font-extrabold text-blue-900">
-                          {myMonthlySummary?.lunchKimitsu || 0}
-                          <span className="text-xs font-bold ml-0.5">食</span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-3 py-1.5">
+                          <div className="text-[10px] font-bold text-blue-700">昼 ○</div>
+                          <div className="text-base font-extrabold text-blue-900">
+                            {myMonthlySummary?.lunchKimitsu || 0}
+                            <span className="text-xs font-bold ml-0.5">食</span>
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-amber-50/70 border border-amber-200 px-3 py-1.5">
+                          <div className="text-[10px] font-bold text-amber-700">昼 ◎</div>
+                          <div className="text-base font-extrabold text-amber-900">
+                            {myMonthlySummary?.lunchKikuri || 0}
+                            <span className="text-xs font-bold ml-0.5">食</span>
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-indigo-50/70 border border-indigo-200 px-3 py-1.5">
+                          <div className="text-[10px] font-bold text-indigo-700">夕 ○</div>
+                          <div className="text-base font-extrabold text-indigo-900">
+                            {myMonthlySummary?.dinnerKimitsu || 0}
+                            <span className="text-xs font-bold ml-0.5">食</span>
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-gray-100 border border-gray-300 px-3 py-1.5">
+                          <div className="text-[10px] font-bold text-gray-600">当月合計</div>
+                          <div className="text-base font-extrabold text-gray-900">
+                            {myMonthlySummary?.totalMeals || 0}
+                            <span className="text-xs font-bold ml-0.5">食</span>
+                          </div>
                         </div>
                       </div>
-                      <div className="rounded-lg bg-amber-50/70 border border-amber-200 px-3 py-1.5">
-                        <div className="text-[10px] font-bold text-amber-700">昼 ◎（木クリ）</div>
-                        <div className="text-base font-extrabold text-amber-900">
-                          {myMonthlySummary?.lunchKikuri || 0}
-                          <span className="text-xs font-bold ml-0.5">食</span>
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-indigo-50/70 border border-indigo-200 px-3 py-1.5">
-                        <div className="text-[10px] font-bold text-indigo-700">夕 ○（本院）</div>
-                        <div className="text-base font-extrabold text-indigo-900">
-                          {myMonthlySummary?.dinnerKimitsu || 0}
-                          <span className="text-xs font-bold ml-0.5">食</span>
-                        </div>
-                      </div>
-                      <div className="rounded-lg bg-gray-100 border border-gray-300 px-3 py-1.5">
-                        <div className="text-[10px] font-bold text-gray-600">当月合計</div>
-                        <div className="text-base font-extrabold text-gray-900">
-                          {myMonthlySummary?.totalMeals || 0}
-                          <span className="text-xs font-bold ml-0.5">食</span>
-                        </div>
-                      </div>
-                    </div>
 
                     {/* 期間フィルタ＋案内 */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -1223,8 +1343,8 @@ const MealScheduleModal = ({
                                     }
                                     title={
                                       item.lunch === MEAL_MARK_KIKURI
-                                        ? '本院(○)へ切替'
-                                        : '木クリ(◎)へ切替'
+                                        ? '○ へ切替'
+                                        : '◎ へ切替'
                                     }
                                     className="px-1.5 py-1 rounded border border-gray-200 bg-gray-50 hover:bg-amber-50 text-[10px] font-bold text-gray-600"
                                   >
@@ -1283,7 +1403,8 @@ const MealScheduleModal = ({
                 </>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* ==================== タブ3: 食事設定（管理者専用） ==================== */}
           {activeTab === 'settings' && isEditable && (
@@ -1559,7 +1680,7 @@ const MealScheduleModal = ({
                   <div className="max-w-4xl mx-auto space-y-4">
                     <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs text-amber-900">
-                        各シフトが入ったときに自動で反映される <strong>昼（なし / ○本院 / ◎木クリ）</strong>・<strong>夕（なし / ○本院）</strong> を設定します。
+                        各シフトが入ったときに自動で反映される <strong>昼（なし / ○ / ◎）</strong>・<strong>夕（なし / ○）</strong> を設定します。
                       </p>
                       {customRuleCount > 0 && (
                         <button
@@ -1635,8 +1756,8 @@ const MealScheduleModal = ({
                                     </span>
                                     {[
                                       { val: '', label: 'なし', active: 'bg-gray-600 text-white border-gray-600' },
-                                      { val: MEAL_MARK_KIMIZU, label: '○ 本院', active: 'bg-blue-600 text-white border-blue-600' },
-                                      { val: MEAL_MARK_KIKURI, label: '◎ 木クリ', active: 'bg-amber-500 text-white border-amber-500' },
+                                      { val: MEAL_MARK_KIMIZU, label: '○', active: 'bg-blue-600 text-white border-blue-600' },
+                                      { val: MEAL_MARK_KIKURI, label: '◎', active: 'bg-amber-500 text-white border-amber-500' },
                                     ].map((opt) => (
                                       <button
                                         key={opt.val || 'none'}
@@ -1644,7 +1765,7 @@ const MealScheduleModal = ({
                                         onClick={() =>
                                           handleChangeShiftMealRule(sh.code, 'lunch', opt.val)
                                         }
-                                        className={`px-2 py-1 rounded text-[11px] font-bold border transition ${
+                                        className={`min-w-[34px] px-2 py-1 rounded text-[11px] font-bold border transition ${
                                           resolved.lunch === opt.val
                                             ? opt.active
                                             : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'
@@ -1662,7 +1783,7 @@ const MealScheduleModal = ({
                                     </span>
                                     {[
                                       { val: '', label: 'なし', active: 'bg-gray-600 text-white border-gray-600' },
-                                      { val: MEAL_MARK_KIMIZU, label: '○ 本院', active: 'bg-indigo-600 text-white border-indigo-600' },
+                                      { val: MEAL_MARK_KIMIZU, label: '○', active: 'bg-indigo-600 text-white border-indigo-600' },
                                     ].map((opt) => (
                                       <button
                                         key={opt.val || 'none'}
@@ -1670,7 +1791,7 @@ const MealScheduleModal = ({
                                         onClick={() =>
                                           handleChangeShiftMealRule(sh.code, 'dinner', opt.val)
                                         }
-                                        className={`px-2 py-1 rounded text-[11px] font-bold border transition ${
+                                        className={`min-w-[34px] px-2 py-1 rounded text-[11px] font-bold border transition ${
                                           resolved.dinner === opt.val
                                             ? opt.active
                                             : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'

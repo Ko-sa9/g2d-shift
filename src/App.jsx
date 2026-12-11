@@ -4713,9 +4713,10 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     setShowSettingsModal(false);
   };
 
-  // 食事表モーダルからの職員食事設定（注文/昼/夜/木クリ）更新（職員設定と自動連動・即時保存）
+  // 食事表モーダルからの職員食事設定（注文/昼/夜/木クリ）更新（管理者または本人のみ・職員設定と自動連動）
   const handleUpdateStaffMealConfig = (staffId, nextMealConfig) => {
-    if (!isMasterAdmin || !staffId) return;
+    const canEdit = isMasterAdmin || (appUser?.id && appUser.id === staffId);
+    if (!canEdit || !staffId) return;
     const normalized = normalizeMealConfig(nextMealConfig);
     const nextList = staffList.map((s) => (s.id === staffId ? { ...s, mealConfig: normalized } : s));
     setStaffList(nextList);

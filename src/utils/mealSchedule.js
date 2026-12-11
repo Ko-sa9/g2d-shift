@@ -69,18 +69,20 @@ export const normalizeMealMark = (value, slot = 'lunch') => {
   return '';
 };
 
-const resolveCatKind = (catDef) => {
+export const resolveMealCategoryKind = (catDef) => {
   if (!catDef) return 'basic';
-  if (catDef.kind) return catDef.kind;
   const id = String(catDef.id || '').toLowerCase();
   const label = String(catDef.label || '');
-  if (id === 'off' || label.includes('休')) return 'off';
-  if (id === 'req' || label.includes('希望')) return 'req';
-  if (id === 'role' || label.includes('役割')) return 'role';
+  if (catDef.kind === 'off' || id === 'off' || label.includes('休')) return 'off';
+  if (catDef.kind === 'req' || id === 'req' || label.includes('希望')) return 'req';
+  if (catDef.kind === 'role' || id === 'role' || label.includes('役割')) return 'role';
+  if (catDef.kind) return catDef.kind;
   if (id === 'me' || label.includes('ME')) return 'me';
   if (id === 'basic' || label.includes('その他')) return 'basic';
   return 'facility';
 };
+
+const resolveCatKind = resolveMealCategoryKind;
 
 export const isKikuriCategory = (catDef) => {
   if (!catDef) return false;
