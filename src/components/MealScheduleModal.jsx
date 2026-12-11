@@ -356,19 +356,21 @@ const MealScheduleModal = ({
     [isEditable, myStaff, overrides, persistStaffOverrides]
   );
 
-  // 個人画面で昼の ○ ↔ ◎ を明示的に切り替える
-  const handleTogglePersonalLunchLocation = useCallback(
-    (staff, day, cell) => {
+  // 個人画面でのタップスイッチ操作（昼: ○/◎のトグル＆切替、夜: ○のON/OFF）
+  const handleTogglePersonalMark = useCallback(
+    (staff, day, slot, targetMark, cell) => {
       if (!staff) return;
-      const targetMark = cell.lunch === MEAL_MARK_KIKURI ? MEAL_MARK_KIMIZU : MEAL_MARK_KIKURI;
-      const nextOverrideVal = targetMark === cell.autoLunch ? undefined : targetMark;
+      const currentMark = slot === 'lunch' ? cell.lunch : cell.dinner;
+      const autoMark = slot === 'lunch' ? cell.autoLunch : cell.autoDinner;
+      const nextVal = currentMark === targetMark ? '' : targetMark;
+      const nextOverrideVal = nextVal === autoMark ? undefined : nextVal;
       const nextStaffOverrides = applyStaffMealOverride(
         overrides?.[staff.id] || {},
         day,
-        'lunch',
+        slot,
         nextOverrideVal
       );
-      persistStaffOverrides(staff.id, nextStaffOverrides, `${staff.id}_${day}_lunch`);
+      persistStaffOverrides(staff.id, nextStaffOverrides, `${staff.id}_${day}_${slot}`);
     },
     [overrides, persistStaffOverrides]
   );
@@ -716,9 +718,6 @@ const MealScheduleModal = ({
                       {b.label}
                     </button>
                   ))}
-                  <span className="text-[11px] text-gray-500 ml-1 hidden md:inline">
-                    {activeBlock?.fullRangeLabel}
-                  </span>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -738,17 +737,12 @@ const MealScheduleModal = ({
                     {copiedBlockId === activeBlock?.id ? (
                       <>
                         <Check size={14} />
-                        <span>コピーしました！</span>
+                        <span>コピーしました</span>
                       </>
                     ) : (
                       <>
                         <Copy size={14} />
-                        <span>○/◎データをコピー</span>
-                        {orderedMealStaff.length > 0 && activeBlock && (
-                          <span className="text-[10px] font-semibold opacity-80 hidden sm:inline">
-                            ({orderedMealStaff.length}名×{activeBlock.days.length * 2}列)
-                          </span>
-                        )}
+                        <span>コピー</span>
                       </>
                     )}
                   </button>
@@ -1192,37 +1186,6 @@ const MealScheduleModal = ({
                         )}
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-3 py-1.5">
-                          <div className="text-[10px] font-bold text-blue-700">昼 ○</div>
-                          <div className="text-base font-extrabold text-blue-900">
-                            {myMonthlySummary?.lunchKimitsu || 0}
-                            <span className="text-xs font-bold ml-0.5">食</span>
-                          </div>
-                        </div>
-                        <div className="rounded-lg bg-amber-50/70 border border-amber-200 px-3 py-1.5">
-                          <div className="text-[10px] font-bold text-amber-700">昼 ◎</div>
-                          <div className="text-base font-extrabold text-amber-900">
-                            {myMonthlySummary?.lunchKikuri || 0}
-                            <span className="text-xs font-bold ml-0.5">食</span>
-                          </div>
-                        </div>
-                        <div className="rounded-lg bg-indigo-50/70 border border-indigo-200 px-3 py-1.5">
-                          <div className="text-[10px] font-bold text-indigo-700">夕 ○</div>
-                          <div className="text-base font-extrabold text-indigo-900">
-                            {myMonthlySummary?.dinnerKimitsu || 0}
-                            <span className="text-xs font-bold ml-0.5">食</span>
-                          </div>
-                        </div>
-                        <div className="rounded-lg bg-gray-100 border border-gray-300 px-3 py-1.5">
-                          <div className="text-[10px] font-bold text-gray-600">当月合計</div>
-                          <div className="text-base font-extrabold text-gray-900">
-                            {myMonthlySummary?.totalMeals || 0}
-                            <span className="text-xs font-bold ml-0.5">食</span>
-                          </div>
-                        </div>
-                      </div>
-
                     {/* 期間フィルタ＋案内 */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <div className="flex flex-wrap items-center gap-1">
@@ -1253,151 +1216,174 @@ const MealScheduleModal = ({
                         ))}
                       </div>
                       <p className="text-[11px] text-gray-500">
-                        ※「昼」「夕」ボタンをタップするだけで不要な日のキャンセル・追加ができます（自動保存）
+                        ※○ / ◎ をタップして切替・解除（自動保存）
                       </p>
                     </div>
                   </div>
 
                   {/* 日別リスト */}
                   <div className="flex-1 overflow-y-auto p-2.5 sm:p-4">
-                    <div className="max-w-3xl mx-auto bg-white border border-gray-200 rounded-xl shadow-xs divide-y divide-gray-100 overflow-hidden">
-                      {filteredPersonalItems.map((item) => {
-                        const isSun = item.weekday === 0;
-                        const isSat = item.weekday === 6;
-                        const isHol = checkIsHoliday(item.day);
-                        const dayColor =
-                          isSun || isHol
-                            ? 'text-red-600'
-                            : isSat
-                              ? 'text-blue-600'
-                              : 'text-gray-800';
-                        const shiftDef = item.shiftCode ? shiftDefs[item.shiftCode] : null;
-                        const shiftLabel = shiftDef?.label || item.shiftCode || '―';
-                        const lunchKey = `${myStaff.id}_${item.day}_lunch`;
-                        const dinnerKey = `${myStaff.id}_${item.day}_dinner`;
+                    <div className="max-w-xl mx-auto bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
+                      {/* 列見出し（昼 / 夜） */}
+                      <div className="sticky top-0 z-10 px-3 sm:px-4 py-1.5 bg-gray-50 border-b border-gray-200 flex items-center justify-between gap-2 text-[11px] font-extrabold text-gray-600">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-16 shrink-0">日付</span>
+                          <span>シフト</span>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="w-[74px] text-center">昼</span>
+                          <span className="w-[38px] text-center">夜</span>
+                          <span className="w-[24px]" />
+                        </div>
+                      </div>
 
-                        return (
-                          <div
-                            key={item.day}
-                            className={`px-3 sm:px-4 py-2 flex items-center justify-between gap-2 ${
-                              isSun || isHol ? 'bg-red-50/25' : ''
-                            }`}
-                          >
-                            {/* 日付＋シフト */}
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className={`w-16 shrink-0 font-extrabold text-xs sm:text-sm ${dayColor}`}>
-                                {viewMonth}/{item.day}
-                                <span className="text-[11px] ml-0.5 font-bold">
-                                  ({WEEKDAY_LABELS[item.weekday]})
-                                </span>
-                              </div>
-                              <span
-                                className={`px-2 py-0.5 rounded text-xs font-bold border min-w-[44px] text-center truncate ${
-                                  item.shiftCode
-                                    ? 'bg-gray-50 border-gray-200 ' + (shiftDef?.text || 'text-gray-800')
-                                    : 'bg-gray-50/60 border-gray-100 text-gray-400'
-                                }`}
-                              >
-                                {shiftLabel}
-                              </span>
-                            </div>
+                      <div className="divide-y divide-gray-100">
+                        {filteredPersonalItems.map((item) => {
+                          const isSun = item.weekday === 0;
+                          const isSat = item.weekday === 6;
+                          const isHol = checkIsHoliday(item.day);
+                          const dayColor =
+                            isSun || isHol
+                              ? 'text-red-600'
+                              : isSat
+                                ? 'text-blue-600'
+                                : 'text-gray-800';
+                          const shiftDef = item.shiftCode ? shiftDefs[item.shiftCode] : null;
+                          const shiftLabel = shiftDef?.label || item.shiftCode || '―';
+                          const lunchKey = `${myStaff.id}_${item.day}_lunch`;
+                          const dinnerKey = `${myStaff.id}_${item.day}_dinner`;
 
-                            {/* 昼・夕トグル操作 */}
-                            <div className="flex items-center gap-2 shrink-0">
-                              {/* 昼 */}
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={savingCellKey === lunchKey}
-                                  onClick={() =>
-                                    handleGridCellClick(myStaff, item.day, 'lunch', item, 'personal')
-                                  }
-                                  className={`relative min-w-[74px] sm:min-w-[84px] px-2.5 py-1.5 rounded-lg text-xs font-extrabold border transition flex items-center justify-center gap-1 ${
-                                    item.lunch === MEAL_MARK_KIMIZU
-                                      ? 'bg-blue-600 text-white border-blue-600 shadow-2xs hover:bg-blue-700'
-                                      : item.lunch === MEAL_MARK_KIKURI
-                                        ? 'bg-amber-500 text-white border-amber-500 shadow-2xs hover:bg-amber-600'
-                                        : 'bg-white text-gray-400 border-gray-200 hover:border-blue-300 hover:text-blue-600'
+                          return (
+                            <div
+                              key={item.day}
+                              className={`px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 ${
+                                isSun || isHol ? 'bg-red-50/25' : ''
+                              }`}
+                            >
+                              {/* 日付＋シフト */}
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className={`w-16 shrink-0 font-extrabold text-xs sm:text-sm ${dayColor}`}>
+                                  {viewMonth}/{item.day}
+                                  <span className="text-[11px] ml-0.5 font-bold">
+                                    ({WEEKDAY_LABELS[item.weekday]})
+                                  </span>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-xs font-bold border min-w-[44px] text-center truncate ${
+                                    item.shiftCode
+                                      ? 'bg-gray-50 border-gray-200 ' + (shiftDef?.text || 'text-gray-800')
+                                      : 'bg-gray-50/60 border-gray-100 text-gray-400'
                                   }`}
                                 >
-                                  <span>昼</span>
-                                  <span>
-                                    {item.lunch === MEAL_MARK_KIMIZU
-                                      ? '○'
-                                      : item.lunch === MEAL_MARK_KIKURI
-                                        ? '◎'
-                                        : 'なし'}
-                                  </span>
+                                  {shiftLabel}
+                                </span>
+                              </div>
+
+                              {/* 昼（○ / ◎ スイッチ）・夜（○ トグル） */}
+                              <div className="flex items-center gap-3 shrink-0">
+                                {/* 昼列: ○ / ◎ */}
+                                <div className="relative flex items-center justify-center gap-1.5 w-[74px]">
+                                  <button
+                                    type="button"
+                                    disabled={savingCellKey === lunchKey}
+                                    onClick={() =>
+                                      handleTogglePersonalMark(
+                                        myStaff,
+                                        item.day,
+                                        'lunch',
+                                        MEAL_MARK_KIMIZU,
+                                        item
+                                      )
+                                    }
+                                    className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                      item.lunch === MEAL_MARK_KIMIZU
+                                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs hover:bg-blue-700'
+                                        : 'bg-white text-gray-300 border-gray-200 hover:border-blue-300 hover:text-blue-600'
+                                    }`}
+                                  >
+                                    ○
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingCellKey === lunchKey}
+                                    onClick={() =>
+                                      handleTogglePersonalMark(
+                                        myStaff,
+                                        item.day,
+                                        'lunch',
+                                        MEAL_MARK_KIKURI,
+                                        item
+                                      )
+                                    }
+                                    className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                      item.lunch === MEAL_MARK_KIKURI
+                                        ? 'bg-amber-500 text-white border-amber-500 shadow-2xs hover:bg-amber-600'
+                                        : 'bg-white text-gray-300 border-gray-200 hover:border-amber-300 hover:text-amber-600'
+                                    }`}
+                                  >
+                                    ◎
+                                  </button>
                                   {item.lunchOverridden && (
                                     <span
-                                      className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-orange-500 border border-white"
+                                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-orange-500 border border-white pointer-events-none"
                                       title="手動変更済"
                                     />
                                   )}
-                                </button>
-                                {item.lunch && (
+                                </div>
+
+                                {/* 夜列: ○ */}
+                                <div className="relative flex items-center justify-center w-[38px]">
                                   <button
                                     type="button"
+                                    disabled={savingCellKey === dinnerKey}
                                     onClick={() =>
-                                      handleTogglePersonalLunchLocation(myStaff, item.day, item)
+                                      handleTogglePersonalMark(
+                                        myStaff,
+                                        item.day,
+                                        'dinner',
+                                        MEAL_MARK_KIMIZU,
+                                        item
+                                      )
                                     }
-                                    title={
-                                      item.lunch === MEAL_MARK_KIKURI
-                                        ? '○ へ切替'
-                                        : '◎ へ切替'
-                                    }
-                                    className="px-1.5 py-1 rounded border border-gray-200 bg-gray-50 hover:bg-amber-50 text-[10px] font-bold text-gray-600"
+                                    className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                      item.dinner === MEAL_MARK_KIMIZU
+                                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs hover:bg-indigo-700'
+                                        : 'bg-white text-gray-300 border-gray-200 hover:border-indigo-300 hover:text-indigo-600'
+                                    }`}
                                   >
-                                    {item.lunch === MEAL_MARK_KIKURI ? '→○' : '→◎'}
+                                    ○
                                   </button>
+                                  {item.dinnerOverridden && (
+                                    <span
+                                      className="absolute -top-0.5 right-0 w-2 h-2 rounded-full bg-orange-500 border border-white pointer-events-none"
+                                      title="手動変更済"
+                                    />
+                                  )}
+                                </div>
+
+                                {/* この日の手動変更リセット */}
+                                {item.lunchOverridden || item.dinnerOverridden ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      let nextOv = overrides?.[myStaff.id] || {};
+                                      nextOv = applyStaffMealOverride(nextOv, item.day, 'lunch', undefined);
+                                      nextOv = applyStaffMealOverride(nextOv, item.day, 'dinner', undefined);
+                                      persistStaffOverrides(myStaff.id, nextOv);
+                                    }}
+                                    className="w-[24px] h-7 flex items-center justify-center rounded-md text-orange-600 hover:bg-orange-50 transition"
+                                    title="この日をシフト自動反映に戻す"
+                                  >
+                                    <RotateCcw size={13} />
+                                  </button>
+                                ) : (
+                                  <div className="w-[24px]" />
                                 )}
                               </div>
-
-                              {/* 夕 */}
-                              <button
-                                type="button"
-                                disabled={savingCellKey === dinnerKey}
-                                onClick={() =>
-                                  handleGridCellClick(myStaff, item.day, 'dinner', item, 'personal')
-                                }
-                                className={`relative min-w-[70px] sm:min-w-[78px] px-2.5 py-1.5 rounded-lg text-xs font-extrabold border transition flex items-center justify-center gap-1 ${
-                                  item.dinner === MEAL_MARK_KIMIZU
-                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs hover:bg-indigo-700'
-                                    : 'bg-white text-gray-400 border-gray-200 hover:border-indigo-300 hover:text-indigo-600'
-                                }`}
-                              >
-                                <span>夕</span>
-                                <span>{item.dinner === MEAL_MARK_KIMIZU ? '○' : 'なし'}</span>
-                                {item.dinnerOverridden && (
-                                  <span
-                                    className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-orange-500 border border-white"
-                                    title="手動変更済"
-                                  />
-                                )}
-                              </button>
-
-                              {/* この日の手動変更リセット */}
-                              {(item.lunchOverridden || item.dinnerOverridden) ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    let nextOv = overrides?.[myStaff.id] || {};
-                                    nextOv = applyStaffMealOverride(nextOv, item.day, 'lunch', undefined);
-                                    nextOv = applyStaffMealOverride(nextOv, item.day, 'dinner', undefined);
-                                    persistStaffOverrides(myStaff.id, nextOv);
-                                  }}
-                                  className="p-1.5 rounded-md text-orange-600 hover:bg-orange-50 transition"
-                                  title="この日をシフト自動反映に戻す"
-                                >
-                                  <RotateCcw size={13} />
-                                </button>
-                              ) : (
-                                <div className="w-[25px]" />
-                              )}
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 </>
@@ -1677,10 +1663,10 @@ const MealScheduleModal = ({
               {/* サブタブB: 対象シフト設定 */}
               {settingsSubTab === 'shifts' && (
                 <div className="flex-1 overflow-y-auto p-3 sm:p-5">
-                  <div className="max-w-4xl mx-auto space-y-4">
+                  <div className="max-w-3xl mx-auto space-y-3">
                     <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs text-amber-900">
-                        各シフトが入ったときに自動で反映される <strong>昼（なし / ○ / ◎）</strong>・<strong>夕（なし / ○）</strong> を設定します。
+                        各シフトの自動反映を <strong>○ / ◎</strong> のタップで切替・解除します（昼は ○/◎ スイッチ、夜は ○ で有効化）。
                       </p>
                       {customRuleCount > 0 && (
                         <button
@@ -1694,12 +1680,22 @@ const MealScheduleModal = ({
                       )}
                     </div>
 
+                    {/* 共通の列見出し（昼 / 夜） */}
+                    <div className="sticky top-0 z-10 bg-gray-100/95 backdrop-blur-xs border border-gray-200 rounded-lg px-4 py-1.5 flex items-center justify-between gap-2 text-[11px] font-extrabold text-gray-600 shadow-2xs">
+                      <span>シフト</span>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="w-[74px] text-center">昼</span>
+                        <span className="w-[38px] text-center">夜</span>
+                        <span className="w-[24px]" />
+                      </div>
+                    </div>
+
                     {groupedWorkShifts.map(({ category, shifts }) => (
                       <div
                         key={category.id}
                         className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden"
                       >
-                        <div className="px-4 py-2 bg-gray-50 border-b border-gray-200 flex items-center gap-2">
+                        <div className="px-4 py-1.5 bg-gray-50 border-b border-gray-200 flex items-center gap-2">
                           <span
                             className={`px-2 py-0.5 rounded text-xs font-bold ${
                               category.color || 'bg-gray-100 text-gray-800'
@@ -1723,17 +1719,17 @@ const MealScheduleModal = ({
                             return (
                               <div
                                 key={sh.code}
-                                className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-gray-50/70"
+                                className="px-4 py-1.5 flex items-center justify-between gap-2 hover:bg-gray-50/70"
                               >
-                                <div className="flex items-center gap-2.5 min-w-[160px]">
+                                <div className="flex items-center gap-2 min-w-0">
                                   <span
-                                    className={`inline-flex items-center justify-center min-w-[44px] px-2 py-0.5 rounded border border-gray-200 bg-white font-extrabold text-xs ${
+                                    className={`inline-flex items-center justify-center min-w-[44px] px-2 py-0.5 rounded border border-gray-200 bg-white font-extrabold text-xs shrink-0 ${
                                       sh.text || 'text-gray-800'
                                     }`}
                                   >
                                     {sh.label || sh.code}
                                   </span>
-                                  <div className="text-[11px] text-gray-500">
+                                  <div className="text-[11px] text-gray-500 truncate">
                                     <span className="font-mono text-gray-700 font-bold">
                                       {sh.code}
                                     </span>
@@ -1742,64 +1738,70 @@ const MealScheduleModal = ({
                                     )}
                                   </div>
                                   {resolved.isCustom && (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-orange-100 text-orange-800">
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 shrink-0">
                                       変更済
                                     </span>
                                   )}
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-3">
-                                  {/* 昼設定 */}
-                                  <div className="flex items-center gap-1">
-                                    <span className="text-[11px] font-bold text-gray-500 mr-0.5">
-                                      昼:
-                                    </span>
-                                    {[
-                                      { val: '', label: 'なし', active: 'bg-gray-600 text-white border-gray-600' },
-                                      { val: MEAL_MARK_KIMIZU, label: '○', active: 'bg-blue-600 text-white border-blue-600' },
-                                      { val: MEAL_MARK_KIKURI, label: '◎', active: 'bg-amber-500 text-white border-amber-500' },
-                                    ].map((opt) => (
-                                      <button
-                                        key={opt.val || 'none'}
-                                        type="button"
-                                        onClick={() =>
-                                          handleChangeShiftMealRule(sh.code, 'lunch', opt.val)
-                                        }
-                                        className={`min-w-[34px] px-2 py-1 rounded text-[11px] font-bold border transition ${
-                                          resolved.lunch === opt.val
-                                            ? opt.active
-                                            : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'
-                                        }`}
-                                      >
-                                        {opt.label}
-                                      </button>
-                                    ))}
+                                <div className="flex items-center gap-3 shrink-0">
+                                  {/* 昼列: ○ / ◎ スイッチ */}
+                                  <div className="flex items-center justify-center gap-1.5 w-[74px]">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleChangeShiftMealRule(
+                                          sh.code,
+                                          'lunch',
+                                          resolved.lunch === MEAL_MARK_KIMIZU ? '' : MEAL_MARK_KIMIZU
+                                        )
+                                      }
+                                      className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                        resolved.lunch === MEAL_MARK_KIMIZU
+                                          ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                                          : 'bg-white text-gray-300 border-gray-200 hover:border-blue-300 hover:text-blue-600'
+                                      }`}
+                                    >
+                                      ○
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleChangeShiftMealRule(
+                                          sh.code,
+                                          'lunch',
+                                          resolved.lunch === MEAL_MARK_KIKURI ? '' : MEAL_MARK_KIKURI
+                                        )
+                                      }
+                                      className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                        resolved.lunch === MEAL_MARK_KIKURI
+                                          ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                                          : 'bg-white text-gray-300 border-gray-200 hover:border-amber-300 hover:text-amber-600'
+                                      }`}
+                                    >
+                                      ◎
+                                    </button>
                                   </div>
 
-                                  {/* 夕設定 */}
-                                  <div className="flex items-center gap-1">
-                                    <span className="text-[11px] font-bold text-gray-500 mr-0.5">
-                                      夕:
-                                    </span>
-                                    {[
-                                      { val: '', label: 'なし', active: 'bg-gray-600 text-white border-gray-600' },
-                                      { val: MEAL_MARK_KIMIZU, label: '○', active: 'bg-indigo-600 text-white border-indigo-600' },
-                                    ].map((opt) => (
-                                      <button
-                                        key={opt.val || 'none'}
-                                        type="button"
-                                        onClick={() =>
-                                          handleChangeShiftMealRule(sh.code, 'dinner', opt.val)
-                                        }
-                                        className={`min-w-[34px] px-2 py-1 rounded text-[11px] font-bold border transition ${
-                                          resolved.dinner === opt.val
-                                            ? opt.active
-                                            : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'
-                                        }`}
-                                      >
-                                        {opt.label}
-                                      </button>
-                                    ))}
+                                  {/* 夜列: ○ トグル */}
+                                  <div className="flex items-center justify-center w-[38px]">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleChangeShiftMealRule(
+                                          sh.code,
+                                          'dinner',
+                                          resolved.dinner === MEAL_MARK_KIMIZU ? '' : MEAL_MARK_KIMIZU
+                                        )
+                                      }
+                                      className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                        resolved.dinner === MEAL_MARK_KIMIZU
+                                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                          : 'bg-white text-gray-300 border-gray-200 hover:border-indigo-300 hover:text-indigo-600'
+                                      }`}
+                                    >
+                                      ○
+                                    </button>
                                   </div>
 
                                   {resolved.isCustom ? (
@@ -1813,13 +1815,13 @@ const MealScheduleModal = ({
                                           shiftMealRules: nextRules,
                                         });
                                       }}
-                                      className="p-1 rounded text-orange-600 hover:bg-orange-50"
+                                      className="w-[24px] h-7 flex items-center justify-center rounded text-orange-600 hover:bg-orange-50"
                                       title="初期ルールに戻す"
                                     >
                                       <RotateCcw size={13} />
                                     </button>
                                   ) : (
-                                    <div className="w-[21px]" />
+                                    <div className="w-[24px]" />
                                   )}
                                 </div>
                               </div>
