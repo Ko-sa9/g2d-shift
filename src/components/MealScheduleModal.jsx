@@ -18,12 +18,12 @@ import {
 } from 'lucide-react';
 import { doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
 import {
-  MEAL_PLAN_OPTIONS,
-  MEAL_PLAN_MAP,
   MEAL_MARK_KIMIZU,
   MEAL_MARK_KIKURI,
   WEEKDAY_LABELS,
-  normalizeMealPlan,
+  resolveStaffMealConfig,
+  formatMealConfigSummary,
+  getMealConfigShortBadges,
   getMealBlocks,
   resolveShiftMealRule,
   getOrderedMealStaff,
@@ -90,7 +90,7 @@ const MealScheduleModal = ({
   isEditable = false,
   db,
   appId,
-  onUpdateStaffMealPlan,
+  onUpdateStaffMealConfig,
   onUpdateMealSettings,
   onNotify,
 }) => {
@@ -214,7 +214,7 @@ const MealScheduleModal = ({
   );
 
   const inactiveMealStaff = useMemo(
-    () => staffList.filter((s) => s && normalizeMealPlan(s.mealPlan) === 'none'),
+    () => staffList.filter((s) => s && !resolveStaffMealConfig(s).enabled),
     [staffList]
   );
 
@@ -449,27 +449,30 @@ const MealScheduleModal = ({
     onNotify?.('食事表の並び順を職員設定の順に戻しました');
   }, [isEditable, mealSettings, onUpdateMealSettings, onNotify]);
 
-  // 職員の食事区分を変更（対象化時は末尾へ追加）
-  const handleChangeStaffMealPlan = useCallback(
-    (staffId, nextPlan) => {
-      if (!isEditable || !onUpdateStaffMealPlan) return;
-      onUpdateStaffMealPlan(staffId, nextPlan);
-      if (onUpdateMealSettings) {
+  // 職員の食事チェック設定（☑️注文 / ☑️昼 / ☑️夜 / ☑️木クリ）を変更
+  const handleChangeStaffMealConfig = useCallback(
+    (staff, patch) => {
+      if (!isEditable || !onUpdateStaffMealConfig || !staff) return;
+      const prevConfig = resolveStaffMealConfig(staff);
+      const nextConfig = { ...prevConfig, ...patch };
+      onUpdateStaffMealConfig(staff.id, nextConfig);
+
+      if (onUpdateMealSettings && Object.prototype.hasOwnProperty.call(patch, 'enabled')) {
         const currentIds = orderedMealStaff.map((s) => s.id);
-        if (nextPlan !== 'none' && !currentIds.includes(staffId)) {
+        if (nextConfig.enabled && !currentIds.includes(staff.id)) {
           onUpdateMealSettings({
             ...mealSettings,
-            staffOrder: [...currentIds, staffId],
+            staffOrder: [...currentIds, staff.id],
           });
-        } else if (nextPlan === 'none' && currentIds.includes(staffId)) {
+        } else if (!nextConfig.enabled && currentIds.includes(staff.id)) {
           onUpdateMealSettings({
             ...mealSettings,
-            staffOrder: currentIds.filter((id) => id !== staffId),
+            staffOrder: currentIds.filter((id) => id !== staff.id),
           });
         }
       }
     },
-    [isEditable, onUpdateStaffMealPlan, onUpdateMealSettings, orderedMealStaff, mealSettings]
+    [isEditable, onUpdateStaffMealConfig, onUpdateMealSettings, orderedMealStaff, mealSettings]
   );
 
   // 対象シフトルールの変更
@@ -762,7 +765,7 @@ const MealScheduleModal = ({
                   </p>
                   <p className="text-xs text-gray-500 mb-4">
                     {isEditable
-                      ? '「食事設定」タブまたは「職員設定」から、食事を注文する職員（昼・夕 / 昼のみ / 夕のみ）を設定してください。'
+                      ? '「食事設定」タブまたは「職員設定」から、食事を注文する職員の「注文」チェックをONにしてください。'
                       : '管理者が対象職員を設定すると、ここに食事表が表示されます。'}
                   </p>
                   {isEditable && (
@@ -835,7 +838,7 @@ const MealScheduleModal = ({
                         {activeBlockSummary.rows.map((row, rowIndex) => {
                           const isMyRow = Boolean(myStaff && myStaff.id === row.staff.id);
                           const canEditRow = isEditable || isMyRow;
-                          const planMeta = MEAL_PLAN_MAP[normalizeMealPlan(row.staff.mealPlan)];
+                          const badges = getMealConfigShortBadges(resolveStaffMealConfig(row.staff));
                           return (
                             <tr
                               key={row.staff.id}
@@ -861,17 +864,16 @@ const MealScheduleModal = ({
                                       {row.staff.name}
                                     </span>
                                   </div>
-                                  <span
-                                    className={`text-[9px] font-bold px-1 py-0.5 rounded shrink-0 ${
-                                      row.staff.mealPlan === 'both'
-                                        ? 'bg-amber-100 text-amber-800'
-                                        : row.staff.mealPlan === 'lunch'
-                                          ? 'bg-sky-100 text-sky-800'
-                                          : 'bg-indigo-100 text-indigo-800'
-                                    }`}
-                                  >
-                                    {planMeta?.shortLabel}
-                                  </span>
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    {badges.map((b) => (
+                                      <span
+                                        key={b.key}
+                                        className={`text-[9px] font-bold px-1 py-0.5 rounded leading-none ${b.cls}`}
+                                      >
+                                        {b.label}
+                                      </span>
+                                    ))}
+                                  </div>
                                 </div>
                               </td>
                               {activeBlock.days.map((d) => {
@@ -1027,14 +1029,14 @@ const MealScheduleModal = ({
           {/* ==================== タブ2: 自分の食事 ==================== */}
           {activeTab === 'personal' && myStaff && (
             <div className="flex-1 flex flex-col overflow-hidden">
-              {normalizeMealPlan(myStaff.mealPlan) === 'none' ? (
+              {!resolveStaffMealConfig(myStaff).enabled ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
                   <AlertCircle size={38} className="text-amber-400 mb-3" />
                   <p className="text-sm font-bold text-gray-800 mb-1">
                     {myStaff.name} さんは現在「食事注文の対象外」になっています
                   </p>
                   <p className="text-xs text-gray-500 mb-4 max-w-md">
-                    食事を注文したい場合は、管理者に職員設定（食事区分）の変更をご依頼ください。全体の食事表の確認・Excel貼り付け用コピーはそのまま利用できます。
+                    食事を注文したい場合は、管理者に食事設定（注文チェック）の変更をご依頼ください。全体の食事表の確認・Excel貼り付け用コピーはそのまま利用できます。
                   </p>
                   <button
                     type="button"
@@ -1055,7 +1057,7 @@ const MealScheduleModal = ({
                           {myStaff.name}
                         </span>
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
-                          注文設定：{MEAL_PLAN_MAP[normalizeMealPlan(myStaff.mealPlan)]?.label}
+                          注文設定：{formatMealConfigSummary(resolveStaffMealConfig(myStaff))}
                         </span>
                       </div>
                       {myMonthlySummary?.overrideCount > 0 && (
@@ -1326,7 +1328,7 @@ const MealScheduleModal = ({
               {/* サブタブA: 対象職員・並び順 */}
               {settingsSubTab === 'staff' && (
                 <div className="flex-1 overflow-y-auto p-3 sm:p-5">
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 max-w-5xl mx-auto">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 max-w-6xl mx-auto">
                     {/* 左: 対象職員（並び替え可能） */}
                     <div className="bg-white border border-amber-200 rounded-xl shadow-xs flex flex-col overflow-hidden">
                       <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
@@ -1335,7 +1337,7 @@ const MealScheduleModal = ({
                             食事表に載せる職員（専用並び順）
                           </h3>
                           <p className="text-[11px] text-amber-800/80">
-                            提出用Excelの氏名順に合わせて上下移動・ドラッグで並べ替えてください
+                            「注文」ONの職員が表示されます。各チェック（昼・夜・木クリ）が入った区分のみ自動注文されます
                           </p>
                         </div>
                         {staffOrder.length > 0 && (
@@ -1352,86 +1354,126 @@ const MealScheduleModal = ({
 
                       {orderedMealStaff.length === 0 ? (
                         <div className="p-6 text-center text-xs text-gray-400">
-                          右側の「対象外の職員」から食事区分（昼・夕 / 昼のみ / 夕のみ）を選んで追加してください。
+                          右側の「対象外の職員」で「注文」にチェックを入れると、こちらへ移行します。
                         </div>
                       ) : (
-                        <div className="divide-y divide-gray-100 max-h-[60vh] overflow-y-auto">
-                          {orderedMealStaff.map((staff, idx) => (
-                            <div
-                              key={staff.id}
-                              draggable
-                              onDragStart={() => setDragStaffId(staff.id)}
-                              onDragOver={(e) => e.preventDefault()}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                handleDropMealStaff(dragStaffId, staff.id);
-                                setDragStaffId(null);
-                              }}
-                              onDragEnd={() => setDragStaffId(null)}
-                              className={`px-3 py-2 flex items-center justify-between gap-2 hover:bg-amber-50/40 cursor-grab active:cursor-grabbing ${
-                                dragStaffId === staff.id ? 'opacity-50 bg-amber-50' : ''
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <GripVertical size={14} className="text-gray-400 shrink-0" />
-                                <span className="text-[11px] font-bold text-gray-400 w-5 text-right shrink-0">
-                                  {idx + 1}
-                                </span>
-                                <div className="min-w-0">
-                                  <div className="text-xs font-bold text-gray-800 truncate">
-                                    {staff.name}
+                        <div className="divide-y divide-gray-100 max-h-[62vh] overflow-y-auto">
+                          {orderedMealStaff.map((staff, idx) => {
+                            const mc = resolveStaffMealConfig(staff);
+                            return (
+                              <div
+                                key={staff.id}
+                                draggable
+                                onDragStart={() => setDragStaffId(staff.id)}
+                                onDragOver={(e) => e.preventDefault()}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  handleDropMealStaff(dragStaffId, staff.id);
+                                  setDragStaffId(null);
+                                }}
+                                onDragEnd={() => setDragStaffId(null)}
+                                className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-amber-50/40 cursor-grab active:cursor-grabbing ${
+                                  dragStaffId === staff.id ? 'opacity-50 bg-amber-50' : ''
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <GripVertical size={14} className="text-gray-400 shrink-0" />
+                                  <span className="text-[11px] font-bold text-gray-400 w-5 text-right shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-gray-800 truncate">
+                                      {staff.name}
+                                    </div>
+                                    <div className="text-[10px] text-gray-400">{staff.jobTitle}</div>
                                   </div>
-                                  <div className="text-[10px] text-gray-400">{staff.jobTitle}</div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  <div className="inline-flex flex-wrap items-center gap-2 bg-amber-50/60 border border-amber-200/80 rounded-lg px-2 py-1 text-[11px] font-bold">
+                                    <label className="inline-flex items-center gap-1 cursor-pointer text-amber-950">
+                                      <input
+                                        type="checkbox"
+                                        className="w-3.5 h-3.5 accent-amber-600"
+                                        checked={mc.enabled}
+                                        onChange={(e) =>
+                                          handleChangeStaffMealConfig(staff, { enabled: e.target.checked })
+                                        }
+                                      />
+                                      <span>注文</span>
+                                    </label>
+                                    <span className="text-amber-400 select-none">：</span>
+                                    <label className="inline-flex items-center gap-1 cursor-pointer text-sky-800">
+                                      <input
+                                        type="checkbox"
+                                        className="w-3.5 h-3.5 accent-sky-600"
+                                        checked={mc.lunch}
+                                        onChange={(e) =>
+                                          handleChangeStaffMealConfig(staff, { lunch: e.target.checked })
+                                        }
+                                      />
+                                      <span>昼</span>
+                                    </label>
+                                    <label className="inline-flex items-center gap-1 cursor-pointer text-indigo-800">
+                                      <input
+                                        type="checkbox"
+                                        className="w-3.5 h-3.5 accent-indigo-600"
+                                        checked={mc.dinner}
+                                        onChange={(e) =>
+                                          handleChangeStaffMealConfig(staff, { dinner: e.target.checked })
+                                        }
+                                      />
+                                      <span>夜</span>
+                                    </label>
+                                    <label className="inline-flex items-center gap-1 cursor-pointer text-amber-800">
+                                      <input
+                                        type="checkbox"
+                                        className="w-3.5 h-3.5 accent-amber-500"
+                                        checked={mc.kikuri}
+                                        onChange={(e) =>
+                                          handleChangeStaffMealConfig(staff, { kikuri: e.target.checked })
+                                        }
+                                      />
+                                      <span>木クリ</span>
+                                    </label>
+                                  </div>
+
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() => handleMoveMealStaff(staff.id, 'up')}
+                                      className="p-1 rounded border border-gray-200 hover:bg-gray-100 disabled:opacity-30"
+                                      title="上へ移動"
+                                    >
+                                      <ArrowUp size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === orderedMealStaff.length - 1}
+                                      onClick={() => handleMoveMealStaff(staff.id, 'down')}
+                                      className="p-1 rounded border border-gray-200 hover:bg-gray-100 disabled:opacity-30"
+                                      title="下へ移動"
+                                    >
+                                      <ArrowDown size={13} />
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
-
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <select
-                                  value={normalizeMealPlan(staff.mealPlan)}
-                                  onChange={(e) =>
-                                    handleChangeStaffMealPlan(staff.id, e.target.value)
-                                  }
-                                  className="text-xs font-bold border border-gray-300 rounded-md px-2 py-1 bg-white focus:ring-2 focus:ring-amber-300 outline-none"
-                                >
-                                  {MEAL_PLAN_OPTIONS.map((opt) => (
-                                    <option key={opt.value} value={opt.value}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  disabled={idx === 0}
-                                  onClick={() => handleMoveMealStaff(staff.id, 'up')}
-                                  className="p-1 rounded border border-gray-200 hover:bg-gray-100 disabled:opacity-30"
-                                  title="上へ移動"
-                                >
-                                  <ArrowUp size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={idx === orderedMealStaff.length - 1}
-                                  onClick={() => handleMoveMealStaff(staff.id, 'down')}
-                                  className="p-1 rounded border border-gray-200 hover:bg-gray-100 disabled:opacity-30"
-                                  title="下へ移動"
-                                >
-                                  <ArrowDown size={13} />
-                                </button>
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
 
-                    {/* 右: 対象外の職員（追加用） */}
+                    {/* 右: 対象外の職員（注文チェックで左へ移行） */}
                     <div className="bg-white border border-gray-200 rounded-xl shadow-xs flex flex-col overflow-hidden">
                       <div className="px-4 py-2.5 bg-gray-50 border-b border-gray-200">
                         <h3 className="text-xs sm:text-sm font-extrabold text-gray-800">
                           対象外の職員（{inactiveMealStaff.length}名）
                         </h3>
                         <p className="text-[11px] text-gray-500">
-                          ボタンを押すと食事表の対象に追加されます（職員設定とも連動）
+                          「注文」にチェックを入れると左側の食事表対象へ移行します（職員設定とも連動）
                         </p>
                       </div>
 
@@ -1440,43 +1482,70 @@ const MealScheduleModal = ({
                           すべての職員が食事対象になっています。
                         </div>
                       ) : (
-                        <div className="divide-y divide-gray-100 max-h-[60vh] overflow-y-auto">
-                          {inactiveMealStaff.map((staff) => (
-                            <div
-                              key={staff.id}
-                              className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-gray-50"
-                            >
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-gray-700 truncate">
-                                  {staff.name}
+                        <div className="divide-y divide-gray-100 max-h-[62vh] overflow-y-auto">
+                          {inactiveMealStaff.map((staff) => {
+                            const mc = resolveStaffMealConfig(staff);
+                            return (
+                              <div
+                                key={staff.id}
+                                className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-gray-50"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-gray-700 truncate">
+                                    {staff.name}
+                                  </div>
+                                  <div className="text-[10px] text-gray-400">{staff.jobTitle}</div>
                                 </div>
-                                <div className="text-[10px] text-gray-400">{staff.jobTitle}</div>
+                                <div className="inline-flex flex-wrap items-center gap-2 bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-[11px] font-bold shrink-0">
+                                  <label className="inline-flex items-center gap-1 cursor-pointer text-gray-800">
+                                    <input
+                                      type="checkbox"
+                                      className="w-3.5 h-3.5 accent-amber-600"
+                                      checked={false}
+                                      onChange={(e) =>
+                                        handleChangeStaffMealConfig(staff, { enabled: e.target.checked })
+                                      }
+                                    />
+                                    <span>注文</span>
+                                  </label>
+                                  <span className="text-gray-300 select-none">：</span>
+                                  <label className="inline-flex items-center gap-1 cursor-pointer text-gray-500">
+                                    <input
+                                      type="checkbox"
+                                      className="w-3.5 h-3.5 accent-sky-600"
+                                      checked={mc.lunch}
+                                      onChange={(e) =>
+                                        handleChangeStaffMealConfig(staff, { lunch: e.target.checked })
+                                      }
+                                    />
+                                    <span>昼</span>
+                                  </label>
+                                  <label className="inline-flex items-center gap-1 cursor-pointer text-gray-500">
+                                    <input
+                                      type="checkbox"
+                                      className="w-3.5 h-3.5 accent-indigo-600"
+                                      checked={mc.dinner}
+                                      onChange={(e) =>
+                                        handleChangeStaffMealConfig(staff, { dinner: e.target.checked })
+                                      }
+                                    />
+                                    <span>夜</span>
+                                  </label>
+                                  <label className="inline-flex items-center gap-1 cursor-pointer text-gray-500">
+                                    <input
+                                      type="checkbox"
+                                      className="w-3.5 h-3.5 accent-amber-500"
+                                      checked={mc.kikuri}
+                                      onChange={(e) =>
+                                        handleChangeStaffMealConfig(staff, { kikuri: e.target.checked })
+                                      }
+                                    />
+                                    <span>木クリ</span>
+                                  </label>
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleChangeStaffMealPlan(staff.id, 'both')}
-                                  className="px-2 py-1 rounded text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200"
-                                >
-                                  + 昼・夕
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleChangeStaffMealPlan(staff.id, 'lunch')}
-                                  className="px-2 py-1 rounded text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200"
-                                >
-                                  + 昼のみ
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleChangeStaffMealPlan(staff.id, 'dinner')}
-                                  className="px-2 py-1 rounded text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200"
-                                >
-                                  + 夕のみ
-                                </button>
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>

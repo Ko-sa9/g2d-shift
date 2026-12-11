@@ -1,17 +1,10 @@
 // 職員食事表（固定4ブロック・シフト自動反映・日別上書き・Excel貼り付け用TSV生成）ロジック
 
-export const MEAL_PLAN_OPTIONS = [
-  { value: 'none', label: '対象外', shortLabel: 'なし' },
-  { value: 'both', label: '昼・夕', shortLabel: '昼・夕' },
-  { value: 'lunch', label: '昼のみ', shortLabel: '昼' },
-  { value: 'dinner', label: '夕のみ', shortLabel: '夕' },
-];
-
-export const MEAL_PLAN_MAP = {
-  none: { value: 'none', label: '対象外', shortLabel: 'なし' },
-  both: { value: 'both', label: '昼・夕', shortLabel: '昼・夕' },
-  lunch: { value: 'lunch', label: '昼のみ', shortLabel: '昼' },
-  dinner: { value: 'dinner', label: '夕のみ', shortLabel: '夕' },
+export const DEFAULT_MEAL_CONFIG = {
+  enabled: false,
+  lunch: true,
+  dinner: true,
+  kikuri: true,
 };
 
 export const MEAL_MARK_KIMIZU = '○'; // 本院（君津）
@@ -19,9 +12,55 @@ export const MEAL_MARK_KIKURI = '◎'; // 木クリ
 
 export const WEEKDAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'];
 
-export const normalizeMealPlan = (value) => {
-  if (value === 'both' || value === 'lunch' || value === 'dinner') return value;
-  return 'none';
+/**
+ * 職員の食事設定（☑️注文 / ☑️昼 / ☑️夜 / ☑️木クリ）を正規化
+ * 旧形式 mealPlan ('none'|'both'|'lunch'|'dinner') からの後方互換にも対応
+ */
+export const normalizeMealConfig = (mealConfig, legacyMealPlan = null) => {
+  if (mealConfig && typeof mealConfig === 'object') {
+    return {
+      enabled: Boolean(mealConfig.enabled),
+      lunch: mealConfig.lunch !== undefined ? Boolean(mealConfig.lunch) : true,
+      dinner: mealConfig.dinner !== undefined ? Boolean(mealConfig.dinner) : true,
+      kikuri: mealConfig.kikuri !== undefined ? Boolean(mealConfig.kikuri) : true,
+    };
+  }
+  if (legacyMealPlan === 'both') {
+    return { enabled: true, lunch: true, dinner: true, kikuri: true };
+  }
+  if (legacyMealPlan === 'lunch') {
+    return { enabled: true, lunch: true, dinner: false, kikuri: true };
+  }
+  if (legacyMealPlan === 'dinner') {
+    return { enabled: true, lunch: false, dinner: true, kikuri: false };
+  }
+  return { ...DEFAULT_MEAL_CONFIG };
+};
+
+export const resolveStaffMealConfig = (staff) =>
+  normalizeMealConfig(staff?.mealConfig, staff?.mealPlan);
+
+export const formatMealConfigSummary = (mealConfig) => {
+  const mc = normalizeMealConfig(mealConfig);
+  if (!mc.enabled) return '対象外';
+  const parts = [];
+  if (mc.lunch) parts.push('昼');
+  if (mc.dinner) parts.push('夜');
+  if (mc.kikuri) parts.push('木クリ');
+  return parts.length > 0 ? parts.join('・') : '手動のみ';
+};
+
+export const getMealConfigShortBadges = (mealConfig) => {
+  const mc = normalizeMealConfig(mealConfig);
+  if (!mc.enabled) return [];
+  const badges = [];
+  if (mc.lunch) badges.push({ key: 'lunch', label: '昼', cls: 'bg-sky-100 text-sky-800' });
+  if (mc.dinner) badges.push({ key: 'dinner', label: '夜', cls: 'bg-indigo-100 text-indigo-800' });
+  if (mc.kikuri) badges.push({ key: 'kikuri', label: '木', cls: 'bg-amber-100 text-amber-800' });
+  if (badges.length === 0) {
+    badges.push({ key: 'manual', label: '手動', cls: 'bg-gray-100 text-gray-600' });
+  }
+  return badges;
 };
 
 export const normalizeMealMark = (value, slot = 'lunch') => {
@@ -196,11 +235,11 @@ export const resolveShiftMealRule = (
 };
 
 /**
- * 食事対象職員（mealPlan !== 'none'）を食事表専用の並び順（staffOrder）で整列して返す
+ * 食事対象職員（mealConfig.enabled === true）を食事表専用の並び順（staffOrder）で整列して返す
  */
 export const getOrderedMealStaff = (staffList = [], staffOrder = []) => {
   const active = (Array.isArray(staffList) ? staffList : []).filter(
-    (s) => s && normalizeMealPlan(s.mealPlan) !== 'none'
+    (s) => s && resolveStaffMealConfig(s).enabled
   );
   const orderMap = new Map();
   (Array.isArray(staffOrder) ? staffOrder : []).forEach((id, idx) => {
@@ -228,11 +267,18 @@ export const resolveStaffDayMeal = ({
   shiftMealRules = {},
   overrideForDay = null,
 }) => {
-  const plan = normalizeMealPlan(staff?.mealPlan);
+  const mc = resolveStaffMealConfig(staff);
   const rule = resolveShiftMealRule(shiftCode, shiftDefs, categoryDefs, shiftMealRules);
 
-  const autoLunch = plan === 'both' || plan === 'lunch' ? rule.lunch : '';
-  const autoDinner = plan === 'both' || plan === 'dinner' ? rule.dinner : '';
+  let autoLunch = '';
+  if (mc.enabled) {
+    if (rule.lunch === MEAL_MARK_KIMIZU && mc.lunch) {
+      autoLunch = MEAL_MARK_KIMIZU;
+    } else if (rule.lunch === MEAL_MARK_KIKURI && mc.kikuri) {
+      autoLunch = MEAL_MARK_KIKURI;
+    }
+  }
+  const autoDinner = mc.enabled && mc.dinner ? rule.dinner : '';
 
   const hasLunchOverride =
     overrideForDay && Object.prototype.hasOwnProperty.call(overrideForDay, 'lunch') && overrideForDay.lunch !== undefined;
