@@ -19,7 +19,7 @@ import { WheelTimeInput, WheelDurationInput } from './components/WheelTimePicker
 import AnnualSundayBellModal from './components/AnnualSundayBellModal';
 import LeaveLedgerModal from './components/LeaveLedgerModal';
 import MealScheduleModal from './components/MealScheduleModal';
-import { MEAL_PLAN_OPTIONS, normalizeMealPlan } from './utils/mealSchedule';
+import { DEFAULT_MEAL_CONFIG, normalizeMealConfig, resolveStaffMealConfig } from './utils/mealSchedule';
 import { buildUndoHistoryKey, loadUndoHistory, saveUndoHistory, deleteUndoHistory, clearAllUndoHistories } from './utils/undoHistoryStorage';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
@@ -2531,7 +2531,7 @@ export default function WorkScheduleApp() {
             contractWorkDaysMax: resolvedMax,
             excludeFromAi: s.excludeFromAi || false,
             canSundayBell: Boolean(s.canSundayBell),
-            mealPlan: normalizeMealPlan(s.mealPlan),
+            mealConfig: normalizeMealConfig(s.mealConfig, s.mealPlan),
             excludedCategories: (Array.isArray(s.excludedCategories) ? s.excludedCategories : []).filter(
               cid => loadedCategoryDefs[cid] && resolveCategoryKind(loadedCategoryDefs[cid]) === 'facility'
             ),
@@ -4529,7 +4529,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       contractWorkDaysMax: null,
       excludeFromAi: false,
       canSundayBell: false,
-      mealPlan: 'none',
+      mealConfig: { ...DEFAULT_MEAL_CONFIG },
       excludedCategories: [],
       excludedShifts: [],
       requestNote: '',
@@ -4567,7 +4567,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           : (staff.contractWorkDays ?? null),
       excludeFromAi: staff.excludeFromAi || false,
       canSundayBell: Boolean(staff.canSundayBell),
-      mealPlan: normalizeMealPlan(staff.mealPlan),
+      mealConfig: resolveStaffMealConfig(staff),
       excludedCategories: exCats,
       excludedShifts: exShifts,
       requestNote: staff.requestNote || '',
@@ -4713,11 +4713,11 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     setShowSettingsModal(false);
   };
 
-  // 食事表モーダルからの職員食事区分更新（職員設定と自動連動・即時保存）
-  const handleUpdateStaffMealPlan = (staffId, nextPlan) => {
+  // 食事表モーダルからの職員食事設定（注文/昼/夜/木クリ）更新（職員設定と自動連動・即時保存）
+  const handleUpdateStaffMealConfig = (staffId, nextMealConfig) => {
     if (!isMasterAdmin || !staffId) return;
-    const normalized = normalizeMealPlan(nextPlan);
-    const nextList = staffList.map((s) => (s.id === staffId ? { ...s, mealPlan: normalized } : s));
+    const normalized = normalizeMealConfig(nextMealConfig);
+    const nextList = staffList.map((s) => (s.id === staffId ? { ...s, mealConfig: normalized } : s));
     setStaffList(nextList);
     saveMasterData({ staffList: nextList });
   };
@@ -17853,7 +17853,7 @@ ${messageText}`;
                                   <span>日曜ベル</span>
                                 </div>
                               </th>
-                              <th className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[78px] bg-amber-50/70" title="職員食事表の注文区分（対象外 / 昼・夕 / 昼のみ / 夕のみ）">
+                              <th className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[118px] bg-amber-50/70" title="職員食事表の設定（注文 / 昼・夜・木クリ）">
                                 <div className="flex flex-col items-center">
                                   <Utensils size={13} className="text-amber-600 mb-0.5" />
                                   <span>食事</span>
@@ -17893,21 +17893,57 @@ ${messageText}`;
                                   <td className="p-2 border text-center"><button onClick={() => handleEditStaff(staff)} className="text-blue-600 hover:bg-blue-50 p-1 rounded" title="詳細・個別シフト制限を編集"><Edit2 size={14}/></button></td>
                                   <td className="p-2 border text-center bg-red-50"><input type="checkbox" className="w-4 h-4" checked={staff.excludeFromAi || false} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, excludeFromAi: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
                                   <td className="p-2 border text-center bg-orange-50/40"><input type="checkbox" className="w-4 h-4 accent-orange-600" checked={Boolean(staff.canSundayBell)} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, canSundayBell: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
-                                  <td className="px-1.5 py-2 border text-center bg-amber-50/40">
-                                    <select
-                                      title="職員食事表の注文区分"
-                                      className="p-1 border border-amber-200 rounded text-[11px] bg-white font-bold text-gray-700"
-                                      value={normalizeMealPlan(staff.mealPlan)}
-                                      onChange={(e) => {
+                                  <td className="px-1.5 py-1.5 border bg-amber-50/40 whitespace-nowrap">
+                                    {(() => {
+                                      const mc = resolveStaffMealConfig(staff);
+                                      const updateMc = (patch) => {
                                         const newList = [...staffList];
-                                        newList[index] = { ...staff, mealPlan: normalizeMealPlan(e.target.value) };
+                                        newList[index] = { ...staff, mealConfig: { ...mc, ...patch } };
                                         updateStaffListAutoSave(newList);
-                                      }}
-                                    >
-                                      {MEAL_PLAN_OPTIONS.map((opt) => (
-                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                      ))}
-                                    </select>
+                                      };
+                                      return (
+                                        <div className="flex flex-col items-center gap-0.5 text-[10px] font-bold leading-tight">
+                                          <label className="inline-flex items-center gap-1 cursor-pointer text-amber-950">
+                                            <input
+                                              type="checkbox"
+                                              className="w-3.5 h-3.5 accent-amber-600"
+                                              checked={mc.enabled}
+                                              onChange={(e) => updateMc({ enabled: e.target.checked })}
+                                            />
+                                            <span>注文</span>
+                                          </label>
+                                          <div className={`flex items-center gap-1.5 ${mc.enabled ? 'opacity-100' : 'opacity-40'}`}>
+                                            <label className="inline-flex items-center gap-0.5 cursor-pointer text-sky-800">
+                                              <input
+                                                type="checkbox"
+                                                className="w-3 h-3 accent-sky-600"
+                                                checked={mc.lunch}
+                                                onChange={(e) => updateMc({ lunch: e.target.checked })}
+                                              />
+                                              <span>昼</span>
+                                            </label>
+                                            <label className="inline-flex items-center gap-0.5 cursor-pointer text-indigo-800">
+                                              <input
+                                                type="checkbox"
+                                                className="w-3 h-3 accent-indigo-600"
+                                                checked={mc.dinner}
+                                                onChange={(e) => updateMc({ dinner: e.target.checked })}
+                                              />
+                                              <span>夜</span>
+                                            </label>
+                                            <label className="inline-flex items-center gap-0.5 cursor-pointer text-amber-800">
+                                              <input
+                                                type="checkbox"
+                                                className="w-3 h-3 accent-amber-500"
+                                                checked={mc.kikuri}
+                                                onChange={(e) => updateMc({ kikuri: e.target.checked })}
+                                              />
+                                              <span>木</span>
+                                            </label>
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
                                   </td>
                                   <td className="p-2 border text-center">
                                     <div className="flex items-center justify-center gap-1">
@@ -18952,20 +18988,57 @@ ${messageText}`;
                   </label>
                 </div>
 
-                <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
-                  <label className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-3 py-2 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
                     <Utensils size={14} className="text-amber-600 shrink-0" />
-                    <span>職員食事表の注文区分</span>
-                  </label>
-                  <select
-                    className="border border-amber-300 rounded px-2 py-1 text-xs font-bold bg-white text-gray-800"
-                    value={normalizeMealPlan(targetStaff.mealPlan)}
-                    onChange={e => setTargetStaff({ ...targetStaff, mealPlan: normalizeMealPlan(e.target.value) })}
-                  >
-                    {MEAL_PLAN_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
+                    <span>職員食事表の注文設定</span>
+                  </div>
+                  {(() => {
+                    const mc = resolveStaffMealConfig(targetStaff);
+                    const patchMc = (patch) =>
+                      setTargetStaff({ ...targetStaff, mealConfig: { ...mc, ...patch } });
+                    return (
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold">
+                        <label className="inline-flex items-center gap-1 cursor-pointer text-amber-950">
+                          <input
+                            type="checkbox"
+                            className="w-4 h-4 accent-amber-600"
+                            checked={mc.enabled}
+                            onChange={(e) => patchMc({ enabled: e.target.checked })}
+                          />
+                          <span>注文</span>
+                        </label>
+                        <span className="text-amber-400">：</span>
+                        <label className={`inline-flex items-center gap-1 cursor-pointer text-sky-800 ${mc.enabled ? '' : 'opacity-45'}`}>
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-sky-600"
+                            checked={mc.lunch}
+                            onChange={(e) => patchMc({ lunch: e.target.checked })}
+                          />
+                          <span>昼</span>
+                        </label>
+                        <label className={`inline-flex items-center gap-1 cursor-pointer text-indigo-800 ${mc.enabled ? '' : 'opacity-45'}`}>
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-indigo-600"
+                            checked={mc.dinner}
+                            onChange={(e) => patchMc({ dinner: e.target.checked })}
+                          />
+                          <span>夜</span>
+                        </label>
+                        <label className={`inline-flex items-center gap-1 cursor-pointer text-amber-800 ${mc.enabled ? '' : 'opacity-45'}`}>
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-amber-500"
+                            checked={mc.kikuri}
+                            onChange={(e) => patchMc({ kikuri: e.target.checked })}
+                          />
+                          <span>木クリ</span>
+                        </label>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="border-t pt-3">
@@ -21496,7 +21569,7 @@ ${messageText}`;
       isEditable={isMasterAdmin}
       db={db}
       appId={appId}
-      onUpdateStaffMealPlan={handleUpdateStaffMealPlan}
+      onUpdateStaffMealConfig={handleUpdateStaffMealConfig}
       onUpdateMealSettings={handleUpdateMealSettings}
       onNotify={(msg) => showHeaderNotice(msg, 'success')}
     />
