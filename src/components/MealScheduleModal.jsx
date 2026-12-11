@@ -581,19 +581,43 @@ const MealScheduleModal = ({
     return b ? item.day >= b.startDay && item.day <= b.endDay : true;
   });
 
+  const renderMonthSelector = () => (
+    <div className="inline-flex items-center bg-white border border-amber-200 rounded-lg px-1 py-0.5 shadow-2xs shrink-0">
+      <button
+        type="button"
+        onClick={() => handleMoveMonth(-1)}
+        className="p-1 text-amber-800 hover:bg-amber-50 rounded"
+        title="前月"
+        aria-label="前月"
+      >
+        <ChevronLeft size={16} />
+      </button>
+      <span className="px-2 text-xs sm:text-sm font-extrabold text-gray-800 whitespace-nowrap">
+        {viewYear}年{viewMonth}月
+      </span>
+      <button
+        type="button"
+        onClick={() => handleMoveMonth(1)}
+        className="p-1 text-amber-800 hover:bg-amber-50 rounded"
+        title="翌月"
+        aria-label="翌月"
+      >
+        <ChevronRight size={16} />
+      </button>
+    </div>
+  );
+
   return (
     <div
       className="fixed inset-0 z-[130] bg-black/50 flex items-center justify-center p-2 sm:p-4"
       onClick={onClose}
     >
       <div
-        className={`bg-white rounded-xl shadow-2xl w-full ${
-          activeTab === 'settings' ? 'max-w-5xl' : 'max-w-3xl'
-        } h-[92dvh] flex flex-col overflow-hidden border border-amber-200 transition-[max-width] duration-200`}
+        className="bg-white rounded-xl shadow-2xl w-full max-w-6xl h-[92dvh] flex flex-col overflow-hidden border border-amber-200"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ヘッダー */}
-        <div className="px-3 sm:px-5 py-2.5 sm:py-3 bg-gradient-to-r from-amber-50 to-orange-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        {/* ヘッダー（常に1行・タブはアイコンのみ・右上に×） */}
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3 bg-gradient-to-r from-amber-50 to-orange-50 border-b border-amber-200 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-amber-500 text-white flex items-center justify-center shadow-sm shrink-0">
               <Utensils size={17} />
@@ -606,71 +630,52 @@ const MealScheduleModal = ({
                 シフトから自動反映（○ / ◎）・Excel貼り付けコピー対応
               </p>
             </div>
-            {/* 月切替 */}
-            <div className="flex items-center bg-white border border-amber-200 rounded-lg px-1 py-0.5 shadow-2xs ml-1">
-              <button
-                type="button"
-                onClick={() => handleMoveMonth(-1)}
-                className="p-1 text-amber-800 hover:bg-amber-50 rounded"
-                title="前月"
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <span className="px-2 text-xs sm:text-sm font-extrabold text-gray-800 whitespace-nowrap">
-                {viewYear}年{viewMonth}月
-              </span>
-              <button
-                type="button"
-                onClick={() => handleMoveMonth(1)}
-                className="p-1 text-amber-800 hover:bg-amber-50 rounded"
-                title="翌月"
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* メインタブ切替 */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* メインタブ切替（アイコンのみ） */}
             <div className="inline-flex rounded-lg border border-amber-200 bg-white p-0.5">
               {myStaff && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('personal')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
+                  title="自分の食事"
+                  aria-label="自分の食事"
+                  className={`p-1.5 sm:p-2 rounded-md transition flex items-center justify-center ${
                     activeTab === 'personal'
                       ? 'bg-amber-500 text-white shadow-xs'
                       : 'text-gray-600 hover:text-amber-800 hover:bg-amber-50'
                   }`}
                 >
-                  <User size={13} />
-                  <span>自分の食事</span>
+                  <User size={16} />
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setActiveTab('all')}
-                className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
+                title="全体食事表"
+                aria-label="全体食事表"
+                className={`p-1.5 sm:p-2 rounded-md transition flex items-center justify-center ${
                   activeTab === 'all'
                     ? 'bg-amber-500 text-white shadow-xs'
                     : 'text-gray-600 hover:text-amber-800 hover:bg-amber-50'
                 }`}
               >
-                <Users size={13} />
-                <span>全体食事表</span>
+                <Users size={16} />
               </button>
               {isEditable && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('settings')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
+                  title="食事設定"
+                  aria-label="食事設定"
+                  className={`p-1.5 sm:p-2 rounded-md transition flex items-center justify-center ${
                     activeTab === 'settings'
                       ? 'bg-amber-500 text-white shadow-xs'
                       : 'text-gray-600 hover:text-amber-800 hover:bg-amber-50'
                   }`}
                 >
-                  <Settings size={13} />
-                  <span>食事設定</span>
+                  <Settings size={16} />
                 </button>
               )}
             </div>
@@ -678,8 +683,9 @@ const MealScheduleModal = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-gray-500 hover:bg-amber-100/70 hover:text-gray-800 transition"
+              className="p-1.5 rounded-lg text-gray-500 hover:bg-amber-100/70 hover:text-gray-800 transition shrink-0"
               aria-label="閉じる"
+              title="閉じる"
             >
               <X size={20} />
             </button>
@@ -698,29 +704,10 @@ const MealScheduleModal = ({
           {/* ==================== タブ1: 全体食事表 ==================== */}
           {activeTab === 'all' && (
             <div className="flex-1 flex flex-col overflow-hidden">
-              {/* ブロック切替＋コピーバー */}
-              <div className="px-3 sm:px-5 py-2.5 bg-white border-b flex flex-wrap items-center justify-between gap-2 shrink-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {blocks.map((b, idx) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveBlockIdx(idx);
-                        setCopiedBlockId(null);
-                      }}
-                      className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
-                        activeBlockIdx === idx
-                          ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                          : 'bg-white text-gray-700 border-gray-300 hover:bg-amber-50 hover:border-amber-300'
-                      }`}
-                    >
-                      {b.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-2">
+              {/* 年月・期間切替＋コピーバー */}
+              <div className="px-3 sm:px-5 py-2 bg-white border-b space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  {renderMonthSelector()}
                   <button
                     type="button"
                     onClick={handleCopyBlock}
@@ -747,16 +734,36 @@ const MealScheduleModal = ({
                     )}
                   </button>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {blocks.map((b, idx) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveBlockIdx(idx);
+                        setCopiedBlockId(null);
+                      }}
+                      className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold border transition ${
+                        activeBlockIdx === idx
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-amber-50 hover:border-amber-300'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* 凡例・操作説明 */}
               <div className="px-3 sm:px-5 py-1.5 bg-amber-50/50 border-b text-[11px] text-gray-600 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="inline-flex items-center gap-1">
-                    <span className="font-extrabold text-blue-700 text-xs">○</span> 君津
+                    <span className="font-extrabold text-gray-800 text-xs">○</span> 君津
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <span className="font-extrabold text-amber-700 text-xs">◎</span> 木クリ
+                    <span className="font-extrabold text-gray-800 text-xs">◎</span> 木クリ
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <span className="inline-block w-2 h-2 rounded-full bg-orange-500" /> 手動変更あり
@@ -767,7 +774,7 @@ const MealScheduleModal = ({
                     ? '※セルをクリックで変更（右クリックでシフト自動反映に戻す）'
                     : myStaff
                       ? '※ご自身の行はタップで変更可（全体コピーは誰でも利用できます）'
-                      : '※「○/◎データをコピー」で提出用Excelへそのまま貼り付けできます'}
+                      : '※「コピー」で提出用Excelへそのまま貼り付けできます'}
                 </div>
               </div>
 
@@ -795,15 +802,15 @@ const MealScheduleModal = ({
                   )}
                 </div>
               ) : (
-                <div className="flex-1 overflow-auto p-2 sm:p-3">
-                  <div className="w-fit mx-auto bg-white border border-gray-300 rounded-lg shadow-xs overflow-hidden">
-                    <table className="w-auto table-fixed border-collapse text-[11px] select-none">
+                <div className="flex-1 overflow-auto p-2 sm:p-4">
+                  <div className="w-fit sm:mx-auto bg-white border border-gray-300 rounded-lg shadow-xs overflow-hidden">
+                    <table className="w-auto table-fixed border-collapse text-xs md:text-[11px] select-none">
                       <thead className="sticky top-0 z-20 bg-white shadow-xs">
                         {/* 1行目: 日付・曜日 */}
                         <tr>
                           <th
                             rowSpan={2}
-                            className="sticky left-0 z-30 bg-amber-50 border-b border-r border-gray-300 px-2 py-1.5 text-left w-[132px] sm:w-[146px]"
+                            className="sticky left-0 z-30 bg-amber-50 border-b border-r border-gray-300 px-2.5 md:px-2 py-2 md:py-1.5 text-left w-[148px] md:w-[152px]"
                           >
                             <div className="font-extrabold text-amber-950 text-xs">臨床工学科</div>
                             <div className="text-[10px] font-normal text-amber-800/80">
@@ -825,9 +832,9 @@ const MealScheduleModal = ({
                               <th
                                 key={d}
                                 colSpan={2}
-                                className={`border-b border-r border-gray-300 px-0.5 py-1 text-center font-extrabold ${headerColor}`}
+                                className={`border-b border-r border-gray-300 px-1 md:px-0.5 py-1 text-center font-extrabold ${headerColor}`}
                               >
-                                <span className="text-[11px]">{d}</span>
+                                <span className="text-xs md:text-[11px]">{d}</span>
                                 <span className="text-[10px] ml-0.5 font-bold">
                                   ({WEEKDAY_LABELS[dow]})
                                 </span>
@@ -839,10 +846,10 @@ const MealScheduleModal = ({
                         <tr>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <th className="border-b border-r border-gray-200 bg-gray-50/90 px-0 py-0.5 text-center text-[10px] font-bold text-gray-600 w-[26px] sm:w-[30px]">
+                              <th className="border-b border-r border-gray-200 bg-gray-50/90 px-1 md:px-0 py-1 md:py-0.5 text-center text-[10px] font-bold text-gray-600 w-[34px] md:w-[30px]">
                                 昼
                               </th>
-                              <th className="border-b border-r border-gray-300 bg-gray-100/70 px-0 py-0.5 text-center text-[10px] font-bold text-gray-600 w-[26px] sm:w-[30px]">
+                              <th className="border-b border-r border-gray-300 bg-gray-100/70 px-1 md:px-0 py-1 md:py-0.5 text-center text-[10px] font-bold text-gray-600 w-[34px] md:w-[30px]">
                                 夕
                               </th>
                             </React.Fragment>
@@ -863,7 +870,7 @@ const MealScheduleModal = ({
                               }`}
                             >
                               <td
-                                className={`sticky left-0 z-10 border-r border-gray-300 px-1.5 py-1 whitespace-nowrap w-[132px] sm:w-[146px] ${
+                                className={`sticky left-0 z-10 border-r border-gray-300 px-2 md:px-1.5 py-1.5 md:py-1 whitespace-nowrap w-[148px] md:w-[152px] ${
                                   isMyRow
                                     ? 'bg-blue-50 shadow-[inset_3px_0_0_0_#2563eb]'
                                     : rowIndex % 2 === 1
@@ -872,12 +879,12 @@ const MealScheduleModal = ({
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-1">
-                                  <div className="flex items-center gap-1 min-w-0">
-                                    <span className="text-[9px] text-gray-400 w-3.5 text-right shrink-0">
+                                  <div className="flex items-center gap-1.5 md:gap-1 min-w-0">
+                                    <span className="text-[10px] text-gray-400 w-4 md:w-3.5 text-right shrink-0">
                                       {rowIndex + 1}
                                     </span>
                                     <span
-                                      className={`font-bold text-[11px] truncate ${
+                                      className={`font-bold text-xs md:text-[11px] truncate ${
                                         isMyRow ? 'text-blue-800' : 'text-gray-800'
                                       }`}
                                     >
@@ -888,7 +895,7 @@ const MealScheduleModal = ({
                                     {badges.map((b) => (
                                       <span
                                         key={b.key}
-                                        className={`text-[8px] font-bold px-0.5 py-0.5 rounded leading-none ${b.cls}`}
+                                        className={`text-[9px] md:text-[8px] font-bold px-1 md:px-0.5 py-0.5 rounded leading-none ${b.cls}`}
                                       >
                                         {b.label}
                                       </span>
@@ -925,7 +932,7 @@ const MealScheduleModal = ({
                                       title={`${row.staff.name} ${viewMonth}/${d} 昼｜シフト: ${shiftLabel}（自動: ${cell.autoLunch || 'なし'}）${
                                         cell.lunchOverridden ? ' ※手動変更済（右クリックで自動に戻す）' : ''
                                       }`}
-                                      className={`relative border-r border-gray-200 px-0 py-1 text-center w-[26px] sm:w-[30px] transition ${
+                                      className={`relative border-r border-gray-200 px-1 md:px-0 py-1.5 md:py-1 text-center w-[34px] md:w-[30px] transition ${
                                         canEditRow ? 'cursor-pointer hover:bg-amber-100/70' : ''
                                       } ${cell.lunchOverridden ? 'bg-orange-50/80' : ''} ${
                                         savingCellKey === lunchKey ? 'opacity-60' : ''
@@ -934,15 +941,7 @@ const MealScheduleModal = ({
                                       {cell.lunchOverridden && (
                                         <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-orange-500" />
                                       )}
-                                      <span
-                                        className={`text-xs sm:text-sm font-extrabold leading-none ${
-                                          cell.lunch === MEAL_MARK_KIKURI
-                                            ? 'text-amber-700'
-                                            : cell.lunch === MEAL_MARK_KIMIZU
-                                              ? 'text-blue-700'
-                                              : 'text-gray-300'
-                                        }`}
-                                      >
+                                      <span className="text-sm font-extrabold leading-none text-gray-800">
                                         {cell.lunch || ''}
                                       </span>
                                     </td>
@@ -966,7 +965,7 @@ const MealScheduleModal = ({
                                       title={`${row.staff.name} ${viewMonth}/${d} 夕｜シフト: ${shiftLabel}（自動: ${cell.autoDinner || 'なし'}）${
                                         cell.dinnerOverridden ? ' ※手動変更済（右クリックで自動に戻す）' : ''
                                       }`}
-                                      className={`relative border-r border-gray-300 px-0 py-1 text-center w-[26px] sm:w-[30px] transition ${
+                                      className={`relative border-r border-gray-300 px-1 md:px-0 py-1.5 md:py-1 text-center w-[34px] md:w-[30px] transition ${
                                         canEditRow ? 'cursor-pointer hover:bg-amber-100/70' : ''
                                       } ${
                                         cell.dinnerOverridden ? 'bg-orange-50/80' : 'bg-gray-50/30'
@@ -975,13 +974,7 @@ const MealScheduleModal = ({
                                       {cell.dinnerOverridden && (
                                         <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-orange-500" />
                                       )}
-                                      <span
-                                        className={`text-xs sm:text-sm font-extrabold leading-none ${
-                                          cell.dinner === MEAL_MARK_KIMIZU
-                                            ? 'text-blue-700'
-                                            : 'text-gray-300'
-                                        }`}
-                                      >
+                                      <span className="text-sm font-extrabold leading-none text-gray-800">
                                         {cell.dinner || ''}
                                       </span>
                                     </td>
@@ -993,46 +986,46 @@ const MealScheduleModal = ({
                         })}
 
                         {/* 集計行（君津合計 / 木クリ合計 / 合計） */}
-                        <tr className="border-t-2 border-gray-400 bg-blue-50/60 font-bold">
-                          <td className="sticky left-0 z-10 bg-blue-50 border-r border-gray-300 px-2 py-1 text-blue-900">
-                            君津合計 <span className="text-blue-700 font-extrabold">(○)</span>
+                        <tr className="border-t-2 border-gray-400 bg-gray-50 font-bold">
+                          <td className="sticky left-0 z-10 bg-gray-50 border-r border-gray-300 px-2.5 md:px-2 py-1.5 md:py-1 text-gray-800">
+                            君津合計 <span className="font-extrabold">(○)</span>
                           </td>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <td className="border-r border-gray-200 px-0 py-1 text-center text-blue-900">
+                              <td className="border-r border-gray-200 px-1 md:px-0 py-1.5 md:py-1 text-center text-gray-800">
                                 {activeBlockSummary.kimitsuCounts[d]?.lunch || 0}
                               </td>
-                              <td className="border-r border-gray-300 px-0 py-1 text-center text-blue-900">
+                              <td className="border-r border-gray-300 px-1 md:px-0 py-1.5 md:py-1 text-center text-gray-800">
                                 {activeBlockSummary.kimitsuCounts[d]?.dinner || 0}
                               </td>
                             </React.Fragment>
                           ))}
                         </tr>
-                        <tr className="border-t border-gray-200 bg-amber-50/70 font-bold">
-                          <td className="sticky left-0 z-10 bg-amber-50 border-r border-gray-300 px-2 py-1 text-amber-900">
-                            木クリ合計 <span className="text-amber-700 font-extrabold">(◎)</span>
+                        <tr className="border-t border-gray-200 bg-gray-50/70 font-bold">
+                          <td className="sticky left-0 z-10 bg-gray-50 border-r border-gray-300 px-2.5 md:px-2 py-1.5 md:py-1 text-gray-800">
+                            木クリ合計 <span className="font-extrabold">(◎)</span>
                           </td>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <td className="border-r border-gray-200 px-0 py-1 text-center text-amber-900">
+                              <td className="border-r border-gray-200 px-1 md:px-0 py-1.5 md:py-1 text-center text-gray-800">
                                 {activeBlockSummary.kikuriCounts[d]?.lunch || 0}
                               </td>
-                              <td className="border-r border-gray-300 px-0 py-1 text-center text-amber-900">
+                              <td className="border-r border-gray-300 px-1 md:px-0 py-1.5 md:py-1 text-center text-gray-800">
                                 {activeBlockSummary.kikuriCounts[d]?.dinner || 0}
                               </td>
                             </React.Fragment>
                           ))}
                         </tr>
                         <tr className="border-t border-gray-300 bg-gray-100 font-extrabold">
-                          <td className="sticky left-0 z-10 bg-gray-100 border-r border-gray-300 px-2 py-1 text-gray-900">
+                          <td className="sticky left-0 z-10 bg-gray-100 border-r border-gray-300 px-2.5 md:px-2 py-1.5 md:py-1 text-gray-900">
                             合計
                           </td>
                           {activeBlock.days.map((d) => (
                             <React.Fragment key={d}>
-                              <td className="border-r border-gray-200 px-0 py-1 text-center text-gray-900">
+                              <td className="border-r border-gray-200 px-1 md:px-0 py-1.5 md:py-1 text-center text-gray-900">
                                 {activeBlockSummary.totalCounts[d]?.lunch || 0}
                               </td>
-                              <td className="border-r border-gray-300 px-0 py-1 text-center text-gray-900">
+                              <td className="border-r border-gray-300 px-1 md:px-0 py-1.5 md:py-1 text-center text-gray-900">
                                 {activeBlockSummary.totalCounts[d]?.dinner || 0}
                               </td>
                             </React.Fragment>
@@ -1118,10 +1111,11 @@ const MealScheduleModal = ({
                   </div>
                 ) : (
                   <>
-                    {/* サマリーカード */}
-                    <div className="px-3 sm:px-5 py-3 bg-white border-b shrink-0 space-y-2.5">
+                    {/* サマリー・設定バー（年月＋チェックボックス＋期間タブ） */}
+                    <div className="px-3 sm:px-5 py-2.5 bg-white border-b shrink-0 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
+                          {renderMonthSelector()}
                           <span className="text-sm font-extrabold text-gray-800">
                             {myStaff.name}
                           </span>

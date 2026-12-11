@@ -13374,44 +13374,52 @@ ${messageText}`;
                     <button
                       type="button"
                       onClick={openPersonalCalendarToday}
-                      className="px-2.5 py-1 rounded-md text-xs font-bold bg-white text-blue-700 shadow-xs flex items-center gap-1"
+                      title="個人カレンダー"
+                      aria-label="個人カレンダー"
+                      className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold bg-white text-blue-700 shadow-xs flex items-center gap-1 whitespace-nowrap"
                     >
-                      <User size={13} />
-                      <span>個人</span>
+                      <User size={15} className="sm:w-[13px] sm:h-[13px]" />
+                      <span className="hidden sm:inline">個人</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => openDailyFacilityView(year === todayY && month === todayM ? todayD : null, false)}
-                      className="px-2.5 py-1 rounded-md text-xs font-bold text-gray-600 hover:text-indigo-700 hover:bg-white/70 transition flex items-center gap-1"
+                      title="施設別"
+                      aria-label="施設別"
+                      className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold text-gray-600 hover:text-indigo-700 hover:bg-white/70 transition flex items-center gap-1 whitespace-nowrap"
                     >
-                      <Users size={13} />
-                      <span>施設別</span>
+                      <Users size={15} className="sm:w-[13px] sm:h-[13px]" />
+                      <span className="hidden sm:inline">施設別</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => { setViewMode('all'); setOverallSubViewMode('monthly'); }}
-                      className="px-2.5 py-1 rounded-md text-xs font-bold text-gray-600 hover:text-blue-700 hover:bg-white/70 transition flex items-center gap-1"
+                      title="全体表"
+                      aria-label="全体表"
+                      className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold text-gray-600 hover:text-blue-700 hover:bg-white/70 transition flex items-center gap-1 whitespace-nowrap"
                     >
-                      <CalendarIcon size={13} />
-                      <span>全体</span>
+                      <CalendarIcon size={15} className="sm:w-[13px] sm:h-[13px]" />
+                      <span className="hidden sm:inline">全体</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowAnnualBellModal(true)}
-                      className="px-2.5 py-1 rounded-md text-xs font-bold text-orange-700 hover:text-orange-800 hover:bg-orange-50/90 transition flex items-center gap-1"
+                      className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold text-orange-700 hover:text-orange-800 hover:bg-orange-50/90 transition flex items-center gap-1 whitespace-nowrap"
                       title="年間日曜待機番予定表を確認"
+                      aria-label="日曜待機番"
                     >
-                      <Bell size={13} />
-                      <span>日曜</span>
+                      <Bell size={15} className="sm:w-[13px] sm:h-[13px]" />
+                      <span className="hidden sm:inline">日曜</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowMealScheduleModal(true)}
-                      className="px-2.5 py-1 rounded-md text-xs font-bold text-amber-700 hover:text-amber-800 hover:bg-amber-50/90 transition flex items-center gap-1"
+                      className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold text-amber-700 hover:text-amber-800 hover:bg-amber-50/90 transition flex items-center gap-1 whitespace-nowrap"
                       title="食事表を確認・自分の注文を変更・全体表をコピー"
+                      aria-label="食事表"
                     >
-                      <Utensils size={13} />
-                      <span>食事</span>
+                      <Utensils size={15} className="sm:w-[13px] sm:h-[13px]" />
+                      <span className="hidden sm:inline">食事</span>
                     </button>
                   </div>
                   {(() => {
@@ -13753,52 +13761,60 @@ ${messageText}`;
                             <button
                               type="button"
                               onClick={openPersonalCalendarToday}
-                              className="px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 text-gray-600 hover:text-blue-700 hover:bg-white/70"
+                              title="個人カレンダー"
+                              aria-label="個人カレンダー"
+                              className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold transition flex items-center gap-1 whitespace-nowrap text-gray-600 hover:text-blue-700 hover:bg-white/70"
                             >
-                              <User size={13} />
-                              <span>個人</span>
+                              <User size={15} className="sm:w-[13px] sm:h-[13px]" />
+                              <span className="hidden sm:inline">個人</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setOverallSubViewMode('daily')}
-                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                              title="施設別"
+                              aria-label="施設別"
+                              className={`px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold transition flex items-center gap-1 whitespace-nowrap ${
                                 overallSubViewMode === 'daily'
                                   ? 'bg-indigo-600 text-white shadow-xs'
                                   : 'text-gray-600 hover:text-gray-800'
                               }`}
                             >
-                              <Users size={13} />
-                              <span>施設別</span>
+                              <Users size={15} className="sm:w-[13px] sm:h-[13px]" />
+                              <span className="hidden sm:inline">施設別</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setOverallSubViewMode('monthly')}
-                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                              title="全体表"
+                              aria-label="全体表"
+                              className={`px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold transition flex items-center gap-1 whitespace-nowrap ${
                                 overallSubViewMode === 'monthly'
                                   ? 'bg-white text-blue-700 shadow-xs'
                                   : 'text-gray-600 hover:text-gray-800'
                               }`}
                             >
-                              <CalendarIcon size={13} />
-                              <span>全体</span>
+                              <CalendarIcon size={15} className="sm:w-[13px] sm:h-[13px]" />
+                              <span className="hidden sm:inline">全体</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setShowAnnualBellModal(true)}
-                              className="px-2.5 py-1 rounded-md text-xs font-bold text-orange-700 hover:text-orange-800 hover:bg-orange-50/90 transition flex items-center gap-1"
+                              className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold text-orange-700 hover:text-orange-800 hover:bg-orange-50/90 transition flex items-center gap-1 whitespace-nowrap"
                               title="年間日曜待機番予定表を確認"
+                              aria-label="日曜待機番"
                             >
-                              <Bell size={13} />
-                              <span>日曜</span>
+                              <Bell size={15} className="sm:w-[13px] sm:h-[13px]" />
+                              <span className="hidden sm:inline">日曜</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setShowMealScheduleModal(true)}
-                              className="px-2.5 py-1 rounded-md text-xs font-bold text-amber-700 hover:text-amber-800 hover:bg-amber-50/90 transition flex items-center gap-1"
+                              className="px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-bold text-amber-700 hover:text-amber-800 hover:bg-amber-50/90 transition flex items-center gap-1 whitespace-nowrap"
                               title="食事表を確認・自分の注文を変更・全体表をコピー"
+                              aria-label="食事表"
                             >
-                              <Utensils size={13} />
-                              <span>食事</span>
+                              <Utensils size={15} className="sm:w-[13px] sm:h-[13px]" />
+                              <span className="hidden sm:inline">食事</span>
                             </button>
                           </>
                         ) : (
