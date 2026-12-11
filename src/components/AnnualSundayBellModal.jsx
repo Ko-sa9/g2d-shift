@@ -892,7 +892,16 @@ export default function AnnualSundayBellModal({
         @media print {
           @page {
             size: A4 portrait;
-            margin: 8mm;
+            margin: 6mm;
+          }
+          #annual-bell-print-root {
+            display: block !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          #annual-bell-print-root * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
           }
         }
       `}</style>
@@ -1588,87 +1597,229 @@ export default function AnnualSundayBellModal({
         );
       })()}
 
-      {/* 案⑤：A4縦1枚印刷用シート（写真と同じクリップボード向けレイアウト） */}
-      <div className="hidden print:block bg-white text-black w-full">
-        <div className="text-center font-bold text-base mb-2">年間待機番予定表（{targetYear}）</div>
-        <table className="w-full border-collapse border border-black text-[10px]">
-          <thead>
-            <tr className="bg-sky-100">
-              <th className="border border-black px-1 py-0.5 w-6 text-center"></th>
-              <th className="border border-black px-1.5 py-0.5 text-left w-28">氏名</th>
-              {MONTHS_1_TO_12.map((m) => (
-                <th key={m} className="border border-black px-0.5 py-0.5 text-center w-9 font-bold">
-                  {m}
+      {/* 案⑤：A4縦1枚カラー印刷用シート（画面表示と同じカラー・要素をそのまま出力） */}
+      <div id="annual-bell-print-root" className="hidden print:block bg-white text-gray-800 w-full space-y-2.5">
+        {/* タイトルヘッダー */}
+        <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-gradient-to-r from-orange-50 to-amber-50 border border-orange-200">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-orange-500 text-white">
+              <Bell size={13} />
+            </span>
+            <span className="font-extrabold text-sm text-orange-950">
+              年間日曜待機番予定表（{targetYear}年）
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[10px] font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-900 border border-orange-200">
+              対象 {eligibleStaffList.length}名
+            </span>
+            {pausedStaffIds.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-gray-200 text-gray-700">
+                休止 {pausedStaffIds.length}名
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 上段：メイン年間予定表（画面と同一カラー・要素） */}
+        <div className="border border-gray-300 rounded-lg overflow-hidden">
+          <table className="w-full border-collapse text-[10px]">
+            <thead>
+              <tr className="bg-sky-100/80 text-slate-800">
+                <th className="bg-sky-100 border-b border-r border-gray-300 px-1 py-1 w-6 text-center font-bold">
+                  No
                 </th>
-              ))}
-              <th className="border border-black px-1 py-0.5 text-center w-7">計</th>
-            </tr>
-          </thead>
-          <tbody>
-            {eligibleStaffList.map((staff, idx) => {
-              const isPaused = pausedSet.has(staff.id);
-              const annualCnt = staffAnnualCountMap[staff.id] || 0;
-              return (
-                <tr key={staff.id} className={isPaused ? 'bg-gray-300' : ''}>
-                  <td className="border border-black px-1 py-0.5 text-center">{idx + 1}</td>
-                  <td className="border border-black px-1.5 py-0.5 font-bold whitespace-nowrap">{staff.name}</td>
+                <th className="bg-sky-100 border-b border-r border-gray-300 px-2 py-1 w-28 text-left font-bold">
+                  氏名
+                </th>
+                {MONTHS_1_TO_12.map((m) => (
+                  <th
+                    key={m}
+                    className="border-b border-r border-gray-300 px-0.5 py-1 text-center font-extrabold"
+                  >
+                    {m}
+                  </th>
+                ))}
+                <th className="border-b border-gray-300 px-1 py-1 w-8 text-center font-bold bg-amber-50 text-amber-900">
+                  計
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {eligibleStaffList.map((staff, idx) => {
+                const isPaused = pausedSet.has(staff.id);
+                const isMe = appUser?.role === 'staff' && appUser.id === staff.id;
+                const annualCnt = staffAnnualCountMap[staff.id] || 0;
+                return (
+                  <tr
+                    key={staff.id}
+                    className={
+                      isPaused
+                        ? 'bg-gray-300/70 text-gray-500'
+                        : isMe
+                          ? 'bg-blue-50/70'
+                          : idx % 2 === 1
+                            ? 'bg-slate-50/40'
+                            : 'bg-white'
+                    }
+                  >
+                    <td
+                      className={`border-b border-r border-gray-300 px-1 py-0.5 text-center text-[9px] font-bold ${
+                        isPaused
+                          ? 'bg-gray-300/80 text-gray-500'
+                          : isMe
+                            ? 'bg-blue-50 text-blue-700'
+                            : 'text-gray-500'
+                      }`}
+                    >
+                      {idx + 1}
+                    </td>
+                    <td
+                      className={`border-b border-r border-gray-300 px-1.5 py-0.5 font-bold whitespace-nowrap ${
+                        isPaused
+                          ? 'bg-gray-300/80 text-gray-500'
+                          : isMe
+                            ? 'bg-blue-50 text-blue-900'
+                            : 'text-gray-800'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <span>{staff.name}</span>
+                        {isMe && (
+                          <span className="px-1 py-0.2 rounded bg-blue-600 text-white text-[8px] font-bold">
+                            自分
+                          </span>
+                        )}
+                        {isPaused && (
+                          <span className="px-1 py-0.2 rounded bg-gray-500 text-white text-[8px] font-bold">
+                            休止
+                          </span>
+                        )}
+                      </span>
+                    </td>
+                    {MONTHS_1_TO_12.map((m) => {
+                      const mKey = String(m);
+                      const days = assignments[staff.id]?.[mKey] || [];
+                      const note = swapNotes[staff.id]?.[mKey] || '';
+                      const hasDup = days.some((d) => (sundayAssigneeMap[m]?.[d]?.length || 0) > 1);
+                      return (
+                        <td
+                          key={m}
+                          className={`border-b border-r border-gray-300 px-0.5 py-0.5 text-center font-bold ${
+                            hasDup
+                              ? 'bg-amber-100 text-amber-900'
+                              : days.length > 0 && !isPaused
+                                ? 'bg-orange-100/70 text-orange-950'
+                                : ''
+                          }`}
+                        >
+                          {days.length > 0 ? (
+                            <div className="flex flex-col items-center leading-tight">
+                              <span className="text-[10px] font-extrabold">{days.join(', ')}</span>
+                              {note && (
+                                <span className="text-[7px] font-normal text-blue-700 leading-none">
+                                  交代
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            ''
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="border-b border-gray-300 px-1 py-0.5 text-center font-extrabold text-amber-900 bg-amber-50/40">
+                      {annualCnt > 0 ? annualCnt : '-'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* 下段：{targetYear} SUNDAY 一覧（担当者名・状態カラー込みで画面と同一再現） */}
+        <div className="border border-orange-300 rounded-lg overflow-hidden">
+          <table className="w-full border-collapse text-[10px]">
+            <thead>
+              <tr className="bg-orange-200/80 text-orange-950">
+                <th className="border-b border-r border-orange-300 px-1.5 py-1 w-20 text-center font-extrabold">
+                  {targetYear} SUNDAY
+                </th>
+                {MONTHS_1_TO_12.map((m) => (
+                  <th
+                    key={m}
+                    className="border-b border-r last:border-r-0 border-orange-300 px-0.5 py-1 text-center font-extrabold"
+                  >
+                    {m}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[0, 1, 2, 3, 4].map((rowIdx) => (
+                <tr key={rowIdx}>
+                  {rowIdx === 0 && (
+                    <td
+                      rowSpan={5}
+                      className="border-r border-orange-300 bg-orange-100/70 text-center font-extrabold text-orange-950 align-middle px-1.5"
+                    >
+                      <div className="text-[11px]">{targetYear}</div>
+                      <div className="text-[10px] tracking-wider">SUNDAY</div>
+                    </td>
+                  )}
                   {MONTHS_1_TO_12.map((m) => {
-                    const days = assignments[staff.id]?.[String(m)] || [];
+                    const sunDay = sundaysByMonth[m][rowIdx];
+                    if (!sunDay) {
+                      return (
+                        <td
+                          key={m}
+                          className="border-b border-r last:border-r-0 border-orange-200 bg-gray-50 text-center text-gray-300"
+                          style={{
+                            backgroundImage:
+                              'linear-gradient(to bottom right, transparent calc(50% - 0.5px), #d1d5db 50%, transparent calc(50% + 0.5px))',
+                          }}
+                        >
+                          &nbsp;
+                        </td>
+                      );
+                    }
+                    const assignees = sundayAssigneeMap[m]?.[sunDay] || [];
+                    const isUnassigned = assignees.length === 0;
+                    const isDuplicate = assignees.length > 1;
                     return (
-                      <td key={m} className="border border-black px-0.5 py-0.5 text-center font-bold">
-                        {days.length > 0 ? days.join(',') : ''}
+                      <td
+                        key={m}
+                        className={`border-b border-r last:border-r-0 border-orange-200 px-0.5 py-0.5 text-center ${
+                          isDuplicate
+                            ? 'bg-amber-100 text-amber-900 font-extrabold'
+                            : isUnassigned
+                              ? 'bg-red-100/80 text-red-700 font-extrabold'
+                              : 'bg-emerald-50/50 text-gray-800'
+                        }`}
+                      >
+                        <div className="text-[10px] font-bold leading-tight">{sunDay}</div>
+                        <div
+                          className={`text-[8px] leading-tight truncate max-w-[46px] mx-auto ${
+                            isDuplicate
+                              ? 'text-amber-800 font-bold'
+                              : isUnassigned
+                                ? 'text-red-600 font-bold'
+                                : 'text-emerald-800'
+                          }`}
+                        >
+                          {isUnassigned
+                            ? '未割当'
+                            : assignees.map((a) => getShortStaffName(a.name)).join('・')}
+                        </div>
                       </td>
                     );
                   })}
-                  <td className="border border-black px-0.5 py-0.5 text-center">{annualCnt > 0 ? annualCnt : ''}</td>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-
-        <table className="w-full border-collapse border border-t-0 border-black text-[10px] mt-0">
-          <thead>
-            <tr className="bg-orange-200">
-              <th className="border border-black px-1 py-0.5 w-[136px] text-center font-bold" rowSpan={6}>
-                <div>{targetYear}</div>
-                <div>SUNDAY</div>
-              </th>
-              {MONTHS_1_TO_12.map((m) => (
-                <th key={m} className="border border-black px-0.5 py-0.5 text-center w-9 font-bold">
-                  {m}
-                </th>
               ))}
-              <th className="border border-black px-0.5 py-0.5 w-7 bg-white"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {[0, 1, 2, 3, 4].map((rowIdx) => (
-              <tr key={rowIdx}>
-                {MONTHS_1_TO_12.map((m) => {
-                  const sunDay = sundaysByMonth[m][rowIdx];
-                  return (
-                    <td
-                      key={m}
-                      className="border border-black px-0.5 py-0.5 text-center font-bold"
-                      style={
-                        !sunDay
-                          ? {
-                              backgroundImage:
-                                'linear-gradient(to bottom right, transparent calc(50% - 0.5px), #000 50%, transparent calc(50% + 0.5px))',
-                            }
-                          : undefined
-                      }
-                    >
-                      {sunDay || '\u00A0'}
-                    </td>
-                  );
-                })}
-                <td className="border border-black px-0.5 py-0.5"></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
       </div>
     </>
   );
