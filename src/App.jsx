@@ -20,10 +20,16 @@ import AnnualSundayBellModal from './components/AnnualSundayBellModal';
 import LeaveLedgerModal from './components/LeaveLedgerModal';
 import MealScheduleModal from './components/MealScheduleModal';
 import { DEFAULT_MEAL_CONFIG, normalizeMealConfig, resolveStaffMealConfig } from './utils/mealSchedule';
+import {
+  hasAnyUserInputMeta,
+  prepareUserInputsForExcelImport,
+  shouldHideClearedOffHopeOnPersonalCalendar,
+  mergeLatestPersonalInputsOnBulkSave,
+} from './utils/scheduleProtection';
 import { buildUndoHistoryKey, loadUndoHistory, saveUndoHistory, deleteUndoHistory, clearAllUndoHistories } from './utils/undoHistoryStorage';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc } from 'firebase/firestore';
+import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
 // ------------------------------------------------------------------
@@ -2255,6 +2261,7 @@ export default function WorkScheduleApp() {
   const [leaderData, setLeaderData] = useState({}); // カテゴリ1: 3クールにリーダー不在時などの手動リーダー背景色フラグ
   const [halfDayModes, setHalfDayModes] = useState({}); // 半日出勤シフトの扱い切替 ('paid' | 'furikyu_use' | 'furikyu_earn')
   const [userInputs, setUserInputs] = useState({}); // ★追加：個人が入力した箇所を記憶するリスト
+  const latestRemoteScheduleRef = useRef(null); // サーバー最新のスケジュールスナップショット（AI作成中やUndo時の個人入力保護用）
   const [isScheduleFinalized, setIsScheduleFinalized] = useState(false); // ★追加：当月シフトの確定（公開）フラグ
   const [fiscalYearSchedulesById, setFiscalYearSchedulesById] = useState({}); // 年度横断（4月〜翌3月）スケジュールキャッシュ
   const [fiscalYearLedgerDoc, setFiscalYearLedgerDoc] = useState(null); // 当該年度の年休付与マスタ (leaveLedgers/fy_{fy})
@@ -2630,6 +2637,7 @@ export default function WorkScheduleApp() {
 
     // 月切り替え時に前月のシフト・タスク等が残って表示/誤保存されないよう即座に初期化
     updateLoadedScheduleId(null);
+    latestRemoteScheduleRef.current = null;
     setShiftData({});
     setTaskData({});
     setBellData({});
@@ -2642,39 +2650,73 @@ export default function WorkScheduleApp() {
     setActivePopup(null);
 
     const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
+    const applyRemoteScheduleData = (exists, rawData) => {
+      const data = exists && rawData ? rawData : null;
+      latestRemoteScheduleRef.current = data || {
+        shifts: {},
+        tasks: {},
+        bells: {},
+        leaders: {},
+        halfDayModes: {},
+        userInputs: {},
+        changeRequests: [],
+        isFinalized: false,
+      };
+      // AI自動作成の週ごとライブ仮反映中は、画面の仮表示のみ保留し latestRemoteScheduleRef には最新個人入力を保持する
+      if (isAutoFillRunningRef.current) return;
+      if (data) {
+        setShiftData(data.shifts || {});
+        setTaskData(data.tasks || {});
+        setBellData(data.bells || {});
+        setLeaderData(data.leaders || {});
+        setHalfDayModes(data.halfDayModes || {});
+        setUserInputs(data.userInputs || {}); // ★追加: 保護リストを読み込む
+        setChangeRequests(Array.isArray(data.changeRequests) ? data.changeRequests : []);
+        setIsScheduleFinalized(Boolean(data.isFinalized));
+      } else {
+        setShiftData({});
+        setTaskData({});
+        setBellData({});
+        setLeaderData({});
+        setHalfDayModes({});
+        setUserInputs({});
+        setChangeRequests([]);
+        setIsScheduleFinalized(false);
+      }
+      updateLoadedScheduleId(scheduleId);
+    };
+
     const unsubSchedule = onSnapshot(
       scheduleDocRef,
       (docSnap) => {
         if (!isCurrentEffect) return;
-        // AI自動作成の週ごとライブ仮反映中は、保存完了または中断までスナップショットによる上書きを保留
-        if (isAutoFillRunningRef.current) return;
-        if (docSnap.exists()) {
-          const data = docSnap.data();
-          setShiftData(data.shifts || {});
-          setTaskData(data.tasks || {});
-          setBellData(data.bells || {});
-          setLeaderData(data.leaders || {});
-          setHalfDayModes(data.halfDayModes || {});
-          setUserInputs(data.userInputs || {}); // ★追加: 保護リストを読み込む
-          setChangeRequests(Array.isArray(data.changeRequests) ? data.changeRequests : []);
-          setIsScheduleFinalized(Boolean(data.isFinalized));
-        } else {
-          setShiftData({});
-          setTaskData({});
-          setBellData({});
-          setLeaderData({});
-          setHalfDayModes({});
-          setUserInputs({});
-          setChangeRequests([]);
-          setIsScheduleFinalized(false);
-        }
-        updateLoadedScheduleId(scheduleId);
+        applyRemoteScheduleData(docSnap.exists(), docSnap.exists() ? docSnap.data() : null);
       },
       (error) => {
         console.error('Schedule load error:', error);
         if (isCurrentEffect) updateLoadedScheduleId(scheduleId);
       }
     );
+
+    // スマホのスリープ復帰・バックグラウンドタブ復帰・通信復帰時に即座にサーバー最新データを再取得してリアルタイム反映
+    let lastResumeFetchAt = 0;
+    const syncLatestOnResume = () => {
+      if (!isCurrentEffect) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastResumeFetchAt < 1500) return;
+      lastResumeFetchAt = now;
+      getDocFromServer(scheduleDocRef)
+        .catch(() => getDoc(scheduleDocRef))
+        .then((snap) => {
+          if (!isCurrentEffect || !snap) return;
+          applyRemoteScheduleData(snap.exists(), snap.exists() ? snap.data() : null);
+        })
+        .catch(() => {});
+    };
+    document.addEventListener('visibilitychange', syncLatestOnResume);
+    window.addEventListener('online', syncLatestOnResume);
+    window.addEventListener('focus', syncLatestOnResume);
 
     // Step 3: 月またぎの連勤・週休・3クール連続判定のため前月スケジュールもリアルタイム購読
     const prevScheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', prevScheduleId);
@@ -2696,6 +2738,9 @@ export default function WorkScheduleApp() {
 
     return () => {
       isCurrentEffect = false;
+      document.removeEventListener('visibilitychange', syncLatestOnResume);
+      window.removeEventListener('online', syncLatestOnResume);
+      window.removeEventListener('focus', syncLatestOnResume);
       unsubSchedule();
       unsubPrevSchedule();
     };
@@ -2822,6 +2867,96 @@ export default function WorkScheduleApp() {
     }
   };
 
+  // 単一セル編集・理由保存用のピンポイント部分更新（他職員・他日のシフトや個人希望を絶対に上書きしない）
+  const DELETE_SCHEDULE_FIELD = '__DELETE_SCHEDULE_FIELD__';
+  const patchScheduleDocFields = async (fieldEntries) => {
+    if (!authUser || !Array.isArray(fieldEntries) || fieldEntries.length === 0) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) return;
+    const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
+
+    const updateArgs = [];
+    fieldEntries.forEach(({ path, value }) => {
+      if (!Array.isArray(path) || path.length === 0) return;
+      updateArgs.push(new FieldPath(...path.map((p) => String(p))));
+      updateArgs.push(value === DELETE_SCHEDULE_FIELD ? deleteField() : value);
+    });
+    if (updateArgs.length === 0) return;
+
+    try {
+      await updateDoc(scheduleDocRef, ...updateArgs);
+    } catch (e) {
+      if (e?.code === 'not-found') {
+        const initPayload = {};
+        fieldEntries.forEach(({ path, value }) => {
+          if (!Array.isArray(path) || path.length === 0 || value === DELETE_SCHEDULE_FIELD) return;
+          let cur = initPayload;
+          for (let i = 0; i < path.length - 1; i++) {
+            const key = String(path[i]);
+            if (!cur[key] || typeof cur[key] !== 'object') cur[key] = {};
+            cur = cur[key];
+          }
+          cur[String(path[path.length - 1])] = value;
+        });
+        await setDoc(scheduleDocRef, initPayload, { merge: true });
+      } else {
+        console.error('Patch schedule fields error:', e);
+      }
+    }
+  };
+
+  // サーバー上の最新スケジュールデータを取得（一括保存直前の個人入力保護用）
+  const fetchLatestRemoteSchedule = async () => {
+    const scheduleId = `schedule_${year}_${month}`;
+    if (!authUser) return latestRemoteScheduleRef.current;
+    const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
+    try {
+      const snap = await getDocFromServer(scheduleDocRef);
+      if (snap.exists()) {
+        const d = snap.data();
+        latestRemoteScheduleRef.current = d;
+        return d;
+      }
+      return latestRemoteScheduleRef.current;
+    } catch {
+      try {
+        const snap = await getDoc(scheduleDocRef);
+        if (snap.exists()) {
+          const d = snap.data();
+          latestRemoteScheduleRef.current = d;
+          return d;
+        }
+      } catch {
+        // ignore
+      }
+      return latestRemoteScheduleRef.current;
+    }
+  };
+
+  // 勤務変更申請（changeRequests）のみをトランザクションで安全に更新（shifts / userInputs を一切上書きしない）
+  const mutateChangeRequestsOnly = async (mutator) => {
+    if (!authUser || typeof mutator !== 'function') return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) return;
+    const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(scheduleDocRef);
+        const currentList = snap.exists() && Array.isArray(snap.data()?.changeRequests)
+          ? snap.data().changeRequests
+          : [];
+        const nextList = mutator(currentList);
+        if (snap.exists()) {
+          tx.update(scheduleDocRef, { changeRequests: nextList });
+        } else {
+          tx.set(scheduleDocRef, { changeRequests: nextList }, { merge: true });
+        }
+      });
+    } catch (e) {
+      console.error('Change requests transaction error:', e);
+    }
+  };
+
   // ★追加：当月シフトの確定（公開）ON/OFFを切り替え（確定済みの月は個人カレンダーの希望表示を非表示化）
   const handleToggleScheduleFinalized = async () => {
     if (!authUser || !isMasterAdmin) return;
@@ -2918,20 +3053,8 @@ export default function WorkScheduleApp() {
     return {};
   };
 
-  // userInputsエントリに保持すべき履歴・管理者メタデータが残っているか判定
-  const hasAnyUserInputMetadata = (entry) =>
-    Boolean(
-      entry &&
-        typeof entry === 'object' &&
-        (entry.shift ||
-          entry.task ||
-          entry.teamShiftBy ||
-          entry.teamTaskBy ||
-          entry.editedShiftBy ||
-          entry.editedTaskBy ||
-          entry.editedBellBy ||
-          entry.editedLeaderBy)
-    );
+  // userInputsエントリに保持すべき履歴・理由・管理者メタデータが残っているか判定
+  const hasAnyUserInputMetadata = (entry) => hasAnyUserInputMeta(entry);
 
   // 本人が入力した元の希望シフトコードを取得
   const getUserRequestedShift = (staffId, day) => {
@@ -3104,7 +3227,7 @@ export default function WorkScheduleApp() {
 
       const nextList = [newReq, ...changeRequests];
       setChangeRequests(nextList);
-      saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, nextList);
+      mutateChangeRequestsOnly((cur) => [newReq, ...cur.filter((r) => r && r.id !== newReq.id)]);
       setCrReason('');
       alert(`${partner.name}さんとのシフト交換申請を送信しました。\n管理者の承認後に勤務表へ反映されます。`);
     } else {
@@ -3138,7 +3261,7 @@ export default function WorkScheduleApp() {
 
       const nextList = [newReq, ...changeRequests];
       setChangeRequests(nextList);
-      saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, nextList);
+      mutateChangeRequestsOnly((cur) => [newReq, ...cur.filter((r) => r && r.id !== newReq.id)]);
       setCrReason('');
       alert('勤務変更（休み等）の申請を送信しました。\n管理者の承認後に勤務表へ反映されます。');
     }
@@ -3152,7 +3275,7 @@ export default function WorkScheduleApp() {
     if (target.status !== 'pending') return;
     const nextList = changeRequests.filter(r => r && r.id !== reqId);
     setChangeRequests(nextList);
-    saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, nextList);
+    mutateChangeRequestsOnly((cur) => cur.filter((r) => r && r.id !== reqId));
   };
 
   // カテゴリ3(B案): 全体管理者が承認カード上で入れ替え対象チェック（シフト・タスク・ベル等）を微調整するヘルパー
@@ -3161,7 +3284,7 @@ export default function WorkScheduleApp() {
     const patch = typeof keyOrPatch === 'string' ? { [keyOrPatch]: value } : keyOrPatch;
     const nextList = changeRequests.map(r => (r && r.id === reqId ? { ...r, ...patch } : r));
     setChangeRequests(nextList);
-    saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, nextList);
+    mutateChangeRequestsOnly((cur) => cur.map((r) => (r && r.id === reqId ? { ...r, ...patch } : r)));
   };
 
   // シフト変更・消去・AI反映後に半日出勤シフト以外へ変わったセルの halfDayModes を自動クリーンアップするヘルパー
@@ -3413,11 +3536,14 @@ export default function WorkScheduleApp() {
   // カテゴリ3(B案): 全体管理者による申請の却下
   const handleRejectChangeRequest = (reqId) => {
     if (!isMasterAdmin) return;
+    const resolvedAt = new Date().toISOString();
     const nextChangeRequests = changeRequests.map(r =>
-      r && r.id === reqId ? { ...r, status: 'rejected', resolvedAt: new Date().toISOString() } : r
+      r && r.id === reqId ? { ...r, status: 'rejected', resolvedAt } : r
     );
     setChangeRequests(nextChangeRequests);
-    saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, nextChangeRequests);
+    mutateChangeRequestsOnly((cur) =>
+      cur.map((r) => (r && r.id === reqId ? { ...r, status: 'rejected', resolvedAt } : r))
+    );
   };
 
   // カテゴリ3(B案): 処理済み（承認済・却下）の申請履歴をクリア
@@ -3425,7 +3551,7 @@ export default function WorkScheduleApp() {
     if (!isMasterAdmin) return;
     const nextChangeRequests = changeRequests.filter(r => r && r.status === 'pending');
     setChangeRequests(nextChangeRequests);
-    saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, nextChangeRequests);
+    mutateChangeRequestsOnly((cur) => cur.filter((r) => r && r.status === 'pending'));
   };
 
   // スタッフが既存の希望に対して「希望理由のみ」を追記・更新・削除するハンドラ
@@ -3437,7 +3563,8 @@ export default function WorkScheduleApp() {
 
     const currentShiftBefore = shiftData[staffId]?.[day];
     const currentTaskBefore = taskData[staffId]?.[day];
-    const entry = normalizeUserInputEntry(userInputs[staffId]?.[day], currentShiftBefore, currentTaskBefore);
+    const rawBefore = userInputs[staffId]?.[day];
+    const entry = normalizeUserInputEntry(rawBefore, currentShiftBefore, currentTaskBefore);
 
     const targetShift = entry.shift || currentShiftBefore;
     if (!targetShift) return;
@@ -3459,7 +3586,14 @@ export default function WorkScheduleApp() {
     };
 
     setUserInputs(nextUserInputs);
-    saveSchedule(shiftData, taskData, nextUserInputs);
+    if (rawBefore && typeof rawBefore !== 'object') {
+      patchScheduleDocFields([{ path: ['userInputs', staffId, day], value: entry }]);
+    } else {
+      patchScheduleDocFields([
+        { path: ['userInputs', staffId, day, 'shift'], value: targetShift },
+        { path: ['userInputs', staffId, day, 'reason'], value: trimmed || DELETE_SCHEDULE_FIELD },
+      ]);
+    }
   };
 
   // ポップアップ切替時に希望理由オート保存ステータスをリセット
@@ -3539,19 +3673,34 @@ export default function WorkScheduleApp() {
     let nextShifts = shiftData;
     let nextTasks = taskData;
 
+    let didClearCell = false;
     // 現在のシフト・タスクが元の希望と同じままだった場合は、セル自体も空欄にする
     if (type === 'shift' && reqCode && currentShiftBefore === reqCode) {
       nextShifts = { ...shiftData, [staffId]: { ...(shiftData[staffId] || {}) } };
       delete nextShifts[staffId][day];
       setShiftData(nextShifts);
+      didClearCell = true;
     } else if (type === 'task' && reqCode && currentTaskBefore === reqCode) {
       nextTasks = { ...taskData, [staffId]: { ...(taskData[staffId] || {}) } };
       delete nextTasks[staffId][day];
       setTaskData(nextTasks);
+      didClearCell = true;
     }
 
     setUserInputs(nextUserInputs);
-    saveSchedule(nextShifts, nextTasks, nextUserInputs);
+    const patches = [
+      {
+        path: ['userInputs', staffId, day],
+        value: hasAnyUserInputMetadata(entry) ? entry : DELETE_SCHEDULE_FIELD,
+      },
+    ];
+    if (didClearCell) {
+      patches.push({
+        path: [type === 'shift' ? 'shifts' : 'tasks', staffId, day],
+        value: DELETE_SCHEDULE_FIELD,
+      });
+    }
+    patchScheduleDocFields(patches);
   };
 
   // 現在のシフト設定に整合した休み希望カウント対象コード一覧を解決
@@ -3975,15 +4124,49 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         }
       }
 
-      if (hasAnyUserInputMetadata(entry)) {
+      const keepUserMeta = hasAnyUserInputMetadata(entry);
+      if (keepUserMeta) {
         nextUserInputs[staffId][day] = entry;
       } else {
         delete nextUserInputs[staffId][day];
       }
 
       setShiftData(nextShifts);
-      setUserInputs(nextUserInputs); // ★追加
-      saveSchedule(nextShifts, taskData, nextUserInputs, bellData, nextLeaders, changeRequests, nextHalfDayModes); // ★引数追加
+      setUserInputs(nextUserInputs);
+
+      const cellPatches = [
+        { path: ['shifts', staffId, day], value: toolCode || DELETE_SCHEDULE_FIELD },
+      ];
+      const rawBefore = userInputs[staffId]?.[day];
+      if (appUser.role === 'staff' && (!rawBefore || typeof rawBefore === 'object')) {
+        if (!keepUserMeta) {
+          cellPatches.push({ path: ['userInputs', staffId, day], value: DELETE_SCHEDULE_FIELD });
+        } else if (toolCode) {
+          cellPatches.push({ path: ['userInputs', staffId, day, 'shift'], value: toolCode });
+          if (reasonOverride !== undefined) {
+            const trimmedReason = reasonOverride.trim().slice(0, 50);
+            cellPatches.push({
+              path: ['userInputs', staffId, day, 'reason'],
+              value: trimmedReason || DELETE_SCHEDULE_FIELD,
+            });
+          }
+        } else {
+          cellPatches.push({ path: ['userInputs', staffId, day, 'shift'], value: DELETE_SCHEDULE_FIELD });
+          cellPatches.push({ path: ['userInputs', staffId, day, 'reason'], value: DELETE_SCHEDULE_FIELD });
+        }
+      } else {
+        cellPatches.push({
+          path: ['userInputs', staffId, day],
+          value: keepUserMeta ? entry : DELETE_SCHEDULE_FIELD,
+        });
+      }
+      if (nextLeaders !== leaderData) {
+        cellPatches.push({ path: ['leaders', staffId, day], value: DELETE_SCHEDULE_FIELD });
+      }
+      if (nextHalfDayModes !== halfDayModes) {
+        cellPatches.push({ path: ['halfDayModes', staffId, day], value: DELETE_SCHEDULE_FIELD });
+      }
+      patchScheduleDocFields(cellPatches);
     } else {
       if (appUser.role === 'admin') {
         const changedTask = (toolCode || null) !== (currentTaskBefore || null);
@@ -4042,15 +4225,36 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         }
       }
 
-      if (hasAnyUserInputMetadata(entry)) {
+      const keepTaskMeta = hasAnyUserInputMetadata(entry);
+      if (keepTaskMeta) {
         nextUserInputs[staffId][day] = entry;
       } else {
         delete nextUserInputs[staffId][day];
       }
 
       setTaskData(nextTasks);
-      setUserInputs(nextUserInputs); // ★追加
-      saveSchedule(shiftData, nextTasks, nextUserInputs); // ★引数追加
+      setUserInputs(nextUserInputs);
+
+      const taskPatches = [
+        { path: ['tasks', staffId, day], value: toolCode || DELETE_SCHEDULE_FIELD },
+      ];
+      const rawBefore = userInputs[staffId]?.[day];
+      if (appUser.role === 'staff' && (!rawBefore || typeof rawBefore === 'object')) {
+        if (!keepTaskMeta) {
+          taskPatches.push({ path: ['userInputs', staffId, day], value: DELETE_SCHEDULE_FIELD });
+        } else {
+          taskPatches.push({
+            path: ['userInputs', staffId, day, 'task'],
+            value: toolCode || DELETE_SCHEDULE_FIELD,
+          });
+        }
+      } else {
+        taskPatches.push({
+          path: ['userInputs', staffId, day],
+          value: keepTaskMeta ? entry : DELETE_SCHEDULE_FIELD,
+        });
+      }
+      patchScheduleDocFields(taskPatches);
     }
   };
 
@@ -4097,7 +4301,13 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
 
     setBellData(nextBells);
     setUserInputs(nextUserInputs);
-    saveSchedule(shiftData, taskData, nextUserInputs, nextBells, leaderData);
+    patchScheduleDocFields([
+      { path: ['bells', staffId, day], value: willTurnOn ? true : DELETE_SCHEDULE_FIELD },
+      {
+        path: ['userInputs', staffId, day],
+        value: hasAnyUserInputMetadata(entry) ? entry : DELETE_SCHEDULE_FIELD,
+      },
+    ]);
   };
 
   // 各施設(君津・坂田)の手動リーダー色付け（3クールにリーダー不在時など）をON/OFF切り替え
@@ -4141,12 +4351,18 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       }
     };
 
+    const leaderPatches = [];
     if (isCurrentlyOn) {
       const staffLeaders = { ...(nextLeaders[staffId] || {}) };
       delete staffLeaders[day];
       if (Object.keys(staffLeaders).length > 0) nextLeaders[staffId] = staffLeaders;
       else delete nextLeaders[staffId];
       updateLeaderOwnerMark(staffId, null);
+      leaderPatches.push({ path: ['leaders', staffId, day], value: DELETE_SCHEDULE_FIELD });
+      leaderPatches.push({
+        path: ['userInputs', staffId, day],
+        value: nextUserInputs[staffId]?.[day] || DELETE_SCHEDULE_FIELD,
+      });
     } else {
       // 同一施設(坂田・君津別)の他の手動リーダー指定は解除し、施設ごとに1名に揃える
       Object.keys(nextLeaders).forEach(otherId => {
@@ -4159,15 +4375,25 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           if (Object.keys(updatedOther).length > 0) nextLeaders[otherId] = updatedOther;
           else delete nextLeaders[otherId];
           updateLeaderOwnerMark(otherId, null);
+          leaderPatches.push({ path: ['leaders', otherId, day], value: DELETE_SCHEDULE_FIELD });
+          leaderPatches.push({
+            path: ['userInputs', otherId, day],
+            value: nextUserInputs[otherId]?.[day] || DELETE_SCHEDULE_FIELD,
+          });
         }
       });
       nextLeaders[staffId] = { ...(nextLeaders[staffId] || {}), [day]: true };
       updateLeaderOwnerMark(staffId, loginAdminKey);
+      leaderPatches.push({ path: ['leaders', staffId, day], value: true });
+      leaderPatches.push({
+        path: ['userInputs', staffId, day],
+        value: nextUserInputs[staffId]?.[day] || DELETE_SCHEDULE_FIELD,
+      });
     }
 
     setLeaderData(nextLeaders);
     setUserInputs(nextUserInputs);
-    saveSchedule(shiftData, taskData, nextUserInputs, bellData, nextLeaders);
+    patchScheduleDocFields(leaderPatches);
   };
 
   // 半日出勤シフト（E/H/O/Z1等）の「年(半年休) / 振(半振休) / 振休発生(+0.5)」切替ハンドラ
@@ -4207,7 +4433,12 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     else delete nextHalfModes[staffId];
 
     setHalfDayModes(nextHalfModes);
-    saveSchedule(shiftData, taskData, userInputs, bellData, leaderData, changeRequests, nextHalfModes);
+    patchScheduleDocFields([
+      {
+        path: ['halfDayModes', staffId, day],
+        value: nextMode === defaultMode ? DELETE_SCHEDULE_FIELD : nextMode,
+      },
+    ]);
   };
 
   const handleCellClick = (e, staffId, day, type) => {
@@ -9845,6 +10076,23 @@ ${dailyCheckExampleLines}
       setAiLoadingSubDetail('クラウドデータベースへ確定シフトを書き込んでいます');
       updateStepItem('finish', { status: 'active', detail: '保存中...' });
 
+      // AI実行中(1〜2分間)にスタッフ本人が入力・変更した個人希望があればサーバー最新データから保護マージ
+      const latestRemoteForAi = await fetchLatestRemoteSchedule();
+      const mergedAfterAi = mergeLatestPersonalInputsOnBulkSave({
+        targetShifts: finalShifts,
+        targetTasks: finalTasks,
+        targetUserInputs: finalUserInputs,
+        latestServerData: latestRemoteForAi,
+        baselineData: {
+          shifts: originalShifts,
+          tasks: originalTasks,
+          userInputs: originalUserInputs,
+        },
+      });
+      finalShifts = mergedAfterAi.shifts;
+      finalTasks = mergedAfterAi.tasks;
+      finalUserInputs = mergedAfterAi.userInputs;
+
       isAutoFillRunningRef.current = false;
       recordAdminUndoSnapshot({
         shifts: originalShifts,
@@ -11904,14 +12152,34 @@ ${messageText}`;
         label: 'Excel読込',
         detail: `${excelImportPreview.fileName}（${modeLabel}・${excelImportPlan.totalChanges}セル）`,
       });
-      const nextHalfDayModes = pruneOrphanHalfDayModes(excelImportPlan.nextShifts, halfDayModes);
-      setShiftData(excelImportPlan.nextShifts);
+      // Excel読込で上段シフトが空欄クリアされても、個人が入れた希望バッジと理由が個人・管理画面双方で確実に残るよう userInputs を整形＆最新個人入力と同期
+      const latestRemoteForExcel = await fetchLatestRemoteSchedule();
+      const preparedExcelUserInputs = prepareUserInputsForExcelImport({
+        currentShiftData: shiftData,
+        currentTaskData: taskData,
+        currentUserInputs: userInputs,
+        nextShifts: excelImportPlan.nextShifts,
+      });
+      const mergedExcel = mergeLatestPersonalInputsOnBulkSave({
+        targetShifts: excelImportPlan.nextShifts,
+        targetTasks: taskData,
+        targetUserInputs: preparedExcelUserInputs,
+        latestServerData: latestRemoteForExcel,
+        baselineData: {
+          shifts: shiftData,
+          tasks: taskData,
+          userInputs,
+        },
+      });
+      const nextHalfDayModes = pruneOrphanHalfDayModes(mergedExcel.shifts, halfDayModes);
+      setShiftData(mergedExcel.shifts);
+      setTaskData(mergedExcel.tasks);
+      setUserInputs(mergedExcel.userInputs);
       setHalfDayModes(nextHalfDayModes);
-      // 上段シフトのみ更新し、下段タスク・希望履歴・理由・ベル・リーダー等はそのまま保持（半日以外へ変わったセルのhalfDayModesのみ整合整理）
       await saveSchedule(
-        excelImportPlan.nextShifts,
-        taskData,
-        userInputs,
+        mergedExcel.shifts,
+        mergedExcel.tasks,
+        mergedExcel.userInputs,
         bellData,
         leaderData,
         changeRequests,
@@ -12024,18 +12292,40 @@ ${messageText}`;
     commitUndoHistory(nextHistory);
   };
 
-  const applyScheduleSnapshotForHistory = (snapshot) => {
+  const applyScheduleSnapshotForHistory = async (snapshot) => {
     if (!snapshot) return;
     const restored = cloneScheduleSnapshot(snapshot);
-    scheduleSnapshotRef.current = restored;
+    // スナップショット撮影後に一般職員が個人で入力した希望・シフトが巻き戻って消えないようサーバー最新から保護マージ
+    const latestRemote = await fetchLatestRemoteSchedule();
+    const merged = mergeLatestPersonalInputsOnBulkSave({
+      targetShifts: restored.shifts,
+      targetTasks: restored.tasks,
+      targetUserInputs: restored.userInputs,
+      latestServerData: latestRemote,
+    });
+    const safeRestored = {
+      ...restored,
+      shifts: merged.shifts,
+      tasks: merged.tasks,
+      userInputs: merged.userInputs,
+    };
+    scheduleSnapshotRef.current = safeRestored;
     setActivePopup(null);
-    setShiftData(restored.shifts);
-    setTaskData(restored.tasks);
-    setUserInputs(restored.userInputs);
-    setBellData(restored.bells);
-    setLeaderData(restored.leaders);
-    setHalfDayModes(restored.halfDayModes || {});
-    saveSchedule(restored.shifts, restored.tasks, restored.userInputs, restored.bells, restored.leaders, changeRequests, restored.halfDayModes || {});
+    setShiftData(safeRestored.shifts);
+    setTaskData(safeRestored.tasks);
+    setUserInputs(safeRestored.userInputs);
+    setBellData(safeRestored.bells);
+    setLeaderData(safeRestored.leaders);
+    setHalfDayModes(safeRestored.halfDayModes || {});
+    await saveSchedule(
+      safeRestored.shifts,
+      safeRestored.tasks,
+      safeRestored.userInputs,
+      safeRestored.bells,
+      safeRestored.leaders,
+      changeRequests,
+      safeRestored.halfDayModes || {}
+    );
   };
 
   const handleUndoSchedule = () => {
@@ -13580,16 +13870,16 @@ ${messageText}`;
                     const reqShiftCode = day ? getUserRequestedShift(appUser.id, day) : null;
                     const reqShift = reqShiftCode ? shiftDefs[reqShiftCode] : null;
                     const reqReason = day ? getUserRequestedReason(appUser.id, day) : '';
-                    const isClearedOffHope = Boolean(
-                      !shift &&
-                      reqShiftCode &&
-                      (reqShiftCode === 'HOPE' ||
-                        (reqShift &&
-                          isTrueOffShiftDef(reqShift, categoryDefs) &&
-                          (isReqCategoryId(reqShift.category, categoryDefs) ||
-                            reqShift.label === '希望' ||
-                            reqShift.label === '休')))
-                    );
+                    const rawPersonalUserEntry = day ? userInputs[appUser.id]?.[day] : null;
+                    const isClearedOffHope = shouldHideClearedOffHopeOnPersonalCalendar({
+                      hasUpperShift: Boolean(shift),
+                      reqShiftCode,
+                      reqShiftDef: reqShift,
+                      rawUserEntry: rawPersonalUserEntry,
+                      isScheduleFinalized,
+                      isTrueOffFn: (def) => isTrueOffShiftDef(def, categoryDefs),
+                      isReqCatFn: (catId) => isReqCategoryId(catId, categoryDefs),
+                    });
                     const cellYear = cell.date.getFullYear();
                     const cellMonth = cell.date.getMonth() + 1;
                     const cellDay = cell.date.getDate();
@@ -15147,7 +15437,10 @@ ${messageText}`;
                             if (teamShiftLock) {
                               shiftTooltips.push(`【${TEAM_ADMIN_LABELS[teamShiftLock]}入力】AI変更ロック中（条件計算には反映）`);
                             }
-                            if (appUser.role === 'admin' && reqShiftCode) {
+                            const canViewCellRequestBadge =
+                              appUser.role === 'admin' ||
+                              (appUser.role === 'staff' && staff.id === appUser.id && !isScheduleFinalized);
+                            if (canViewCellRequestBadge && reqShiftCode) {
                               const reqLabel = reqShift?.label || reqShiftCode;
                               if (shiftCode !== reqShiftCode) {
                                 shiftTooltips.push(`【個人希望】${reqLabel} → 現在: ${shift ? shift.label : '空欄'}`);
@@ -15216,7 +15509,7 @@ ${messageText}`;
                                     {teamShiftLock && (
                                       <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500 pointer-events-none" />
                                     )}
-                                    {appUser.role === 'admin' && reqShiftCode && (
+                                    {canViewCellRequestBadge && reqShiftCode && (
                                       shiftCode !== reqShiftCode ? (
                                         <span className={`absolute top-[1px] right-[1px] px-1 py-[1px] rounded text-[8px] leading-none bg-pink-100 text-pink-700 border border-pink-200 font-bold pointer-events-none inline-flex items-center gap-0.5 ${teamShiftLock ? 'max-w-[27px]' : 'max-w-[34px]'}`}>
                                           <span className="truncate">{reqShift?.label || reqShiftCode}</span>
@@ -15229,7 +15522,7 @@ ${messageText}`;
                                       )
                                     )}
                                     {shift ? (
-                                      <span className={`font-bold text-xs leading-none ${shift.text} ${appUser.role === 'admin' && reqShiftCode && shiftCode !== reqShiftCode ? 'mt-[13px]' : ''}`}>
+                                      <span className={`font-bold text-xs leading-none ${shift.text} ${canViewCellRequestBadge && reqShiftCode && shiftCode !== reqShiftCode ? 'mt-[13px]' : ''}`}>
                                         {shift.label}
                                       </span>
                                     ) : null}
@@ -16032,7 +16325,13 @@ ${messageText}`;
                               const nextInputs = { ...userInputs, [activePopup.staffId]: { ...(userInputs[activePopup.staffId] || {}), [activePopup.day]: entry } };
                               setShiftData(nextShifts);
                               setUserInputs(nextInputs);
-                              saveSchedule(nextShifts, taskData, nextInputs);
+                              patchScheduleDocFields([
+                                { path: ['shifts', activePopup.staffId, activePopup.day], value: popupReqCode },
+                                {
+                                  path: ['userInputs', activePopup.staffId, activePopup.day],
+                                  value: hasAnyUserInputMetadata(entry) ? entry : DELETE_SCHEDULE_FIELD,
+                                },
+                              ]);
                             } else {
                               handleUpdateCell(activePopup.staffId, activePopup.day, popupReqCode, activePopup.type);
                             }
