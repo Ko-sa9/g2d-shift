@@ -2188,7 +2188,7 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
         </h2>
         <p className="text-xs text-center text-gray-500 mb-6">
           {selectedRole === 'staff'
-            ? '個人のログインIDとパスワードでログインしてください（管理者権限がある職員はログイン後に管理画面へ切替できます）'
+            ? '個人のログインIDとパスワードでログインしてください'
             : '緊急・初期設定用の管理者共通パスワードで直接ログインします'}
         </p>
         {selectedRole === 'admin' && (
