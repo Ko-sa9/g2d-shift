@@ -199,6 +199,50 @@ const TEAM_ADMIN_LABELS = {
   hhd: 'HHD班管理者',
 };
 
+const ADMIN_ROLE_KEYS = ['all', 'ope', 'echo', 'hhd'];
+
+const ADMIN_ROLE_META = {
+  all: {
+    key: 'all',
+    short: '全体管理',
+    label: '全体管理者',
+    desc: '全シフト・設定・AI作成・権限管理が可能',
+    badgeClass: 'bg-red-100 text-red-700 border-red-200',
+    cardClass: 'bg-red-50/50 border-red-200',
+  },
+  ope: {
+    key: 'ope',
+    short: 'オペ管理',
+    label: 'オペ班管理者',
+    desc: 'オペ班の許可シフト・タスク入力が可能',
+    badgeClass: 'bg-teal-100 text-teal-800 border-teal-200',
+    cardClass: 'bg-teal-50/50 border-teal-200',
+  },
+  echo: {
+    key: 'echo',
+    short: 'エコー管理',
+    label: 'エコー班管理者',
+    desc: 'エコー班の許可シフト・タスク入力が可能',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    cardClass: 'bg-emerald-50/50 border-emerald-200',
+  },
+  hhd: {
+    key: 'hhd',
+    short: 'HHD管理',
+    label: 'HHD班管理者',
+    desc: 'HHD班の許可シフト・タスク入力が可能',
+    badgeClass: 'bg-cyan-100 text-cyan-800 border-cyan-200',
+    cardClass: 'bg-cyan-50/50 border-cyan-200',
+  },
+};
+
+const normalizeStaffAdminRole = (role) => {
+  if (!role || typeof role !== 'string') return '';
+  const trimmed = role.trim();
+  if (trimmed === 'opera') return 'ope';
+  return ADMIN_ROLE_KEYS.includes(trimmed) ? trimmed : '';
+};
+
 const DEFAULT_FACILITY_SKILL_TARGETS = {
   saka: { isLeader: 1, canEcho: 0, canMachine: 0, canFollow: 0, isVeteran: 0 },
   kimi: { isLeader: 1, canEcho: 0, canMachine: 0, canFollow: 0, isVeteran: 0 },
@@ -2096,10 +2140,18 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
 
   const handleLogin = () => {
     if (selectedRole === 'admin') {
-      const foundViewKey = Object.keys(adminSettings).find(key => adminSettings[key]?.password === password);
+      const foundViewKey = Object.keys(adminSettings).find(
+        key => ADMIN_ROLE_KEYS.includes(key) && adminSettings[key]?.password === password
+      );
       
       if (foundViewKey) {
-        onLogin({ role: 'admin', name: '管理者', initialView: foundViewKey });
+        onLogin({
+          role: 'admin',
+          name: '管理者',
+          initialView: foundViewKey,
+          authSource: 'legacyAdmin',
+          grantedAdminRole: foundViewKey,
+        });
       } else {
         setError('パスワードが違います。');
       }
@@ -2110,7 +2162,14 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
         return;
       }
       if (password === staff.password) {
-        onLogin({ role: 'staff', ...staff });
+        const grantedAdminRole = normalizeStaffAdminRole(staff.adminRole);
+        onLogin({
+          ...staff,
+          role: 'staff',
+          authSource: 'staff',
+          staffId: staff.id,
+          grantedAdminRole,
+        });
       } else {
         setError('パスワードが違います (初期: 職員IDと同じ)');
       }
@@ -2120,22 +2179,47 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
   return (
     <div className="flex items-center justify-center min-h-screen bg-gray-100 p-4">
       <div className="bg-white p-8 rounded-xl shadow-lg w-full max-w-md">
-        <h2 className="text-2xl font-bold text-center text-gray-800 mb-6 flex justify-center items-center gap-2">
+        <h2 className="text-2xl font-bold text-center text-gray-800 mb-2 flex justify-center items-center gap-2">
           <Calculator className="text-blue-600"/> 勤務表システム
         </h2>
-        <div className="flex bg-gray-100 p-1 rounded-lg mb-6">
-          <button className={`flex-1 py-2 rounded-md font-bold text-sm transition ${selectedRole === 'staff' ? 'bg-white shadow text-blue-600' : 'text-gray-500'}`} onClick={() => { setSelectedRole('staff'); setError(''); }}>職員ログイン</button>
-          <button className={`flex-1 py-2 rounded-md font-bold text-sm transition ${selectedRole === 'admin' ? 'bg-white shadow text-red-600' : 'text-gray-500'}`} onClick={() => { setSelectedRole('admin'); setError(''); }}>管理者ログイン</button>
-        </div>
+        <p className="text-xs text-center text-gray-500 mb-6">
+          {selectedRole === 'staff'
+            ? '個人のログインIDとパスワードでログインしてください（管理者権限がある職員はログイン後に管理画面へ切替できます）'
+            : '緊急・初期設定用の管理者共通パスワードで直接ログインします'}
+        </p>
+        {selectedRole === 'admin' && (
+          <div className="mb-4 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck size={15} className="shrink-0" />
+              <span>管理者パスワード直接ログイン（緊急用）</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => { setSelectedRole('staff'); setPassword(''); setError(''); }}
+              className="text-[11px] underline hover:text-red-900 shrink-0"
+            >
+              戻る
+            </button>
+          </div>
+        )}
         <div className="space-y-4">
           {selectedRole === 'staff' && (
             <div>
               <label className="block text-sm font-bold text-gray-600 mb-1">ログインID</label>
-              <input type="text" className="w-full border p-2 rounded-lg" value={loginId} onChange={e => setLoginId(e.target.value)} placeholder="IDを入力" />
+              <input
+                type="text"
+                className="w-full border p-2 rounded-lg"
+                value={loginId}
+                onChange={e => setLoginId(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && handleLogin()}
+                placeholder="IDを入力"
+              />
             </div>
           )}
           <div>
-            <label className="block text-sm font-bold text-gray-600 mb-1">パスワード</label>
+            <label className="block text-sm font-bold text-gray-600 mb-1">
+              {selectedRole === 'admin' ? '管理者共通パスワード' : 'パスワード'}
+            </label>
             <input type="password" className="w-full border p-2 rounded-lg" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleLogin()}/>
           </div>
           {error && <p className="text-red-500 text-sm font-bold text-center">{error}</p>}
@@ -2149,9 +2233,22 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
             <button onClick={handleLogin} className={`w-full py-3 rounded-lg font-bold text-white shadow transition transform active:scale-95 ${selectedRole === 'admin' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}>ログイン</button>
           )}
           
-          <div className="text-xs text-gray-400 text-center mt-4">
-            ※パスワード変更はログイン後に行えます。<br/>
-            忘れた場合は管理者へ連絡してください。
+          <div className="text-xs text-gray-400 text-center mt-4 space-y-2">
+            <div>
+              ※パスワード変更はログイン後に行えます。<br/>
+              忘れた場合は管理者へ連絡してください。
+            </div>
+            {selectedRole === 'staff' && (
+              <div className="pt-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => { setSelectedRole('admin'); setPassword(''); setError(''); }}
+                  className="text-[11px] text-gray-400 hover:text-red-600 underline transition"
+                >
+                  緊急・初期設定用：管理者共通パスワードで直接ログイン
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -2204,7 +2301,18 @@ const writeSavedAuthSession = (user, adminSettingsMap = DEFAULT_ADMIN_SETTINGS) 
       sessionStorage.removeItem(SAVED_AUTH_SESSION_KEY);
       return;
     }
-    if (user.role === 'admin') {
+    if (user.authSource === 'staff' || (user.role === 'staff' && user.id)) {
+      const targetStaffId = user.staffId || user.id;
+      sessionStorage.setItem(
+        SAVED_AUTH_SESSION_KEY,
+        JSON.stringify({
+          role: 'staff',
+          staffId: targetStaffId,
+          activeAdminMode: user.role === 'admin',
+          sig: createAuthFingerprint(user.password ?? ''),
+        })
+      );
+    } else if (user.role === 'admin') {
       const viewKey = user.initialView || 'all';
       const pwd = adminSettingsMap?.[viewKey]?.password ?? '';
       sessionStorage.setItem(
@@ -2213,15 +2321,6 @@ const writeSavedAuthSession = (user, adminSettingsMap = DEFAULT_ADMIN_SETTINGS) 
           role: 'admin',
           initialView: viewKey,
           sig: createAuthFingerprint(pwd),
-        })
-      );
-    } else if (user.role === 'staff' && user.id) {
-      sessionStorage.setItem(
-        SAVED_AUTH_SESSION_KEY,
-        JSON.stringify({
-          role: 'staff',
-          staffId: user.id,
-          sig: createAuthFingerprint(user.password ?? ''),
         })
       );
     }
@@ -2383,6 +2482,9 @@ export default function WorkScheduleApp() {
   const [targetAdminKey, setTargetAdminKey] = useState('all');
   const [selectedTeamPermTab, setSelectedTeamPermTab] = useState('ope');
   const isMasterAdmin = Boolean(appUser && appUser.role === 'admin' && appUser.initialView === 'all');
+  const grantedStaffAdminRole =
+    appUser?.authSource === 'staff' ? normalizeStaffAdminRole(appUser.grantedAdminRole ?? appUser.adminRole) : '';
+  const canSwitchAdminMode = Boolean(appUser?.authSource === 'staff' && grantedStaffAdminRole);
 
   const [editingShift, setEditingShift] = useState(null);
   const [targetStaff, setTargetStaff] = useState(null);
@@ -4766,14 +4868,18 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     handleEl.addEventListener('lostpointercapture', cleanup);
   }, []);
 
-  const handleChangePassword = () => {
+  const handleChangePassword = (mode = 'auto') => {
     const trimmedPassword = newPassword.trim();
     if (!trimmedPassword) {
       alert('新しいパスワードを入力してください');
       return;
     }
 
-    if (appUser.role === 'admin') {
+    const isStaffSelfChange =
+      mode === 'staffSelf' ||
+      (mode === 'auto' && (appUser.role === 'staff' || appUser.authSource === 'staff'));
+
+    if (!isStaffSelfChange && appUser.role === 'admin') {
       // 全体管理者以外は必ず自分自身の班管理者パスワードのみ変更可能（他管理者のパスワード書き換えを防止）
       const effectiveAdminKey = appUser.initialView === 'all' ? targetAdminKey : appUser.initialView;
       if (!effectiveAdminKey || !adminSettings[effectiveAdminKey]) {
@@ -4786,17 +4892,18 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       };
       setAdminSettings(newSettings);
       saveMasterData({ adminSettings: newSettings });
-      if (effectiveAdminKey === appUser.initialView) {
+      if (appUser.authSource !== 'staff' && effectiveAdminKey === appUser.initialView) {
         writeSavedAuthSession(appUser, newSettings);
       }
-      alert(`${newSettings[effectiveAdminKey].label}のパスワードを変更しました。`);
+      alert(`${newSettings[effectiveAdminKey].label}の共通パスワード（緊急用）を変更しました。`);
     } else {
-      const newList = staffList.map(s => s.id === appUser.id ? { ...s, password: trimmedPassword } : s);
+      const targetStaffId = appUser.staffId || appUser.id;
+      const newList = staffList.map(s => s.id === targetStaffId ? { ...s, password: trimmedPassword } : s);
       setStaffList(newList);
       saveMasterData({ staffList: newList });
       const updatedUser = { ...appUser, password: trimmedPassword };
       setAppUser(updatedUser);
-      writeSavedAuthSession(updatedUser);
+      writeSavedAuthSession(updatedUser, adminSettings);
       alert('パスワードを変更しました。次回ログイン時から有効です。');
     }
     
@@ -4860,6 +4967,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       name: '',
       jobTitle: '一般',
       roles: [],
+      adminRole: '',
       skills: {},
       minCool3: 0,
       maxCool3: 5,
@@ -4892,6 +5000,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     delete restStaff.contractWorkDays;
     const initialDraft = {
       ...restStaff,
+      adminRole: normalizeStaffAdminRole(staff.adminRole),
       skills: staff.skills || {},
       minCool3: staff.minCool3 !== undefined ? staff.minCool3 : 0,
       maxCool3: staff.maxCool3 !== undefined ? staff.maxCool3 : 5,
@@ -11914,18 +12023,16 @@ ${messageText}`;
   const applyAuthenticatedUser = useCallback((user, { persist = true } = {}) => {
     if (!user) return;
     setAppUser(user);
-    if (user.initialView) {
-      setCurrentView(user.initialView);
-    } else {
-      setCurrentView('all'); // 職員の場合は必ず'all'にリセット
-    }
     if (user.role === 'admin') {
-      setTargetAdminKey(user.initialView || 'all');
-      if (user.initialView !== 'all') {
+      const adminViewKey = user.initialView || 'all';
+      setCurrentView(adminViewKey);
+      setViewMode('all');
+      setTargetAdminKey(adminViewKey);
+      if (adminViewKey !== 'all') {
         setActiveSettingsTab(prev => (prev === 'teamAdmin' ? 'password' : prev));
       }
-    }
-    if (user.role === 'staff') {
+    } else {
+      setCurrentView('all'); // 職員の場合は必ず'all'にリセット
       const now = new Date();
       setYear(now.getFullYear());
       setMonth(now.getMonth() + 1);
@@ -11936,6 +12043,58 @@ ${messageText}`;
       writeSavedAuthSession(user, adminSettings);
     }
   }, [adminSettings]);
+
+  // 管理者権限を持つ個人ログインユーザーが「個人画面 ⇔ 管理画面」を切り替えるハンドラ（表示年月は維持）
+  const handleToggleAdminMode = () => {
+    if (!appUser || appUser.authSource !== 'staff') return;
+    const targetStaffId = appUser.staffId || appUser.id;
+    const latestStaff = staffList.find(s => s.id === targetStaffId) || appUser;
+    const granted = normalizeStaffAdminRole(latestStaff.adminRole ?? appUser.grantedAdminRole);
+    if (!granted) return;
+
+    setActivePopup(null);
+    setExcelMenuAnchor(null);
+
+    if (appUser.role === 'staff') {
+      const nextAdminUser = {
+        ...latestStaff,
+        role: 'admin',
+        initialView: granted,
+        authSource: 'staff',
+        staffId: latestStaff.id,
+        grantedAdminRole: granted,
+      };
+      setAppUser(nextAdminUser);
+      setCurrentView(granted);
+      setViewMode('all');
+      setTargetAdminKey(granted);
+      if (granted !== 'all') {
+        setActiveSettingsTab(prev => (prev === 'teamAdmin' ? 'password' : prev));
+      }
+      writeSavedAuthSession(nextAdminUser, adminSettings);
+    } else {
+      flushStaffListAutoSave();
+      flushTargetCountAutoSave();
+      setShowSettingsModal(false);
+      setShowStaffModal(false);
+      setShowTargetCountModal(false);
+      setShowAutoFillModal(false);
+      setShowValidationModal(false);
+      setShowUndoHistoryModal(false);
+      setShowAdminChangeRequestsModal(false);
+      const nextStaffUser = {
+        ...latestStaff,
+        role: 'staff',
+        authSource: 'staff',
+        staffId: latestStaff.id,
+        grantedAdminRole: granted,
+      };
+      setAppUser(nextStaffUser);
+      setCurrentView('all');
+      setViewMode('personal');
+      writeSavedAuthSession(nextStaffUser, adminSettings);
+    }
+  };
 
   const handleLogout = () => {
     const now = new Date();
@@ -12589,12 +12748,36 @@ ${messageText}`;
       const viewKey = saved.initialView || 'all';
       const adminEntry = adminSettings?.[viewKey];
       if (adminEntry && (!saved.sig || saved.sig === createAuthFingerprint(adminEntry.password ?? ''))) {
-        restoredUser = { role: 'admin', name: '管理者', initialView: viewKey };
+        restoredUser = {
+          role: 'admin',
+          name: '管理者',
+          initialView: viewKey,
+          authSource: 'legacyAdmin',
+          grantedAdminRole: viewKey,
+        };
       }
     } else if (saved?.role === 'staff') {
       const matchedStaff = staffList.find(s => s.id === saved.staffId);
       if (matchedStaff && (!saved.sig || saved.sig === createAuthFingerprint(matchedStaff.password ?? ''))) {
-        restoredUser = { role: 'staff', ...matchedStaff };
+        const granted = normalizeStaffAdminRole(matchedStaff.adminRole);
+        if (saved.activeAdminMode && granted) {
+          restoredUser = {
+            ...matchedStaff,
+            role: 'admin',
+            initialView: granted,
+            authSource: 'staff',
+            staffId: matchedStaff.id,
+            grantedAdminRole: granted,
+          };
+        } else {
+          restoredUser = {
+            ...matchedStaff,
+            role: 'staff',
+            authSource: 'staff',
+            staffId: matchedStaff.id,
+            grantedAdminRole: granted,
+          };
+        }
       }
     }
     if (restoredUser) {
@@ -12604,6 +12787,67 @@ ${messageText}`;
     }
     setIsRestoringSession(false);
   }, [isDataLoaded, isRestoringSession, adminSettings, staffList, applyAuthenticatedUser]);
+
+  // 個人ログイン中に他端末等から自身の管理者権限・職員情報が変更された場合リアルタイム同期する
+  useEffect(() => {
+    if (!appUser || appUser.authSource !== 'staff') return;
+    const targetStaffId = appUser.staffId || appUser.id;
+    const latestStaff = staffList.find(s => s.id === targetStaffId);
+    if (!latestStaff) return;
+    const latestAdminRole = normalizeStaffAdminRole(latestStaff.adminRole);
+    const currentGranted = normalizeStaffAdminRole(appUser.grantedAdminRole ?? appUser.adminRole);
+
+    if (
+      latestAdminRole !== currentGranted ||
+      latestStaff.name !== appUser.name ||
+      latestStaff.password !== appUser.password
+    ) {
+      if (appUser.role === 'admin' && !latestAdminRole) {
+        // 管理者権限が解除された場合は即座に個人モードへ戻す
+        setShowSettingsModal(false);
+        setShowStaffModal(false);
+        setShowTargetCountModal(false);
+        setActivePopup(null);
+        const fallbackUser = {
+          ...latestStaff,
+          role: 'staff',
+          authSource: 'staff',
+          staffId: latestStaff.id,
+          grantedAdminRole: '',
+        };
+        setAppUser(fallbackUser);
+        setCurrentView('all');
+        setViewMode('personal');
+        writeSavedAuthSession(fallbackUser, adminSettings);
+      } else if (appUser.role === 'admin') {
+        const updatedAdminUser = {
+          ...latestStaff,
+          role: 'admin',
+          initialView: latestAdminRole,
+          authSource: 'staff',
+          staffId: latestStaff.id,
+          grantedAdminRole: latestAdminRole,
+        };
+        setAppUser(updatedAdminUser);
+        if (latestAdminRole !== appUser.initialView) {
+          setCurrentView(latestAdminRole);
+          setTargetAdminKey(latestAdminRole);
+        }
+        writeSavedAuthSession(updatedAdminUser, adminSettings);
+      } else {
+        const updatedStaffUser = {
+          ...latestStaff,
+          role: 'staff',
+          authSource: 'staff',
+          staffId: latestStaff.id,
+          grantedAdminRole: latestAdminRole,
+        };
+        setAppUser(updatedStaffUser);
+        writeSavedAuthSession(updatedStaffUser, adminSettings);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffList]);
 
   // --- Render ---
   if (!appUser && isRestoringSession) return (
@@ -13274,7 +13518,7 @@ ${messageText}`;
                           {printShowMarks && teamShiftLock && (
                             renderAdminLockBadge(teamShiftLock, {
                               size: 'xs',
-                              className: 'absolute top-[1px] left-[1px] pointer-events-none',
+                              className: 'absolute top-0.5 left-0.5 pointer-events-none',
                             })
                           )}
                           {printShowMarks && reqShiftCode && (
@@ -13390,9 +13634,52 @@ ${messageText}`;
               </div>
               <button onClick={() => handleChangeMonth(1)} className="p-1 hover:bg-gray-200 rounded" title="次月"><ChevronRight size={18} className="sm:w-5 sm:h-5" /></button>
             </div>
-            <span className={`px-2 py-1.5 rounded text-xs font-bold shrink-0 truncate max-w-[110px] sm:max-w-none ${appUser.role === 'admin' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}>
-              {appUser.role === 'admin' ? (adminSettings[appUser.initialView]?.label || '管理者') : `${appUser.name}`}
+            <span
+              className={`px-2 py-1.5 rounded text-xs font-bold shrink-0 truncate max-w-[140px] sm:max-w-none ${appUser.role === 'admin' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}
+              title={
+                appUser.role === 'admin'
+                  ? appUser.authSource === 'staff'
+                    ? `${appUser.name}（${adminSettings[appUser.initialView]?.label || TEAM_ADMIN_LABELS[appUser.initialView] || '管理者'}）`
+                    : (adminSettings[appUser.initialView]?.label || '管理者')
+                  : appUser.name
+              }
+            >
+              {appUser.role === 'admin'
+                ? appUser.authSource === 'staff'
+                  ? `${appUser.name}（${ADMIN_ROLE_META[appUser.initialView]?.short || '管理'}）`
+                  : (adminSettings[appUser.initialView]?.label || '管理者')
+                : `${appUser.name}`}
             </span>
+            {canSwitchAdminMode && (
+              <button
+                type="button"
+                onClick={handleToggleAdminMode}
+                title={
+                  appUser.role === 'admin'
+                    ? '自分の個人カレンダー（本人希望入力画面）へ切り替え'
+                    : `${ADMIN_ROLE_META[grantedStaffAdminRole]?.label || '管理者'}として管理画面へ切り替え`
+                }
+                className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-bold border shadow-2xs transition shrink-0 ${
+                  appUser.role === 'admin'
+                    ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200'
+                    : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-200'
+                }`}
+              >
+                {appUser.role === 'admin' ? (
+                  <>
+                    <User size={14} className="shrink-0" />
+                    <span className="sm:hidden">個人</span>
+                    <span className="hidden sm:inline">個人画面へ</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck size={14} className="shrink-0" />
+                    <span className="sm:hidden">管理</span>
+                    <span className="hidden sm:inline">管理画面へ</span>
+                  </>
+                )}
+              </button>
+            )}
             
             {appUser.role === 'admin' && (
               <div className="flex items-center bg-gray-100 rounded p-1 border shrink-0">
@@ -14705,7 +14992,7 @@ ${messageText}`;
                               {teamShiftLock && (
                                 renderAdminLockBadge(teamShiftLock, {
                                   size: 'xs',
-                                  className: 'absolute top-[2px] left-[2px] pointer-events-none',
+                                  className: 'absolute top-0.5 left-0.5 pointer-events-none',
                                 })
                               )}
                               {appUser.role === 'admin' && reqSCode && (
@@ -15670,12 +15957,12 @@ ${messageText}`;
                                     {teamShiftLock && (
                                       renderAdminLockBadge(teamShiftLock, {
                                         size: 'xs',
-                                        className: 'absolute top-[1px] left-[1px] pointer-events-none',
+                                        className: 'absolute top-0.5 left-0.5 pointer-events-none',
                                       })
                                     )}
                                     {canViewCellRequestBadge && reqShiftCode && (
                                       shiftCode !== reqShiftCode ? (
-                                        <span className={`absolute top-[1px] right-[1px] px-1 py-[1px] rounded text-[8px] leading-none bg-pink-100 text-pink-700 border border-pink-200 font-bold pointer-events-none inline-flex items-center gap-0.5 ${teamShiftLock ? 'max-w-[27px]' : 'max-w-[34px]'}`}>
+                                        <span className={`absolute top-0.5 right-0.5 px-1 py-[1px] rounded text-[8px] leading-none bg-pink-100 text-pink-700 border border-pink-200 font-bold pointer-events-none inline-flex items-center gap-0.5 ${teamShiftLock ? 'max-w-[27px]' : 'max-w-[34px]'}`}>
                                           <span className="truncate">{reqShift?.label || reqShiftCode}</span>
                                           {reqReason && <MessageSquare size={8} className="shrink-0 text-pink-600 fill-pink-200" />}
                                         </span>
@@ -16267,7 +16554,7 @@ ${messageText}`;
                             {wc.inMonth && wc.teamLockCell && (
                               renderAdminLockBadge(wc.teamLockCell, {
                                 size: 'xs',
-                                className: 'absolute top-[1px] left-[1px] pointer-events-none',
+                                className: 'absolute top-0.5 left-0.5 pointer-events-none',
                               })
                             )}
                             {wc.inMonth && appUser.role === 'admin' && wc.reqCode && (
@@ -17225,7 +17512,7 @@ ${messageText}`;
                   <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('shift'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'shift' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Clock size={16}/> シフト設定</button>
                   <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('staff'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'staff' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Users size={16}/> 職員設定</button>
                   {isMasterAdmin && (
-                    <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('teamAdmin'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'teamAdmin' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><ShieldCheck size={16}/> 班管理者権限</button>
+                    <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('teamAdmin'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'teamAdmin' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><ShieldCheck size={16}/> 管理者権限</button>
                   )}
                   <button onClick={() => { flushStaffListAutoSave(); setActiveSettingsTab('password'); }} className={`p-3 rounded text-left text-sm font-bold flex items-center gap-2 ${activeSettingsTab === 'password' ? 'bg-white shadow text-blue-600' : 'text-gray-600 hover:bg-gray-200'}`}><Key size={16}/> パスワード</button>
                   <div className="flex-1"></div>
@@ -18481,7 +18768,21 @@ ${messageText}`;
                                   <td className="p-2 border text-center text-gray-400 hover:text-gray-600">
                                     <GripVertical size={14} className="mx-auto" />
                                   </td>
-                                  <td className="px-2 py-2 border font-bold text-gray-700 whitespace-nowrap"><div>{staff.name}</div><div className="text-[10px] text-gray-400">{staff.jobTitle}</div></td>
+                                  <td className="px-2 py-2 border font-bold text-gray-700 whitespace-nowrap">
+                                    <div>{staff.name}</div>
+                                    <div className="flex items-center gap-1 mt-0.5">
+                                      <span className="text-[10px] text-gray-400">{staff.jobTitle}</span>
+                                      {(() => {
+                                        const rKey = normalizeStaffAdminRole(staff.adminRole);
+                                        const meta = rKey ? ADMIN_ROLE_META[rKey] : null;
+                                        return meta ? (
+                                          <span className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none ${meta.badgeClass}`}>
+                                            {meta.short}
+                                          </span>
+                                        ) : null;
+                                      })()}
+                                    </div>
+                                  </td>
                                   <td className="p-2 border text-center"><button onClick={() => handleEditStaff(staff)} className="text-blue-600 hover:bg-blue-50 p-1 rounded" title="詳細・個別シフト制限を編集"><Edit2 size={14}/></button></td>
                                   <td className="p-2 border text-center bg-red-50"><input type="checkbox" className="w-4 h-4" checked={staff.excludeFromAi || false} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, excludeFromAi: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
                                   <td className="p-2 border text-center bg-orange-50/40"><input type="checkbox" className="w-4 h-4 accent-orange-600" checked={Boolean(staff.canSundayBell)} onChange={(e) => { const newList = [...staffList]; newList[index] = { ...staff, canSundayBell: e.target.checked }; updateStaffListAutoSave(newList); }}/></td>
@@ -18752,9 +19053,113 @@ ${messageText}`;
                       saveTeamAllowedCodes(selectedTeamPermTab, nextList, 'task');
                     };
 
+                    const updateStaffAdminRoleNow = (targetStaffId, nextRole) => {
+                      const normalized = normalizeStaffAdminRole(nextRole);
+                      if (
+                        appUser?.authSource === 'staff' &&
+                        targetStaffId === (appUser.staffId || appUser.id) &&
+                        normalized !== 'all'
+                      ) {
+                        const ok = window.confirm(
+                          normalized
+                            ? `ご自身の全体管理者権限を「${ADMIN_ROLE_META[normalized]?.label || normalized}」に変更しますか？\n変更すると設定画面は閉じます。`
+                            : 'ご自身の全体管理者権限を解除しますか？\n解除すると個人画面へ戻ります。'
+                        );
+                        if (!ok) return;
+                      }
+                      const nextList = staffList.map(s =>
+                        s.id === targetStaffId ? { ...s, adminRole: normalized } : s
+                      );
+                      staffListRef.current = nextList;
+                      setStaffList(nextList);
+                      saveMasterData({ staffList: nextList });
+                    };
+
                     return (
                       <div className="max-w-3xl mx-auto mt-4 space-y-6 pb-8">
-                        <div>
+                        {/* 1. 職員ごとの管理者権限付与（全体・各班） */}
+                        <div className="space-y-3">
+                          <div>
+                            <h4 className="font-bold text-gray-800 border-b pb-2.5 flex items-center gap-2">
+                              <ShieldCheck size={18} className="text-red-600" />
+                              <span>職員ごとの管理者権限の付与（全体・各班）</span>
+                            </h4>
+                            <p className="text-xs text-gray-500 mt-1.5 leading-relaxed">
+                              個人アカウントに管理者権限を付与すると、その職員は自分のログインID・パスワードでログインした後にヘッダーのボタンから「個人画面 ⇔ 管理画面」を切り替えられます（1人につき1権限・変更は即時保存）。
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            {ADMIN_ROLE_KEYS.map(roleKey => {
+                              const meta = ADMIN_ROLE_META[roleKey];
+                              const roleLabel = adminSettings[roleKey]?.label || meta.label;
+                              const assignedStaff = staffList.filter(
+                                s => normalizeStaffAdminRole(s.adminRole) === roleKey
+                              );
+                              const candidateStaff = staffList.filter(
+                                s => normalizeStaffAdminRole(s.adminRole) !== roleKey
+                              );
+                              return (
+                                <div key={roleKey} className={`rounded-xl border p-3 flex flex-col gap-2.5 ${meta.cardClass}`}>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="font-bold text-sm text-gray-800">{roleLabel}</span>
+                                        <span className={`px-1.5 py-0.5 rounded-full border text-[10px] font-bold leading-none ${meta.badgeClass}`}>
+                                          {assignedStaff.length}名
+                                        </span>
+                                      </div>
+                                      <p className="text-[11px] text-gray-500 mt-0.5">{meta.desc}</p>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5 min-h-[28px]">
+                                    {assignedStaff.length === 0 ? (
+                                      <span className="text-[11px] text-gray-400 italic self-center">担当職員なし</span>
+                                    ) : (
+                                      assignedStaff.map(st => (
+                                        <span
+                                          key={st.id}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white border border-gray-200 text-xs font-bold text-gray-700 shadow-2xs"
+                                        >
+                                          <span>{st.name}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => updateStaffAdminRoleNow(st.id, '')}
+                                            className="text-gray-400 hover:text-red-600 rounded-full p-0.5 transition"
+                                            title={`${st.name} さんの${roleLabel}権限を解除`}
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </span>
+                                      ))
+                                    )}
+                                  </div>
+                                  <select
+                                    className="w-full bg-white border border-gray-300 rounded-lg px-2 py-1.5 text-xs font-medium text-gray-700"
+                                    value=""
+                                    onChange={(e) => {
+                                      if (!e.target.value) return;
+                                      updateStaffAdminRoleNow(e.target.value, roleKey);
+                                    }}
+                                  >
+                                    <option value="">＋ 職員を追加（権限付与）...</option>
+                                    {candidateStaff.map(st => {
+                                      const curRole = normalizeStaffAdminRole(st.adminRole);
+                                      const curSuffix = curRole ? `（現在: ${ADMIN_ROLE_META[curRole]?.short || curRole}）` : '';
+                                      return (
+                                        <option key={st.id} value={st.id}>
+                                          {st.name}（{st.jobTitle}）{curSuffix}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* 2. 各班管理者の入力可能シフト・タスク設定 */}
+                        <div className="pt-2">
                           <h4 className="font-bold text-gray-800 border-b pb-3 flex items-center gap-2">
                             <ShieldCheck size={18} className="text-blue-600" />
                             <span>各班管理者の入力可能シフト・タスク設定</span>
@@ -18959,13 +19364,17 @@ ${messageText}`;
                   })()}
                   {activeSettingsTab === 'password' && (
                     <div className="max-w-md mx-auto mt-8">
-                      <h4 className="font-bold text-gray-700 border-b pb-4 mb-4">パスワード変更</h4>
+                      <h4 className="font-bold text-gray-700 border-b pb-3 mb-2">管理者共通パスワード変更（緊急・初期設定用）</h4>
+                      <p className="text-xs text-gray-500 mb-4 leading-relaxed">
+                        ログイン画面下部の「管理者共通パスワードで直接ログイン」用のパスワードを変更します。<br />
+                        ※通常の管理作業は「管理者権限」タブで各職員アカウントに権限を付与して利用できます。
+                      </p>
                       <div className="space-y-4">
                         <div className="mb-4">
                           <label className="block text-xs font-bold text-gray-500 mb-1">変更対象</label>
                           {isMasterAdmin ? (
                             <select className="w-full border p-2 rounded-lg" value={targetAdminKey} onChange={e => setTargetAdminKey(e.target.value)}>
-                              {Object.keys(adminSettings).filter(key => adminSettings[key]?.label).map(key => (<option key={key} value={key}>{adminSettings[key].label}</option>))}
+                              {Object.keys(adminSettings).filter(key => ADMIN_ROLE_KEYS.includes(key) && adminSettings[key]?.label).map(key => (<option key={key} value={key}>{adminSettings[key].label}</option>))}
                             </select>
                           ) : (
                             <>
@@ -18980,7 +19389,7 @@ ${messageText}`;
                           )}
                         </div>
                         <div><label className="block text-xs font-bold text-gray-500 mb-1">新しいパスワード</label><input type="password" autoComplete="new-password" className="w-full border p-2 rounded" value={newPassword} onChange={e => setNewPassword(e.target.value)} /></div>
-                        <button onClick={handleChangePassword} className="w-full py-2 bg-blue-600 text-white rounded font-bold hover:bg-blue-700">変更を保存</button>
+                        <button onClick={() => handleChangePassword('adminCommon')} className="w-full py-2 bg-blue-600 text-white rounded font-bold hover:bg-blue-700">変更を保存</button>
                       </div>
                     </div>
                   )}
@@ -19576,6 +19985,24 @@ ${messageText}`;
                 </div>
                 <div><label className="block text-xs font-bold text-gray-500 mb-1">名前</label><input type="text" className="w-full border p-2 rounded text-sm" value={targetStaff.name || ''} onChange={e => setTargetStaff({...targetStaff, name: e.target.value})} /></div>
                 <div><label className="block text-xs font-bold text-gray-500 mb-1">ロール（班）</label><div className="flex flex-wrap gap-3">{STAFF_ROLES.map(r => (<label key={r} className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={targetStaff.roles?.includes(r)} onChange={() => { const roles = targetStaff.roles?.includes(r) ? targetStaff.roles.filter(x=>x!==r) : [...(targetStaff.roles||[]), r]; setTargetStaff({...targetStaff, roles}); }}/> <span className="text-sm">{r}</span></label>))}</div></div>
+                <div className="bg-red-50/50 border border-red-200 rounded-lg px-3 py-2 space-y-1">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-red-900">
+                    <ShieldCheck size={14} className="text-red-600 shrink-0" />
+                    <span>管理者権限（個人ログイン後の管理画面切替）</span>
+                  </label>
+                  <select
+                    className="w-full bg-white border border-red-200 rounded px-2 py-1.5 text-xs font-bold text-gray-700"
+                    value={normalizeStaffAdminRole(targetStaff.adminRole)}
+                    onChange={(e) => setTargetStaff({ ...targetStaff, adminRole: normalizeStaffAdminRole(e.target.value) })}
+                  >
+                    <option value="">なし（一般職員）</option>
+                    {ADMIN_ROLE_KEYS.map(roleKey => (
+                      <option key={roleKey} value={roleKey}>
+                        {adminSettings[roleKey]?.label || ADMIN_ROLE_META[roleKey].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="bg-orange-50/70 border border-orange-200 rounded-lg px-3 py-2">
                   <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-orange-950">
                     <input
@@ -19988,7 +20415,7 @@ ${messageText}`;
                  <button onClick={() => setShowPasswordChangeModal(false)}><X size={20} className="text-gray-400"/></button>
                </div>
                <div className="p-6">
-                 {appUser.role === 'admin' ? (
+                 {appUser.role === 'admin' && appUser.authSource !== 'staff' ? (
                    isMasterAdmin ? (
                      <div className="mb-4">
                        <label className="block text-xs font-bold text-gray-500 mb-1">変更対象</label>
@@ -19998,7 +20425,7 @@ ${messageText}`;
                          onChange={e => setTargetAdminKey(e.target.value)}
                        >
                          {Object.keys(adminSettings)
-                           .filter(key => adminSettings[key]?.label)
+                           .filter(key => ADMIN_ROLE_KEYS.includes(key) && adminSettings[key]?.label)
                            .map(key => (
                              <option key={key} value={key}>{adminSettings[key].label}</option>
                            ))}
@@ -20006,7 +20433,7 @@ ${messageText}`;
                      </div>
                    ) : (
                      <p className="mb-4 text-sm text-gray-600 leading-relaxed">
-                       <b>{adminSettings[appUser.initialView]?.label || '管理者'}</b> のログインパスワードを変更します。
+                       <b>{adminSettings[appUser.initialView]?.label || '管理者'}</b> の共通ログインパスワードを変更します。
                        <span className="block text-[11px] text-gray-400 mt-1">※他の管理者のパスワードは変更できません。</span>
                      </p>
                    )
@@ -20019,7 +20446,7 @@ ${messageText}`;
                  <input type="password" autoComplete="new-password" className="w-full border p-2 rounded" value={newPassword} onChange={e => setNewPassword(e.target.value)} autoFocus />
                </div>
                <div className="p-4 border-t flex justify-end gap-2">
-                 <button onClick={handleChangePassword} className="px-4 py-2 bg-blue-600 text-white rounded font-bold">変更する</button>
+                 <button onClick={() => handleChangePassword(appUser.authSource === 'staff' ? 'staffSelf' : 'auto')} className="px-4 py-2 bg-blue-600 text-white rounded font-bold">変更する</button>
                </div>
              </div>
           </div>

@@ -95,7 +95,7 @@ const MealScheduleModal = ({
   onNotify,
 }) => {
   const myStaff = useMemo(
-    () => (appUser?.id ? staffList.find((s) => s.id === appUser.id) || null : null),
+    () => (appUser?.role === 'staff' && appUser?.id ? staffList.find((s) => s.id === appUser.id) || null : null),
     [appUser, staffList]
   );
 
