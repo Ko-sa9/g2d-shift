@@ -4080,12 +4080,15 @@ export default function WorkScheduleApp() {
     return null;
   };
 
-  // 管理者バッジの表示対象ソースを解決（管理者は全種別、一般職員は各班管理者 E/O/H のみ表示し全体管理者 all は非表示）
+  // 管理者バッジの表示対象ソースを解決
+  // - 管理者: 常に全種別（E / O / H / 全体●）を表示
+  // - 一般職員: 未確定時は全種別（E / O / H / 全体●）を表示、確定済（完）時は全体●のみ非表示にして各班（E / O / H）を残す
   const getVisibleAdminLockSource = (staffId, day, shiftsMap = shiftData, inputsMap = userInputs) => {
     const src = getTeamLockedShiftSource(staffId, day, shiftsMap, inputsMap);
     if (!src) return null;
     if (appUser?.role === 'admin') return src;
-    return src === 'all' ? null : src;
+    if (src === 'all' && isScheduleFinalized) return null;
+    return src;
   };
 
   // 管理者入力バッジ描画（エコー:E / オペ:O / HHD:H は緑丸枠＋緑字、全体管理者は緑丸ドット）
@@ -14586,8 +14589,10 @@ ${messageText}`;
                             <>
                               <span className="inline-flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-pink-500 inline-block" />本人入力</span>
                               <span className="inline-flex items-center gap-0.5 text-pink-600"><span className="w-0 h-0 border-t-[6px] border-t-pink-500 border-l-[6px] border-l-transparent inline-block" />理由あり</span>
-                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('all')}全体</span>
                             </>
+                          )}
+                          {(appUser.role === 'admin' || !isScheduleFinalized) && (
+                            <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('all')}全体</span>
                           )}
                           <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('echo', { size: 'xs' })}エコー</span>
                           <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('ope', { size: 'xs' })}オペ</span>
@@ -15546,7 +15551,7 @@ ${messageText}`;
                               <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('echo', { size: 'xs' })}エコー</span>
                               <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('ope', { size: 'xs' })}オペ</span>
                               <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('hhd', { size: 'xs' })}HHD</span>
-                              {appUser.role === 'admin' && (
+                              {(appUser.role === 'admin' || !isScheduleFinalized) && (
                                 <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('all')}全体</span>
                               )}
                             </div>
