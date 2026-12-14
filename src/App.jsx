@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils } from 'lucide-react';
+import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Search, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils } from 'lucide-react';
 import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport';
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
 import { validateShiftCode, migrateMasterDataShiftCode, migrateScheduleDocShiftCode } from './utils/shiftCodeMigration';
@@ -205,6 +205,7 @@ const ADMIN_ROLE_META = {
   all: {
     key: 'all',
     short: '全体管理',
+    headerLabel: '全体',
     label: '全体管理者',
     desc: '全シフト・設定・AI作成・権限管理が可能',
     badgeClass: 'bg-red-100 text-red-700 border-red-200',
@@ -213,6 +214,7 @@ const ADMIN_ROLE_META = {
   ope: {
     key: 'ope',
     short: 'オペ管理',
+    headerLabel: 'オペ班',
     label: 'オペ班管理者',
     desc: 'オペ班の許可シフト・タスク入力が可能',
     badgeClass: 'bg-teal-100 text-teal-800 border-teal-200',
@@ -221,6 +223,7 @@ const ADMIN_ROLE_META = {
   echo: {
     key: 'echo',
     short: 'エコー管理',
+    headerLabel: 'エコー班',
     label: 'エコー班管理者',
     desc: 'エコー班の許可シフト・タスク入力が可能',
     badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
@@ -229,6 +232,7 @@ const ADMIN_ROLE_META = {
   hhd: {
     key: 'hhd',
     short: 'HHD管理',
+    headerLabel: 'HHD班',
     label: 'HHD班管理者',
     desc: 'HHD班の許可シフト・タスク入力が可能',
     badgeClass: 'bg-cyan-100 text-cyan-800 border-cyan-200',
@@ -13635,7 +13639,7 @@ ${messageText}`;
               <button onClick={() => handleChangeMonth(1)} className="p-1 hover:bg-gray-200 rounded" title="次月"><ChevronRight size={18} className="sm:w-5 sm:h-5" /></button>
             </div>
             <span
-              className={`px-2 py-1.5 rounded text-xs font-bold shrink-0 truncate max-w-[140px] sm:max-w-none ${appUser.role === 'admin' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded text-xs font-bold shrink-0 max-w-[160px] sm:max-w-none ${appUser.role === 'admin' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}
               title={
                 appUser.role === 'admin'
                   ? appUser.authSource === 'staff'
@@ -13644,11 +13648,14 @@ ${messageText}`;
                   : appUser.name
               }
             >
-              {appUser.role === 'admin'
-                ? appUser.authSource === 'staff'
-                  ? `${appUser.name}（${ADMIN_ROLE_META[appUser.initialView]?.short || '管理'}）`
-                  : (adminSettings[appUser.initialView]?.label || '管理者')
-                : `${appUser.name}`}
+              {appUser.role === 'admin' && <ShieldCheck size={14} className="shrink-0" />}
+              <span className="truncate">
+                {appUser.role === 'admin'
+                  ? appUser.authSource === 'staff'
+                    ? `${appUser.name}(${ADMIN_ROLE_META[appUser.initialView]?.headerLabel || '全体'})`
+                    : (adminSettings[appUser.initialView]?.label || '管理者')
+                  : `${appUser.name}`}
+              </span>
             </span>
             {canSwitchAdminMode && (
               <button
@@ -13669,13 +13676,13 @@ ${messageText}`;
                   <>
                     <User size={14} className="shrink-0" />
                     <span className="sm:hidden">個人</span>
-                    <span className="hidden sm:inline">個人画面へ</span>
+                    <span className="hidden sm:inline">個人画面</span>
                   </>
                 ) : (
                   <>
                     <ShieldCheck size={14} className="shrink-0" />
                     <span className="sm:hidden">管理</span>
-                    <span className="hidden sm:inline">管理画面へ</span>
+                    <span className="hidden sm:inline">管理画面</span>
                   </>
                 )}
               </button>
@@ -13785,7 +13792,7 @@ ${messageText}`;
                        : 'bg-teal-50 hover:bg-teal-100 text-teal-800 border-teal-200'
                  }`}
                >
-                 <ShieldCheck size={17} />
+                 <Search size={17} />
                  {liveValidationReport.hardStaffViolationCount > 0 ? (
                    <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] leading-tight">
                      {liveValidationReport.hardStaffViolationCount}
@@ -20800,7 +20807,7 @@ ${messageText}`;
               <div className="p-4 border-b flex justify-between items-center bg-gradient-to-r from-teal-50 to-emerald-50">
                 <div>
                   <h3 className="font-bold text-gray-800 flex items-center gap-2 text-teal-900">
-                    <ShieldCheck size={18} className="text-teal-600" />
+                    <Search size={18} className="text-teal-600" />
                     シフト検算チェック（{year}年{month}月）
                   </h3>
                   <p className="text-[11px] text-teal-700/80 mt-0.5">
