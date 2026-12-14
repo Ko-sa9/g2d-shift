@@ -1099,6 +1099,17 @@ const MealScheduleModal = ({
                         />
                         <span>木クリ</span>
                       </label>
+                      <label className="inline-flex items-center gap-1 cursor-pointer text-emerald-800 opacity-60">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-emerald-600"
+                          checked={myMc.half}
+                          onChange={(e) =>
+                            handleChangeStaffMealConfig(myStaff, { half: e.target.checked })
+                          }
+                        />
+                        <span>半休</span>
+                      </label>
                     </div>
                     <button
                       type="button"
@@ -1164,6 +1175,17 @@ const MealScheduleModal = ({
                                 }
                               />
                               <span>木クリ</span>
+                            </label>
+                            <label className="inline-flex items-center gap-1 cursor-pointer text-emerald-800">
+                              <input
+                                type="checkbox"
+                                className="w-3.5 h-3.5 accent-emerald-600"
+                                checked={myMc.half}
+                                onChange={(e) =>
+                                  handleChangeStaffMealConfig(myStaff, { half: e.target.checked })
+                                }
+                              />
+                              <span>半休</span>
                             </label>
                           </div>
                         </div>
@@ -1440,7 +1462,7 @@ const MealScheduleModal = ({
                             食事表に載せる職員（専用並び順）
                           </h3>
                           <p className="text-[11px] text-amber-800/80">
-                            「注文」ONの職員が表示されます。各チェック（昼・夜・木クリ）が入った区分のみ自動注文されます
+                            「注文」ONの職員が表示されます。各チェック（昼・夜・木クリ・半休）が入った区分のみ自動注文されます
                           </p>
                         </div>
                         {staffOrder.length > 0 && (
@@ -1538,6 +1560,17 @@ const MealScheduleModal = ({
                                         }
                                       />
                                       <span>木クリ</span>
+                                    </label>
+                                    <label className="inline-flex items-center gap-1 cursor-pointer text-emerald-800">
+                                      <input
+                                        type="checkbox"
+                                        className="w-3.5 h-3.5 accent-emerald-600"
+                                        checked={mc.half}
+                                        onChange={(e) =>
+                                          handleChangeStaffMealConfig(staff, { half: e.target.checked })
+                                        }
+                                      />
+                                      <span>半休</span>
                                     </label>
                                   </div>
 
@@ -1644,6 +1677,17 @@ const MealScheduleModal = ({
                                       }
                                     />
                                     <span>木クリ</span>
+                                  </label>
+                                  <label className="inline-flex items-center gap-1 cursor-pointer text-gray-500">
+                                    <input
+                                      type="checkbox"
+                                      className="w-3.5 h-3.5 accent-emerald-600"
+                                      checked={mc.half}
+                                      onChange={(e) =>
+                                        handleChangeStaffMealConfig(staff, { half: e.target.checked })
+                                      }
+                                    />
+                                    <span>半休</span>
                                   </label>
                                 </div>
                               </div>

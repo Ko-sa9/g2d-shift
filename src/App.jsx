@@ -2285,6 +2285,7 @@ export default function WorkScheduleApp() {
   
   const [activePopup, setActivePopup] = useState(null);
   const [popupReasonText, setPopupReasonText] = useState('');
+  const [popupProxyAsStaff, setPopupProxyAsStaff] = useState(false);
   const [showPopupFullMonthCal, setShowPopupFullMonthCal] = useState(false);
   const popupRef = useRef(null);
   const popupManualPosRef = useRef(null);
@@ -3596,9 +3597,10 @@ export default function WorkScheduleApp() {
     }
   };
 
-  // ポップアップ切替時に希望理由オート保存ステータスをリセット
+  // ポップアップ切替時に希望理由オート保存ステータス・代理入力チェックをリセット
   useEffect(() => {
     setPopupReasonAutoSaveStatus('idle');
+    setPopupProxyAsStaff(false);
     if (popupReasonAutoSaveTimerRef.current) {
       clearTimeout(popupReasonAutoSaveTimerRef.current);
       popupReasonAutoSaveTimerRef.current = null;
@@ -3701,6 +3703,56 @@ export default function WorkScheduleApp() {
       });
     }
     patchScheduleDocFields(patches);
+  };
+
+  // 全体管理者が既存のセル入力（管理者入力等）を「本人入力扱い」へ切り替えるハンドラ
+  const handleConvertCellToStaffInput = (staffId, day, type = 'shift', reasonOverride = undefined) => {
+    if (!isMasterAdmin) return;
+    const currentShiftBefore = shiftData[staffId]?.[day];
+    const currentTaskBefore = taskData[staffId]?.[day];
+    const currentCode = type === 'shift' ? currentShiftBefore : currentTaskBefore;
+    if (!currentCode) return;
+
+    const targetStaff = staffList.find(s => s.id === staffId);
+    const curLabel = shiftDefs[currentCode]?.label || currentCode;
+    recordAdminUndoSnapshot(null, {
+      label: `${targetStaff?.name || '職員'}（${month}/${day}）本人入力扱いに切替`,
+      detail: `${curLabel}（${type === 'shift' ? 'シフト' : 'タスク'}）`,
+    });
+
+    const entry = normalizeUserInputEntry(userInputs[staffId]?.[day], currentShiftBefore, currentTaskBefore);
+    if (type === 'shift') {
+      entry.shift = currentCode;
+      delete entry.teamShiftBy;
+      delete entry.editedShiftBy;
+      if (reasonOverride !== undefined) {
+        const trimmedReason = reasonOverride.trim().slice(0, 50);
+        if (trimmedReason) {
+          entry.reason = trimmedReason;
+        } else {
+          delete entry.reason;
+        }
+      }
+    } else {
+      entry.task = currentCode;
+      delete entry.teamTaskBy;
+      delete entry.editedTaskBy;
+    }
+
+    const nextUserInputs = {
+      ...userInputs,
+      [staffId]: {
+        ...(userInputs[staffId] || {}),
+        [day]: entry,
+      },
+    };
+    setUserInputs(nextUserInputs);
+    patchScheduleDocFields([
+      {
+        path: ['userInputs', staffId, day],
+        value: hasAnyUserInputMetadata(entry) ? entry : DELETE_SCHEDULE_FIELD,
+      },
+    ]);
   };
 
   // 現在のシフト設定に整合した休み希望カウント対象コード一覧を解決
@@ -3920,6 +3972,41 @@ export default function WorkScheduleApp() {
     return null;
   };
 
+  // 管理者バッジの表示対象ソースを解決（管理者は全種別、一般職員は各班管理者 E/O/H のみ表示し全体管理者 all は非表示）
+  const getVisibleAdminLockSource = (staffId, day, shiftsMap = shiftData, inputsMap = userInputs) => {
+    const src = getTeamLockedShiftSource(staffId, day, shiftsMap, inputsMap);
+    if (!src) return null;
+    if (appUser?.role === 'admin') return src;
+    return src === 'all' ? null : src;
+  };
+
+  // 管理者入力バッジ描画（エコー:E / オペ:O / HHD:H は緑丸枠＋緑字、全体管理者は緑丸ドット）
+  const renderAdminLockBadge = (sourceKey, { size = 'sm', className = '', title = undefined } = {}) => {
+    if (!sourceKey) return null;
+    const letterMap = { echo: 'E', ope: 'O', hhd: 'H' };
+    const letter = letterMap[sourceKey];
+    const resolvedTitle = title ?? (TEAM_ADMIN_LABELS[sourceKey] ? `${TEAM_ADMIN_LABELS[sourceKey]}入力` : '管理者固定');
+    if (letter) {
+      const sizeCls = size === 'xs'
+        ? 'w-[11px] h-[11px] text-[7px]'
+        : 'w-[12px] h-[12px] text-[7.5px]';
+      return (
+        <span
+          className={`${sizeCls} rounded-full bg-teal-50 border border-teal-600 text-teal-700 font-extrabold leading-none inline-flex items-center justify-center select-none ${className}`}
+          title={resolvedTitle}
+        >
+          {letter}
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`w-1.5 h-1.5 rounded-full bg-teal-500 inline-block ${className}`}
+        title={resolvedTitle}
+      />
+    );
+  };
+
   // 各班管理者が該当セルを「クリア（空欄化）」可能か判定（自班が入力したセルのみクリア許可。上書き入力自体は許可されたシフト・タスクであれば可能）
   const canTeamAdminClearCell = (staffId, day, type = 'shift') => {
     if (!appUser || appUser.role !== 'admin' || isMasterAdmin) {
@@ -3957,7 +4044,8 @@ export default function WorkScheduleApp() {
     return { allowed: false, reason: '全体管理者が設定したシフトのため、クリアできません。' };
   };
 
-const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOverride = undefined) => {
+const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOverride = undefined, options = {}) => {
+    const isAdminProxyAsStaff = isMasterAdmin && Boolean(options?.asStaffProxy);
     if (type === 'shift' && toolCode && isMeShiftDef(toolCode, shiftDefs, categoryDefs)) {
       const targetSt = staffList.find(s => s.id === staffId);
       if (targetSt && !isMeTeamMember(targetSt)) {
@@ -4018,14 +4106,19 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         const changedShift = (toolCode || null) !== (currentShiftBefore || null);
         const changedOwner =
           toolCode &&
-          (entry.editedShiftBy !== loginAdminKey ||
-            (activeTeamKey && entry.teamShiftBy !== activeTeamKey));
+          (isAdminProxyAsStaff
+            ? entry.shift !== toolCode ||
+              Boolean(entry.teamShiftBy) ||
+              Boolean(entry.editedShiftBy) ||
+              (reasonOverride !== undefined && reasonOverride.trim().slice(0, 50) !== (entry.reason || ''))
+            : entry.editedShiftBy !== loginAdminKey ||
+              (activeTeamKey && entry.teamShiftBy !== activeTeamKey));
         if (changedShift || changedOwner) {
           const targetStaff = staffList.find(s => s.id === staffId);
           const beforeLbl = currentShiftBefore ? (shiftDefs[currentShiftBefore]?.label || currentShiftBefore) : '空欄';
           const afterLbl = toolCode ? (shiftDefs[toolCode]?.label || toolCode) : '空欄';
           recordAdminUndoSnapshot(null, {
-            label: `${targetStaff?.name || '職員'}（${month}/${day}）シフト変更`,
+            label: `${targetStaff?.name || '職員'}（${month}/${day}）${isAdminProxyAsStaff ? '代理本人入力' : 'シフト変更'}`,
             detail: `${beforeLbl} → ${afterLbl}`,
           });
         }
@@ -4040,9 +4133,13 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
 
       if (toolCode) {
         nextShifts[staffId][day] = toolCode;
-        // スタッフ本人の入力なら希望シフトコードと希望理由を記憶、管理者の編集なら元の本人希望履歴・理由を保持したままにする
-        if (appUser.role === 'staff') {
+        // スタッフ本人の入力（または全体管理者の代理本人入力）なら希望シフトコードと希望理由を記憶、通常の管理者編集なら元の本人希望履歴・理由を保持したままにする
+        if (appUser.role === 'staff' || isAdminProxyAsStaff) {
           entry.shift = toolCode;
+          if (isAdminProxyAsStaff) {
+            delete entry.teamShiftBy;
+            delete entry.editedShiftBy;
+          }
           if (reasonOverride !== undefined) {
             const trimmedReason = reasonOverride.trim().slice(0, 50);
             if (trimmedReason) {
@@ -4172,14 +4269,16 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         const changedTask = (toolCode || null) !== (currentTaskBefore || null);
         const changedOwner =
           toolCode &&
-          (entry.editedTaskBy !== loginAdminKey ||
-            (activeTeamKey && entry.teamTaskBy !== activeTeamKey));
+          (isAdminProxyAsStaff
+            ? entry.task !== toolCode || Boolean(entry.teamTaskBy) || Boolean(entry.editedTaskBy)
+            : entry.editedTaskBy !== loginAdminKey ||
+              (activeTeamKey && entry.teamTaskBy !== activeTeamKey));
         if (changedTask || changedOwner) {
           const targetStaff = staffList.find(s => s.id === staffId);
           const beforeLbl = currentTaskBefore ? (shiftDefs[currentTaskBefore]?.label || currentTaskBefore) : '空欄';
           const afterLbl = toolCode ? (shiftDefs[toolCode]?.label || toolCode) : '空欄';
           recordAdminUndoSnapshot(null, {
-            label: `${targetStaff?.name || '職員'}（${month}/${day}）タスク変更`,
+            label: `${targetStaff?.name || '職員'}（${month}/${day}）${isAdminProxyAsStaff ? '代理本人タスク入力' : 'タスク変更'}`,
             detail: `${beforeLbl} → ${afterLbl}`,
           });
         }
@@ -4194,9 +4293,13 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
 
       if (toolCode) {
         nextTasks[staffId][day] = toolCode;
-        // ★追加: タスク入力時もスタッフ本人なら希望コードを記憶、管理者なら元の履歴を保持
-        if (appUser.role === 'staff') {
+        // ★追加: タスク入力時もスタッフ本人（または代理本人入力）なら希望コードを記憶、通常の管理者編集なら元の履歴を保持
+        if (appUser.role === 'staff' || isAdminProxyAsStaff) {
           entry.task = toolCode;
+          if (isAdminProxyAsStaff) {
+            delete entry.teamTaskBy;
+            delete entry.editedTaskBy;
+          }
         } else if (appUser.role === 'admin') {
           if (activeTeamKey) {
             entry.teamTaskBy = activeTeamKey;
@@ -11412,7 +11515,7 @@ ${messageText}`;
     );
   };
 
-  // 各日付の休み希望人数をカウント（平日・平日の祝日・土曜すべて対象、日曜およびパートは対象外）
+  // 各日付の休み希望人数をカウント（平日・平日の祝日・土曜すべて対象、日曜は対象外 ※パート職員も含む）
   // 基本設定の「休み希望人数としてカウントするシフト」で設定したシフトのうち、個人（スタッフ本人）から入力されたもののみをカウント
   const dailyOffRequestCounts = useMemo(() => {
     const counts = {};
@@ -11424,8 +11527,6 @@ ${messageText}`;
       }
       let count = 0;
       staffList.forEach(staff => {
-        if (staff.jobTitle === 'パート') return;
-
         const currentCode = shiftData[staff.id]?.[day] || null;
         const rawUserEntry = userInputs[staff.id]?.[day];
         const reqCode = !rawUserEntry ? null
@@ -12840,7 +12941,15 @@ ${messageText}`;
         const { exact, prefix } = matchOptionsByBuffer(bufUpper);
         const chosen = exact || (prefix.length === 1 ? prefix[0] : null);
         if (chosen) {
-          handleUpdateCell(curStaffId, curDay, chosen.code, curType);
+          const useProxy = isMasterAdmin && popupProxyAsStaff;
+          handleUpdateCell(
+            curStaffId,
+            curDay,
+            chosen.code,
+            curType,
+            useProxy && curType === 'shift' ? popupReasonText : undefined,
+            { asStaffProxy: useProxy }
+          );
           setPopupFocusedOptionKey(chosen.code);
           clearKbdInputBuffer();
         }
@@ -12861,7 +12970,15 @@ ${messageText}`;
         } else {
           const targetOpt = availableOpts.find(o => o.code === popupFocusedOptionKey);
           if (targetOpt) {
-            handleUpdateCell(curStaffId, curDay, targetOpt.code, curType);
+            const useProxy = isMasterAdmin && popupProxyAsStaff;
+            handleUpdateCell(
+              curStaffId,
+              curDay,
+              targetOpt.code,
+              curType,
+              useProxy && curType === 'shift' ? popupReasonText : undefined,
+              { asStaffProxy: useProxy }
+            );
           }
         }
         return;
@@ -13130,7 +13247,10 @@ ${messageText}`;
                       <div className="flex flex-col w-full">
                         <div className={`relative h-[17px] flex items-center justify-center border-b border-gray-200 ${shiftBg}`}>
                           {printShowMarks && teamShiftLock && (
-                            <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500" />
+                            renderAdminLockBadge(teamShiftLock, {
+                              size: 'xs',
+                              className: 'absolute top-[1px] left-[1px] pointer-events-none',
+                            })
                           )}
                           {printShowMarks && reqShiftCode && (
                             shiftCode !== reqShiftCode ? (
@@ -14141,11 +14261,18 @@ ${messageText}`;
                           ※日付数字をクリックするとその日の「施設別」表示に切り替わります
                         </span>
                       )}
-                      {overallSubViewMode === 'daily' && appUser.role === 'admin' && (
-                        <div className="flex items-center gap-2 text-[10px] text-gray-500 ml-1">
-                          <span className="inline-flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-pink-500 inline-block" />本人入力</span>
-                          <span className="inline-flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-teal-500 inline-block" />管理者固定</span>
-                          <span className="inline-flex items-center gap-0.5 text-pink-600"><span className="w-0 h-0 border-t-[6px] border-t-pink-500 border-l-[6px] border-l-transparent inline-block" />理由あり</span>
+                      {overallSubViewMode === 'daily' && (
+                        <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] text-gray-500 ml-1 flex-wrap">
+                          {appUser.role === 'admin' && (
+                            <>
+                              <span className="inline-flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-pink-500 inline-block" />本人入力</span>
+                              <span className="inline-flex items-center gap-0.5 text-pink-600"><span className="w-0 h-0 border-t-[6px] border-t-pink-500 border-l-[6px] border-l-transparent inline-block" />理由あり</span>
+                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('all')}全体</span>
+                            </>
+                          )}
+                          <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('echo', { size: 'xs' })}エコー</span>
+                          <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('ope', { size: 'xs' })}オペ</span>
+                          <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('hhd', { size: 'xs' })}HHD</span>
                         </div>
                       )}
                     </div>
@@ -14212,7 +14339,7 @@ ${messageText}`;
                       const reqTaskCode = getUserRequestedTask(staff.id, d);
                       const reqTaskDef = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                       const hasBell = Boolean(bellData[staff.id]?.[d]);
-                      const teamShiftLock = appUser.role === 'admin' ? getTeamLockedShiftSource(staff.id, d) : null;
+                      const teamShiftLock = getVisibleAdminLockSource(staff.id, d);
                       const isShiftEditable =
                         (!isSun || hasSundayShiftDef) &&
                         (appUser.role === 'admin' || (appUser.role === 'staff' && staff.id === appUser.id));
@@ -14549,7 +14676,10 @@ ${messageText}`;
                               } ${isShiftEditable ? 'hover:border-blue-400 cursor-pointer' : 'cursor-default'}`}
                             >
                               {teamShiftLock && (
-                                <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500 pointer-events-none" />
+                                renderAdminLockBadge(teamShiftLock, {
+                                  size: 'xs',
+                                  className: 'absolute top-[2px] left-[2px] pointer-events-none',
+                                })
                               )}
                               {appUser.role === 'admin' && reqSCode && (
                                 reqReason ? (
@@ -15082,22 +15212,24 @@ ${messageText}`;
                       >
                         <div className="flex flex-col justify-between h-full">
                           <span className="text-xs text-gray-500">職員 / 日付</span>
-                          {appUser.role === 'admin' && (
-                            <div className="text-[9px] font-normal text-gray-500 leading-tight space-y-0.5 my-0.5">
-                              <div className="flex items-center gap-1 flex-wrap">
-                                <span className="w-1.5 h-1.5 rounded-full bg-pink-500 inline-block"></span>本人入力
-                                <span className="w-1.5 h-1.5 rounded-full bg-teal-500 inline-block ml-1"></span>管理者固定
-                                <span className="inline-flex items-center gap-0.5 text-pink-600 ml-1"><span className="w-0 h-0 border-t-[7px] border-t-pink-500 border-l-[7px] border-l-transparent inline-block" />理由あり</span>
-                              </div>
-                              <div className="flex items-center gap-1">
-                                <span className="inline-flex items-center gap-0.5 px-1 py-[1px] rounded bg-pink-100 text-pink-700 border border-pink-200 font-bold text-[8px] leading-none">
-                                  <span>希望</span>
-                                  <MessageSquare size={7} className="text-pink-600 fill-pink-200" />
-                                </span>
-                                編集前の希望
-                              </div>
+                          <div className="text-[9px] font-normal text-gray-500 leading-tight space-y-0.5 my-0.5">
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span className="inline-flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-pink-500 inline-block"></span>本人</span>
+                              <span className="inline-flex items-center gap-0.5 text-pink-600"><span className="w-0 h-0 border-t-[6px] border-t-pink-500 border-l-[6px] border-l-transparent inline-block" />理由</span>
+                              <span className="inline-flex items-center gap-0.5 px-1 py-[1px] rounded bg-pink-100 text-pink-700 border border-pink-200 font-bold text-[8px] leading-none">
+                                <span>希望</span>
+                                <MessageSquare size={7} className="text-pink-600 fill-pink-200" />
+                              </span>
                             </div>
-                          )}
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('echo', { size: 'xs' })}エコー</span>
+                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('ope', { size: 'xs' })}オペ</span>
+                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('hhd', { size: 'xs' })}HHD</span>
+                              {appUser.role === 'admin' && (
+                                <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('all')}全体</span>
+                              )}
+                            </div>
+                          </div>
                           {isMasterAdmin && <button onClick={(e) => { e.stopPropagation(); handleAddStaff(); }} className="flex items-center gap-1 text-xs bg-white border px-2 py-1 rounded text-blue-600 font-bold"><Plus size={12}/> 職員追加</button>}
                         </div>
                       </th>
@@ -15399,7 +15531,7 @@ ${messageText}`;
                             const reqReason = getUserRequestedReason(staff.id, day);
                             const reqTaskCode = getUserRequestedTask(staff.id, day);
                             const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
-                            const teamShiftLock = appUser.role === 'admin' ? getTeamLockedShiftSource(staff.id, day) : null;
+                            const teamShiftLock = getVisibleAdminLockSource(staff.id, day);
                             const isSun = isSunday(year, month, day);
                             const monthlyHalfEffect = shift
                               ? resolveCellLeaveEffect({
@@ -15507,7 +15639,10 @@ ${messageText}`;
                                     onClick={(e) => { if(isShiftEditable) { e.stopPropagation(); handleCellClick(e, staff.id, day, 'shift'); } }}
                                   >
                                     {teamShiftLock && (
-                                      <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500 pointer-events-none" />
+                                      renderAdminLockBadge(teamShiftLock, {
+                                        size: 'xs',
+                                        className: 'absolute top-[1px] left-[1px] pointer-events-none',
+                                      })
                                     )}
                                     {canViewCellRequestBadge && reqShiftCode && (
                                       shiftCode !== reqShiftCode ? (
@@ -16099,7 +16234,10 @@ ${messageText}`;
                             } ${canJump ? 'cursor-pointer' : ''}`}
                           >
                             {wc.inMonth && wc.teamLockCell && (
-                              <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-teal-500 pointer-events-none" title="管理者固定" />
+                              renderAdminLockBadge(wc.teamLockCell, {
+                                size: 'xs',
+                                className: 'absolute top-[1px] left-[1px] pointer-events-none',
+                              })
                             )}
                             {wc.inMonth && appUser.role === 'admin' && wc.reqCode && (
                               wc.reqReasonCell ? (
@@ -16365,6 +16503,111 @@ ${messageText}`;
                   )}
                 </div>
               )}
+              {isMasterAdmin && !(activePopup.type === 'task' && isSunday(year, month, activePopup.day)) && (() => {
+                const rawPopupInput = userInputs[activePopup.staffId]?.[activePopup.day];
+                const hasAdminFlagOnCell = Boolean(
+                  rawPopupInput &&
+                  typeof rawPopupInput === 'object' &&
+                  (activePopup.type === 'shift'
+                    ? rawPopupInput.teamShiftBy || rawPopupInput.editedShiftBy
+                    : rawPopupInput.teamTaskBy || rawPopupInput.editedTaskBy)
+                );
+                const canConvertToStaff = Boolean(
+                  popupCurrentCode &&
+                  (!popupReqCode || popupReqCode !== popupCurrentCode || hasAdminFlagOnCell)
+                );
+                const isAlreadyStaffInput = Boolean(popupCurrentCode && !canConvertToStaff);
+                return (
+                  <div
+                    className={`mb-2 p-2 rounded-lg border text-xs shrink-0 transition ${
+                      popupProxyAsStaff
+                        ? 'bg-pink-50/80 border-pink-300'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none font-bold text-[11px] text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={popupProxyAsStaff}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setPopupProxyAsStaff(checked);
+                            if (checked && activePopup.type === 'shift') {
+                              setPopupReasonText(getUserRequestedReason(activePopup.staffId, activePopup.day));
+                            }
+                          }}
+                          className="w-3.5 h-3.5 rounded accent-pink-600 cursor-pointer"
+                        />
+                        <span className={popupProxyAsStaff ? 'text-pink-700' : 'text-slate-700'}>
+                          本人希望として登録（代理入力）
+                        </span>
+                      </label>
+                      {canConvertToStaff && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleConvertCellToStaffInput(
+                              activePopup.staffId,
+                              activePopup.day,
+                              activePopup.type,
+                              popupProxyAsStaff && activePopup.type === 'shift' ? popupReasonText : undefined
+                            );
+                            setActivePopup(null);
+                          }}
+                          className="px-2 py-0.5 bg-white hover:bg-pink-100 text-pink-700 border border-pink-300 rounded font-bold text-[10px] transition shrink-0 shadow-2xs"
+                          title="現在入力されているシフト・タスクのまま、管理者入力扱いから本人入力（個人希望）扱いへ切り替えます"
+                        >
+                          本人入力扱いに切替
+                        </button>
+                      )}
+                      {isAlreadyStaffInput && !popupProxyAsStaff && (
+                        <span className="text-[10px] font-bold text-pink-600 bg-pink-50 border border-pink-200 px-1.5 py-0.5 rounded shrink-0">
+                          本人入力扱い中
+                        </span>
+                      )}
+                    </div>
+                    {popupProxyAsStaff && (
+                      <div className="mt-1.5 pt-1.5 border-t border-pink-200/80 space-y-1">
+                        {activePopup.type === 'shift' && (
+                          <div className="flex items-center gap-1.5">
+                            <MessageSquare size={12} className="text-pink-500 shrink-0" />
+                            <input
+                              type="text"
+                              maxLength={50}
+                              value={popupReasonText}
+                              onChange={(e) => setPopupReasonText(e.target.value)}
+                              placeholder="代理入力の希望理由（任意・50文字）"
+                              className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white border border-pink-300 rounded focus:outline-none focus:ring-1 focus:ring-pink-400"
+                            />
+                            {isAlreadyStaffInput && popupReasonText.trim() !== popupReqReason && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleConvertCellToStaffInput(
+                                    activePopup.staffId,
+                                    activePopup.day,
+                                    'shift',
+                                    popupReasonText
+                                  );
+                                  setActivePopup(null);
+                                }}
+                                className="px-2 py-1 bg-pink-600 hover:bg-pink-700 text-white rounded font-bold text-[10px] transition shrink-0"
+                                title="現在のシフトのまま希望理由のみ更新します"
+                              >
+                                理由保存
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        <div className="text-[10px] text-pink-700 leading-tight">
+                          ※この状態で下の項目を選ぶと管理者バッジを付けず「本人入力（希望）」として登録されます
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {appUser.role === 'staff' && activePopup.type === 'shift' && activePopup.staffId === appUser.id && (
                 <div className="mb-2.5 shrink-0">
                   <div className="mb-1 flex items-center justify-between gap-2">
@@ -16693,12 +16936,14 @@ ${messageText}`;
                           disabled={isMeLockedShiftOption}
                           onClick={() => {
                             if (isMeLockedShiftOption) return;
+                            const useProxy = isMasterAdmin && popupProxyAsStaff;
                             handleUpdateCell(
                               activePopup.staffId,
                               activePopup.day,
                               shift.code,
                               activePopup.type,
-                              appUser.role === 'staff' && activePopup.type === 'shift' ? popupReasonText : undefined
+                              (appUser.role === 'staff' || useProxy) && activePopup.type === 'shift' ? popupReasonText : undefined,
+                              { asStaffProxy: useProxy }
                             );
                             setActivePopup(null);
                           }}
@@ -18169,7 +18414,7 @@ ${messageText}`;
                                   <span>日曜ベル</span>
                                 </div>
                               </th>
-                              <th className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[118px] bg-amber-50/70" title="職員食事表の設定（注文 / 昼・夜・木クリ）">
+                              <th className="px-1.5 py-2 border text-center whitespace-nowrap min-w-[144px] bg-amber-50/70" title="職員食事表の設定（注文 / 昼・夜・木クリ・半休）">
                                 <div className="flex flex-col items-center">
                                   <Utensils size={13} className="text-amber-600 mb-0.5" />
                                   <span>食事</span>
@@ -18255,6 +18500,15 @@ ${messageText}`;
                                                 onChange={(e) => updateMc({ kikuri: e.target.checked })}
                                               />
                                               <span>木</span>
+                                            </label>
+                                            <label className="inline-flex items-center gap-0.5 cursor-pointer text-emerald-800">
+                                              <input
+                                                type="checkbox"
+                                                className="w-3 h-3 accent-emerald-600"
+                                                checked={mc.half}
+                                                onChange={(e) => updateMc({ half: e.target.checked })}
+                                              />
+                                              <span>半</span>
                                             </label>
                                           </div>
                                         </div>
@@ -19351,6 +19605,15 @@ ${messageText}`;
                             onChange={(e) => patchMc({ kikuri: e.target.checked })}
                           />
                           <span>木クリ</span>
+                        </label>
+                        <label className={`inline-flex items-center gap-1 cursor-pointer text-emerald-800 ${mc.enabled ? '' : 'opacity-45'}`}>
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-emerald-600"
+                            checked={mc.half}
+                            onChange={(e) => patchMc({ half: e.target.checked })}
+                          />
+                          <span>半休</span>
                         </label>
                       </div>
                     );

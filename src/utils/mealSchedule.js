@@ -5,6 +5,7 @@ export const DEFAULT_MEAL_CONFIG = {
   lunch: true,
   dinner: true,
   kikuri: true,
+  half: false,
 };
 
 export const MEAL_MARK_KIMIZU = '○'; // 本院（君津）
@@ -13,7 +14,7 @@ export const MEAL_MARK_KIKURI = '◎'; // 木クリ
 export const WEEKDAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'];
 
 /**
- * 職員の食事設定（☑️注文 / ☑️昼 / ☑️夜 / ☑️木クリ）を正規化
+ * 職員の食事設定（☑️注文 / ☑️昼 / ☑️夜 / ☑️木クリ / ☑️半休）を正規化
  * 旧形式 mealPlan ('none'|'both'|'lunch'|'dinner') からの後方互換にも対応
  */
 export const normalizeMealConfig = (mealConfig, legacyMealPlan = null) => {
@@ -23,16 +24,17 @@ export const normalizeMealConfig = (mealConfig, legacyMealPlan = null) => {
       lunch: mealConfig.lunch !== undefined ? Boolean(mealConfig.lunch) : true,
       dinner: mealConfig.dinner !== undefined ? Boolean(mealConfig.dinner) : true,
       kikuri: mealConfig.kikuri !== undefined ? Boolean(mealConfig.kikuri) : true,
+      half: mealConfig.half !== undefined ? Boolean(mealConfig.half) : false,
     };
   }
   if (legacyMealPlan === 'both') {
-    return { enabled: true, lunch: true, dinner: true, kikuri: true };
+    return { enabled: true, lunch: true, dinner: true, kikuri: true, half: false };
   }
   if (legacyMealPlan === 'lunch') {
-    return { enabled: true, lunch: true, dinner: false, kikuri: true };
+    return { enabled: true, lunch: true, dinner: false, kikuri: true, half: false };
   }
   if (legacyMealPlan === 'dinner') {
-    return { enabled: true, lunch: false, dinner: true, kikuri: false };
+    return { enabled: true, lunch: false, dinner: true, kikuri: false, half: false };
   }
   return { ...DEFAULT_MEAL_CONFIG };
 };
@@ -47,6 +49,7 @@ export const formatMealConfigSummary = (mealConfig) => {
   if (mc.lunch) parts.push('昼');
   if (mc.dinner) parts.push('夜');
   if (mc.kikuri) parts.push('木クリ');
+  if (mc.half) parts.push('半休');
   return parts.length > 0 ? parts.join('・') : '手動のみ';
 };
 
@@ -57,6 +60,7 @@ export const getMealConfigShortBadges = (mealConfig) => {
   if (mc.lunch) badges.push({ key: 'lunch', label: '昼', cls: 'bg-sky-100 text-sky-800' });
   if (mc.dinner) badges.push({ key: 'dinner', label: '夜', cls: 'bg-indigo-100 text-indigo-800' });
   if (mc.kikuri) badges.push({ key: 'kikuri', label: '木', cls: 'bg-amber-100 text-amber-800' });
+  if (mc.half) badges.push({ key: 'half', label: '半', cls: 'bg-emerald-100 text-emerald-800' });
   if (badges.length === 0) {
     badges.push({ key: 'manual', label: '手動', cls: 'bg-gray-100 text-gray-600' });
   }
@@ -121,11 +125,34 @@ export const getMealBlocks = (year, month) => {
 };
 
 /**
+ * 半日出勤シフト（E / H / O / Z1 等：職員の「☑️半休」チェックで注文有無を制御する対象）かどうか判定
+ */
+export const isHalfWorkMealShift = (shiftCode, shiftDefs = {}, categoryDefs = {}) => {
+  if (!shiftCode) return false;
+  const def = shiftDefs[shiftCode];
+  if (!def || def.type === 'task') return false;
+
+  const catDef = categoryDefs[def.category];
+  const catKind = resolveCatKind(catDef);
+  if (catKind === 'off' || catKind === 'req' || catKind === 'role') return false;
+  if (catKind === 'basic') return false;
+
+  const codeUpper = String(def.code || shiftCode).trim().toUpperCase();
+  const labelTrim = String(def.label || '').trim();
+  return (
+    def.shiftSlot === 'half' ||
+    Boolean(def.isHalfWorkShift) ||
+    ['E', 'H', 'O', 'Z1'].includes(codeUpper) ||
+    labelTrim.includes('半')
+  );
+};
+
+/**
  * シフト定義から初期の食事自動判定ルール（昼: ''|'○'|'◎', 夕: ''|'○'）を算出
- * - 昼 ○（本院）: 坂田・君津・じんクリ・ME室の通常シフト + Z1（じ半） + 出勤
- * - 昼 ◎（木クリ）: 木クリの通常シフト（半日除く）
+ * - 昼 ○（本院）: 坂田・君津・じんクリ・ME室の通常シフト + 出勤 + 本院系半日シフト（E/H/Z1等は職員の☑️半休ON時のみ反映）
+ * - 昼 ◎（木クリ）: 木クリの通常シフト + 木クリ半日シフト（O等は職員の☑️半休＆☑️木クリON時のみ反映）
  * - 夕 ○（本院）: 3クールシフト（A, F等 ※木クリ夕はなし）
- * - 対象外: 上記以外の半日シフト（E, H, O等）、公出・研修、休み・希望・タスク・未入力
+ * - 対象外: 公出・研修、休み・希望・タスク・未入力
  */
 export const getDefaultShiftMealRule = (shiftCode, shiftDefs = {}, categoryDefs = {}) => {
   if (!shiftCode) return { lunch: '', dinner: '' };
@@ -142,11 +169,6 @@ export const getDefaultShiftMealRule = (shiftCode, shiftDefs = {}, categoryDefs 
   const labelTrim = String(def.label || '').trim();
   const kikuri = isKikuriCategory(catDef);
 
-  // Z1（じ半）は昼○の対象に含める
-  if (codeUpper === 'Z1' || labelTrim === 'じ半' || labelTrim === 'Z1') {
-    return { lunch: MEAL_MARK_KIMIZU, dinner: '' };
-  }
-
   // その他（basic）カテゴリ: 「出勤」のみ昼○、公出・研修などは対象外
   if (catKind === 'basic') {
     const isShukkin =
@@ -159,13 +181,12 @@ export const getDefaultShiftMealRule = (shiftCode, shiftDefs = {}, categoryDefs 
     };
   }
 
-  // 半日シフト（Z1以外の shiftSlot==='half' や E/H/O など）は対象外
-  const isHalfShift =
-    def.shiftSlot === 'half' ||
-    ['E', 'H', 'O'].includes(codeUpper) ||
-    labelTrim.includes('半');
-  if (isHalfShift) {
-    return { lunch: '', dinner: '' };
+  // 半日出勤シフト（E / H / O / Z1 等）: 初期ルールとして木クリは◎、それ以外は○（実注文は職員の☑️半休チェックで制御）
+  if (isHalfWorkMealShift(shiftCode, shiftDefs, categoryDefs)) {
+    return {
+      lunch: kikuri ? MEAL_MARK_KIKURI : MEAL_MARK_KIMIZU,
+      dinner: '',
+    };
   }
 
   // 3クール判定
@@ -271,13 +292,24 @@ export const resolveStaffDayMeal = ({
 }) => {
   const mc = resolveStaffMealConfig(staff);
   const rule = resolveShiftMealRule(shiftCode, shiftDefs, categoryDefs, shiftMealRules);
+  const isHalfShift = isHalfWorkMealShift(shiftCode, shiftDefs, categoryDefs);
 
   let autoLunch = '';
   if (mc.enabled) {
-    if (rule.lunch === MEAL_MARK_KIMIZU && mc.lunch) {
-      autoLunch = MEAL_MARK_KIMIZU;
-    } else if (rule.lunch === MEAL_MARK_KIKURI && mc.kikuri) {
-      autoLunch = MEAL_MARK_KIKURI;
+    if (isHalfShift) {
+      if (mc.half) {
+        if (rule.lunch === MEAL_MARK_KIMIZU) {
+          autoLunch = MEAL_MARK_KIMIZU;
+        } else if (rule.lunch === MEAL_MARK_KIKURI && mc.kikuri) {
+          autoLunch = MEAL_MARK_KIKURI;
+        }
+      }
+    } else {
+      if (rule.lunch === MEAL_MARK_KIMIZU && mc.lunch) {
+        autoLunch = MEAL_MARK_KIMIZU;
+      } else if (rule.lunch === MEAL_MARK_KIKURI && mc.kikuri) {
+        autoLunch = MEAL_MARK_KIKURI;
+      }
     }
   }
   const autoDinner = mc.enabled && mc.dinner ? rule.dinner : '';
