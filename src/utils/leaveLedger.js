@@ -583,9 +583,10 @@ export const computeFiscalYearLeaveSummary = ({
         if (catKind !== 'facility' && catKind !== 'me') continue;
         if (isWorkRequestShiftDef && isWorkRequestShiftDef(df, categoryDefs)) continue;
         if (isNonWorkOrKoushutsuShiftDef && isNonWorkOrKoushutsuShiftDef(df, categoryDefs)) continue;
-        // 未確定月で本人が希望として直接入力したままのセルは除外
+        // 未確定月で本人が希望として直接入力したままのセルは除外（旧boolean形式 true も対応）
         const rawReq = staffUserInputs[d];
-        const reqShiftCode = typeof rawReq === 'string' ? rawReq : rawReq?.shift || '';
+        const reqShiftCode =
+          rawReq === true ? c : typeof rawReq === 'string' ? rawReq : rawReq?.shift || '';
         if (!isMonthFinalized && reqShiftCode && reqShiftCode === c) continue;
         assignedFacilityWorkDays += 1;
       }
@@ -601,29 +602,18 @@ export const computeFiscalYearLeaveSummary = ({
         const def = code ? shiftDefs[code] : null;
 
         if (!def) {
-          // 正職員かつシフト作成済み月の日曜以外の空欄 → 祝日・休診日は「祝日・振休」、平日は「指定休」
-          if (isFulltime && hasWorkOrOffShiftInMonth && !isSun) {
-            if (isHol) {
-              holidayOffEvents.push({
-                year: y,
-                month: m,
-                day: d,
-                amount: 1,
-                shiftCode: '',
-                shiftLabel: '祝日・休診休',
-              });
-              monthHolidayOffSum = roundHalf(monthHolidayOffSum + 1);
-            } else {
-              designatedEvents.push({
-                year: y,
-                month: m,
-                day: d,
-                amount: 1,
-                shiftCode: '',
-                shiftLabel: '公休',
-              });
-              monthDesignatedSum = roundHalf(monthDesignatedSum + 1);
-            }
+          // 正職員かつシフト作成済み月の日曜以外の祝日・休診日の空欄のみ「祝日・振休」として計上
+          // （平日の空欄は指定休には含めず、指定休は「指定」シフトが入力されているセルのみをカウントする）
+          if (isFulltime && hasWorkOrOffShiftInMonth && !isSun && isHol) {
+            holidayOffEvents.push({
+              year: y,
+              month: m,
+              day: d,
+              amount: 1,
+              shiftCode: '',
+              shiftLabel: '祝日・休診休',
+            });
+            monthHolidayOffSum = roundHalf(monthHolidayOffSum + 1);
           }
           continue;
         }

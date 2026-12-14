@@ -2885,6 +2885,8 @@ export default function WorkScheduleApp() {
           nextMap[scheduleId] = {
             shifts: data.shifts || {},
             halfDayModes: data.halfDayModes || {},
+            userInputs: data.userInputs || {},
+            isFinalized: Boolean(data.isFinalized),
           };
         }
       });
@@ -2906,9 +2908,11 @@ export default function WorkScheduleApp() {
       [currentId]: {
         shifts: shiftData,
         halfDayModes,
+        userInputs,
+        isFinalized: isScheduleFinalized,
       },
     }));
-  }, [year, month, loadedScheduleId, shiftData, halfDayModes]);
+  }, [year, month, loadedScheduleId, shiftData, halfDayModes, userInputs, isScheduleFinalized]);
 
   // ★追加：変更ログを監視・取得する処理
   useEffect(() => {
@@ -3421,8 +3425,55 @@ export default function WorkScheduleApp() {
     return mutated ? cleaned : baseHalfModes;
   };
 
+  // 管理者の一括スケジュール更新時に、保存直前のサーバー最新データから別端末の個人入力を保護合流して保存する共通ヘルパー
+  const saveScheduleWithPersonalProtection = async ({
+    targetShifts,
+    targetTasks,
+    targetUserInputs,
+    baselineShifts = shiftData,
+    baselineTasks = taskData,
+    baselineUserInputs = userInputs,
+    targetBells = bellData,
+    targetLeaders = leaderData,
+    targetChangeRequests = changeRequests,
+    baseHalfModes = halfDayModes,
+    skipProtectionCells = [],
+  }) => {
+    const latestRemote = await fetchLatestRemoteSchedule();
+    const merged = mergeLatestPersonalInputsOnBulkSave({
+      targetShifts,
+      targetTasks,
+      targetUserInputs,
+      latestServerData: latestRemote,
+      baselineData: {
+        shifts: baselineShifts,
+        tasks: baselineTasks,
+        userInputs: baselineUserInputs,
+      },
+      skipProtectionCells,
+    });
+    const safeHalfModes = pruneOrphanHalfDayModes(merged.shifts, baseHalfModes);
+    setShiftData(merged.shifts);
+    setTaskData(merged.tasks);
+    setUserInputs(merged.userInputs);
+    setBellData(targetBells);
+    setLeaderData(targetLeaders);
+    setChangeRequests(targetChangeRequests);
+    setHalfDayModes(safeHalfModes);
+    await saveSchedule(
+      merged.shifts,
+      merged.tasks,
+      merged.userInputs,
+      targetBells,
+      targetLeaders,
+      targetChangeRequests,
+      safeHalfModes
+    );
+    return merged;
+  };
+
   // カテゴリ3(B案): 全体管理者による変更・交換申請のワンクリック承認＆勤務表反映
-  const handleApproveChangeRequest = (reqOrId) => {
+  const handleApproveChangeRequest = async (reqOrId) => {
     const req = typeof reqOrId === 'string' ? changeRequests.find(r => r && r.id === reqOrId) : reqOrId;
     if (!isMasterAdmin || !req || req.status !== 'pending') return;
 
@@ -3625,19 +3676,31 @@ export default function WorkScheduleApp() {
       }
     }
 
+    const reqUndoDetail =
+      (req.requestType || req.type) === 'swap'
+        ? `${req.requesterName || '職員'}(${month}/${req.requesterDay}) ⇄ ${req.targetStaffName || '相手'}(${month}/${req.targetDay || req.requesterDay})`
+        : `${req.requesterName || '職員'}(${month}/${req.requesterDay}) 単独変更`;
+    recordAdminUndoSnapshot(null, {
+      label: '勤務変更申請の承認反映',
+      detail: reqUndoDetail,
+    });
+
     const nextChangeRequests = changeRequests.map(r =>
       r && r.id === req.id ? { ...r, status: 'approved', resolvedAt: new Date().toISOString(), appliedDiff } : r
     );
 
-    const nextHalfDayModes = pruneOrphanHalfDayModes(nextShifts, halfDayModes);
-    setShiftData(nextShifts);
-    setTaskData(nextTasks);
-    setUserInputs(nextUserInputs);
-    setBellData(nextBells);
-    setLeaderData(nextLeaders);
-    setChangeRequests(nextChangeRequests);
-    setHalfDayModes(nextHalfDayModes);
-    saveSchedule(nextShifts, nextTasks, nextUserInputs, nextBells, nextLeaders, nextChangeRequests, nextHalfDayModes);
+    await saveScheduleWithPersonalProtection({
+      targetShifts: nextShifts,
+      targetTasks: nextTasks,
+      targetUserInputs: nextUserInputs,
+      baselineShifts: shiftData,
+      baselineTasks: taskData,
+      baselineUserInputs: userInputs,
+      targetBells: nextBells,
+      targetLeaders: nextLeaders,
+      targetChangeRequests: nextChangeRequests,
+      baseHalfModes: halfDayModes,
+    });
   };
 
   // カテゴリ3(B案): 全体管理者による申請の却下
@@ -5463,23 +5526,26 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     if (isCodeRenamed) {
       setIsMigratingShiftCode(true);
       try {
-        // 1. マスタ設定内の参照（必要人数・除外シフト・休みカウント対象・班別許可リスト）を一括置換
+        // 1. マスタ設定内の参照（必要人数・除外シフト・休みカウント対象・班別許可リスト・食事表対象シフト設定）を一括置換
         const masterMigration = migrateMasterDataShiftCode({
           oldCode,
           newCode: nextCode,
           targetCounts,
           staffList,
           adminSettings,
+          mealSettings,
         });
         const masterUpdates = { shiftDefs: newDefs };
         if (masterMigration.targetCountsChanged) masterUpdates.targetCounts = masterMigration.nextTargetCounts;
         if (masterMigration.staffListChanged) masterUpdates.staffList = masterMigration.nextStaffList;
         if (masterMigration.adminSettingsChanged) masterUpdates.adminSettings = masterMigration.nextAdminSettings;
+        if (masterMigration.mealSettingsChanged) masterUpdates.mealSettings = masterMigration.nextMealSettings;
 
         setShiftDefs(newDefs);
         if (masterMigration.targetCountsChanged) setTargetCounts(masterMigration.nextTargetCounts);
         if (masterMigration.staffListChanged) setStaffList(masterMigration.nextStaffList);
         if (masterMigration.adminSettingsChanged) setAdminSettings(masterMigration.nextAdminSettings);
+        if (masterMigration.mealSettingsChanged) setMealSettings(masterMigration.nextMealSettings);
         await saveMasterData(masterUpdates);
 
         // 2. 保存済み全月スケジュール（shifts / tasks / userInputs / changeRequests）を一括置換
@@ -5656,7 +5722,7 @@ const handleResetSchedule = () => {
       message: isMasterReset
         ? `${year}年${month}月の「AIが作成したシフト」のみをすべて消去しますか？\n\n※職員本人の希望入力、各班管理者の入力、および全体管理者が手動入力（固定）したシフト・タスク・待機番はすべてそのまま残ります。\n（消去後もヘッダーの「<」ボタンで元に戻せます）`
         : `「${adminLabel}」が編集した${year}年${month}月のシフト・タスク等を消去しますか？\n\n※職員本人の希望入力や、他の管理者が編集したシフトはそのまま残ります。\n（消去後もヘッダーの「<」ボタンで元に戻せます）`,
-      onConfirm: () => {
+      onConfirm: async () => {
         recordAdminUndoSnapshot(null, {
           label: isMasterReset ? 'AI作成シフトを全消去' : `${adminLabel}の編集内容を全消去`,
           detail: `${year}年${month}月`,
@@ -5789,15 +5855,19 @@ const handleResetSchedule = () => {
           });
         });
 
-        const newHalfDayModes = pruneOrphanHalfDayModes(newShiftData, halfDayModes);
         setActivePopup(null);
-        setShiftData(newShiftData);
-        setTaskData(newTaskData);
-        setBellData(newBellData);
-        setLeaderData(newLeaderData);
-        setUserInputs(newUserInputs);
-        setHalfDayModes(newHalfDayModes);
-        saveSchedule(newShiftData, newTaskData, newUserInputs, newBellData, newLeaderData, changeRequests, newHalfDayModes);
+        await saveScheduleWithPersonalProtection({
+          targetShifts: newShiftData,
+          targetTasks: newTaskData,
+          targetUserInputs: newUserInputs,
+          baselineShifts: shiftData,
+          baselineTasks: taskData,
+          baselineUserInputs: userInputs,
+          targetBells: newBellData,
+          targetLeaders: newLeaderData,
+          targetChangeRequests: changeRequests,
+          baseHalfModes: halfDayModes,
+        });
 
         alert(
           isMasterReset
@@ -10549,7 +10619,7 @@ ${dailyCheckExampleLines}
   };
 
   // 案A: 変更案カードの「勤務表に反映する」ボタン押下時にシフトへ書き込む
-  const handleApplyAiProposal = (msgId) => {
+  const handleApplyAiProposal = async (msgId) => {
     const targetMsg = aiMessages.find(m => m.id === msgId);
     if (!targetMsg || !Array.isArray(targetMsg.proposedChanges) || targetMsg.proposedChanges.length === 0) return;
 
@@ -10621,12 +10691,18 @@ ${dailyCheckExampleLines}
       }
     });
 
-    const nextHalfDayModes = pruneOrphanHalfDayModes(ns, halfDayModes);
-    setShiftData(ns);
-    setTaskData(nt);
-    setUserInputs(nextUserInputs);
-    setHalfDayModes(nextHalfDayModes);
-    saveSchedule(ns, nt, nextUserInputs, bellData, leaderData, changeRequests, nextHalfDayModes);
+    await saveScheduleWithPersonalProtection({
+      targetShifts: ns,
+      targetTasks: nt,
+      targetUserInputs: nextUserInputs,
+      baselineShifts: shiftData,
+      baselineTasks: taskData,
+      baselineUserInputs: userInputs,
+      targetBells: bellData,
+      targetLeaders: leaderData,
+      targetChangeRequests: changeRequests,
+      baseHalfModes: halfDayModes,
+    });
 
     setAiMessages(prev =>
       prev.map(m => (m.id === msgId ? { ...m, status: 'applied', appliedSnapshot: snapshot } : m))
@@ -10634,7 +10710,7 @@ ${dailyCheckExampleLines}
   };
 
   // 反映済みの変更案を元に戻す(Undo)
-  const handleUndoAiProposal = (msgId) => {
+  const handleUndoAiProposal = async (msgId) => {
     const targetMsg = aiMessages.find(m => m.id === msgId);
     if (!targetMsg || !Array.isArray(targetMsg.appliedSnapshot)) return;
 
@@ -10659,9 +10735,18 @@ ${dailyCheckExampleLines}
       }
     });
 
-    setShiftData(ns);
-    setTaskData(nt);
-    saveSchedule(ns, nt, userInputs);
+    await saveScheduleWithPersonalProtection({
+      targetShifts: ns,
+      targetTasks: nt,
+      targetUserInputs: userInputs,
+      baselineShifts: shiftData,
+      baselineTasks: taskData,
+      baselineUserInputs: userInputs,
+      targetBells: bellData,
+      targetLeaders: leaderData,
+      targetChangeRequests: changeRequests,
+      baseHalfModes: halfDayModes,
+    });
 
     setAiMessages(prev =>
       prev.map(m => (m.id === msgId ? { ...m, status: 'reverted' } : m))
@@ -12054,6 +12139,10 @@ ${messageText}`;
   // 管理者権限を持つ個人ログインユーザーが「個人画面 ⇔ 管理画面」を切り替えるハンドラ（表示年月は維持）
   const handleToggleAdminMode = () => {
     if (!appUser || appUser.authSource !== 'staff') return;
+    if (appUser.role === 'admin' && (isAutoFillRunningRef.current || isAiLoading)) {
+      alert('AI自動作成の実行中は個人画面へ切り替えられません。完了または中止後にお試しください。');
+      return;
+    }
     const targetStaffId = appUser.staffId || appUser.id;
     const latestStaff = staffList.find(s => s.id === targetStaffId) || appUser;
     const granted = normalizeStaffAdminRole(latestStaff.adminRole ?? appUser.grantedAdminRole);
@@ -13666,12 +13755,16 @@ ${messageText}`;
                 onClick={handleToggleAdminMode}
                 title={
                   appUser.role === 'admin'
-                    ? '自分の個人カレンダー（本人希望入力画面）へ切り替え'
+                    ? isAiLoading
+                      ? 'AI自動作成の実行中は個人画面へ切り替えられません'
+                      : '自分の個人カレンダー（本人希望入力画面）へ切り替え'
                     : `${ADMIN_ROLE_META[grantedStaffAdminRole]?.label || '管理者'}として管理画面へ切り替え`
                 }
                 className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-bold border shadow-2xs transition shrink-0 ${
                   appUser.role === 'admin'
-                    ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200'
+                    ? isAiLoading
+                      ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed opacity-65'
+                      : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200'
                     : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-200'
                 }`}
               >

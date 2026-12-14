@@ -73,6 +73,7 @@ const replaceInTeamCodeMap = (mapObj, oldCode, newCode) => {
  * - targetCounts[oldCode] -> targetCounts[newCode]
  * - staffList[].excludedShifts
  * - adminSettings.countedOffShifts / teamAllowedShifts / teamAllowedTasks
+ * - mealSettings.shiftMealRules[oldCode] -> mealSettings.shiftMealRules[newCode]
  */
 export const migrateMasterDataShiftCode = ({
   oldCode,
@@ -80,6 +81,7 @@ export const migrateMasterDataShiftCode = ({
   targetCounts = {},
   staffList = [],
   adminSettings = {},
+  mealSettings = {},
 }) => {
   let targetCountsChanged = false;
   const nextTargetCounts = { ...(targetCounts || {}) };
@@ -123,6 +125,22 @@ export const migrateMasterDataShiftCode = ({
     }
   }
 
+  let mealSettingsChanged = false;
+  let nextMealSettings = mealSettings;
+  if (
+    mealSettings &&
+    typeof mealSettings === 'object' &&
+    mealSettings.shiftMealRules &&
+    typeof mealSettings.shiftMealRules === 'object' &&
+    Object.prototype.hasOwnProperty.call(mealSettings.shiftMealRules, oldCode)
+  ) {
+    const nextRules = { ...mealSettings.shiftMealRules };
+    nextRules[newCode] = nextRules[oldCode];
+    delete nextRules[oldCode];
+    nextMealSettings = { ...mealSettings, shiftMealRules: nextRules };
+    mealSettingsChanged = true;
+  }
+
   return {
     targetCountsChanged,
     nextTargetCounts: targetCountsChanged ? nextTargetCounts : targetCounts,
@@ -130,6 +148,8 @@ export const migrateMasterDataShiftCode = ({
     nextStaffList: staffListChanged ? nextStaffList : staffList,
     adminSettingsChanged,
     nextAdminSettings: adminSettingsChanged ? nextAdminSettings : adminSettings,
+    mealSettingsChanged,
+    nextMealSettings,
   };
 };
 
