@@ -142,6 +142,7 @@ export const mergeLatestPersonalInputsOnBulkSave = ({
   targetUserInputs = {},
   latestServerData = null,
   baselineData = null,
+  skipProtectionCells = [],
 }) => {
   const mergedShifts = {};
   Object.keys(targetShifts || {}).forEach((sid) => {
@@ -264,8 +265,11 @@ export const mergeLatestPersonalInputsOnBulkSave = ({
     });
   } else {
     // モードB: Undo/履歴復元時 — 過去スナップショット後に個人が入れた希望・シフトを巻き戻し消去から保護
+    // ただし、今回Undo/Redo対象となる管理者自身の代理入力・本人切替・希望取消セル（skipProtectionCells）は保護対象外とし、元の状態へ忠実に巻き戻す
+    const skipProtectionSet = new Set(Array.isArray(skipProtectionCells) ? skipProtectionCells : []);
     Object.keys(latestInputs).forEach((sid) => {
       Object.keys(latestInputs[sid] || {}).forEach((d) => {
+        if (skipProtectionSet.has(`${sid}_${d}`)) return;
         const lShift = latestShifts[sid]?.[d] ?? null;
         const lTask = latestTasks[sid]?.[d] ?? null;
         const lEntry = normalizeUserInputRecord(latestInputs[sid]?.[d], lShift, lTask);

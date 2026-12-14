@@ -3647,6 +3647,7 @@ export default function WorkScheduleApp() {
       recordAdminUndoSnapshot(null, {
         label: `${targetStaff?.name || '職員'}（${month}/${day}）${type === 'shift' ? 'シフト' : 'タスク'}希望取消`,
         detail: `${reqLabel} を取消`,
+        touchedUserInputCells: [`${staffId}_${day}`],
       });
     }
     const currentShiftBefore = shiftData[staffId]?.[day];
@@ -3718,6 +3719,7 @@ export default function WorkScheduleApp() {
     recordAdminUndoSnapshot(null, {
       label: `${targetStaff?.name || '職員'}（${month}/${day}）本人入力扱いに切替`,
       detail: `${curLabel}（${type === 'shift' ? 'シフト' : 'タスク'}）`,
+      touchedUserInputCells: [`${staffId}_${day}`],
     });
 
     const entry = normalizeUserInputEntry(userInputs[staffId]?.[day], currentShiftBefore, currentTaskBefore);
@@ -4120,6 +4122,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           recordAdminUndoSnapshot(null, {
             label: `${targetStaff?.name || '職員'}（${month}/${day}）${isAdminProxyAsStaff ? '代理本人入力' : 'シフト変更'}`,
             detail: `${beforeLbl} → ${afterLbl}`,
+            ...(isAdminProxyAsStaff ? { touchedUserInputCells: [`${staffId}_${day}`] } : {}),
           });
         }
       }
@@ -4280,6 +4283,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           recordAdminUndoSnapshot(null, {
             label: `${targetStaff?.name || '職員'}（${month}/${day}）${isAdminProxyAsStaff ? '代理本人タスク入力' : 'タスク変更'}`,
             detail: `${beforeLbl} → ${afterLbl}`,
+            ...(isAdminProxyAsStaff ? { touchedUserInputCells: [`${staffId}_${day}`] } : {}),
           });
         }
       }
@@ -5983,7 +5987,9 @@ const handleResetSchedule = () => {
           tooltipLines.push(
             maxAllowedStreakFromDay1 === 0
               ? `・前月末時点で${trailingWorkStreak}連勤到達のため、${month}/1は休み（空欄）が必要`
-              : `・前月末時点: ${trailingWorkStreak}連勤中（${month}/1からは最大あと${maxAllowedStreakFromDay1}連勤まで）`
+              : trailingWorkStreak === 1
+                ? `・前月最終日が出勤（${month}/1からは最大あと${maxAllowedStreakFromDay1}連勤まで）`
+                : `・前月末時点: ${trailingWorkStreak}連勤中（${month}/1からは最大あと${maxAllowedStreakFromDay1}連勤まで）`
           );
         }
         if (prevWeekRegOffCount > 0) {
@@ -12387,22 +12393,27 @@ ${messageText}`;
       label: actionMeta?.label || 'シフト編集',
       detail: actionMeta?.detail || '',
       timeStr,
+      ...(Array.isArray(actionMeta?.touchedUserInputCells) && actionMeta.touchedUserInputCells.length > 0
+        ? { touchedUserInputCells: actionMeta.touchedUserInputCells }
+        : {}),
     };
     const nextPast = [...undoHistoryRef.current.past, { snapshot: baseSnap, actionMeta: meta }].slice(-50);
     const nextHistory = { past: nextPast, future: [] };
     commitUndoHistory(nextHistory);
   };
 
-  const applyScheduleSnapshotForHistory = async (snapshot) => {
+  const applyScheduleSnapshotForHistory = async (snapshot, skipProtectionCells = []) => {
     if (!snapshot) return;
     const restored = cloneScheduleSnapshot(snapshot);
     // スナップショット撮影後に一般職員が個人で入力した希望・シフトが巻き戻って消えないようサーバー最新から保護マージ
+    // （ただし今回のUndo/Redo対象となった管理者の代理入力・本人切替・希望取消セルは skipProtectionCells により忠実に巻き戻す）
     const latestRemote = await fetchLatestRemoteSchedule();
     const merged = mergeLatestPersonalInputsOnBulkSave({
       targetShifts: restored.shifts,
       targetTasks: restored.tasks,
       targetUserInputs: restored.userInputs,
       latestServerData: latestRemote,
+      skipProtectionCells,
     });
     const safeRestored = {
       ...restored,
@@ -12444,7 +12455,10 @@ ${messageText}`;
       future: [{ snapshot: currentSnapshot, actionMeta: lastEntry.actionMeta || { label: 'シフト編集', detail: '', timeStr: '' } }, ...future].slice(0, 50),
     };
     commitUndoHistory(nextHistory);
-    applyScheduleSnapshotForHistory(targetSnapshot);
+    const skipCells = Array.isArray(lastEntry.actionMeta?.touchedUserInputCells)
+      ? lastEntry.actionMeta.touchedUserInputCells
+      : [];
+    applyScheduleSnapshotForHistory(targetSnapshot, skipCells);
   };
 
   const handleRedoSchedule = () => {
@@ -12462,7 +12476,10 @@ ${messageText}`;
       future: future.slice(1),
     };
     commitUndoHistory(nextHistory);
-    applyScheduleSnapshotForHistory(targetSnapshot);
+    const skipCells = Array.isArray(nextEntry.actionMeta?.touchedUserInputCells)
+      ? nextEntry.actionMeta.touchedUserInputCells
+      : [];
+    applyScheduleSnapshotForHistory(targetSnapshot, skipCells);
   };
 
   const handleJumpToHistoryStep = (targetStep) => {
@@ -12496,7 +12513,15 @@ ${messageText}`;
     });
     const nextHistory = { past: nextPast, future: nextFuture };
     commitUndoHistory(nextHistory);
-    applyScheduleSnapshotForHistory(allStates[targetStep]);
+    const fromIdx = Math.min(currentStep, targetStep);
+    const toIdx = Math.max(currentStep, targetStep);
+    const skipCells = [];
+    for (let i = fromIdx; i < toIdx; i++) {
+      if (Array.isArray(allActions[i]?.touchedUserInputCells)) {
+        skipCells.push(...allActions[i].touchedUserInputCells);
+      }
+    }
+    applyScheduleSnapshotForHistory(allStates[targetStep], skipCells);
   };
 
   const undoRedoActionsRef = useRef({ undo: () => {}, redo: () => {} });
@@ -14605,7 +14630,9 @@ ${messageText}`;
                                       ? `⚠️月またぎ${carry.crossMonthTotalStreak}連勤`
                                       : carry.trailingWorkStreak >= maxStreakLimitDaily
                                         ? `前月${carry.trailingWorkStreak}連勤(1日休要)`
-                                        : `前月${carry.trailingWorkStreak}連勤`}
+                                        : carry.trailingWorkStreak === 1
+                                          ? '前末出勤'
+                                          : `前月${carry.trailingWorkStreak}連勤`}
                                   </span>
                                 )}
                                 {carry.prevLastDayWasCool3 && (
@@ -15486,7 +15513,9 @@ ${messageText}`;
                                                 ? `⚠️月またぎ${carry.crossMonthTotalStreak}連勤`
                                                 : carry.trailingWorkStreak >= maxStreakLimit
                                                   ? `前月${carry.trailingWorkStreak}連勤(1日休要)`
-                                                  : `前月${carry.trailingWorkStreak}連勤`}
+                                                  : carry.trailingWorkStreak === 1
+                                                    ? '前末出勤'
+                                                    : `前月${carry.trailingWorkStreak}連勤`}
                                             </span>
                                           )}
                                           {carry.prevLastDayWasCool3 && (
@@ -16180,7 +16209,9 @@ ${messageText}`;
                               ? `⚠️月またぎ${popupCarry.crossMonthTotalStreak}連勤`
                               : popupCarry.trailingWorkStreak >= maxStreakPopup
                                 ? `前月${popupCarry.trailingWorkStreak}連勤(1日休要)`
-                                : `前月${popupCarry.trailingWorkStreak}連勤`}
+                                : popupCarry.trailingWorkStreak === 1
+                                  ? '前末出勤'
+                                  : `前月${popupCarry.trailingWorkStreak}連勤`}
                           </span>
                         )}
                         {popupCarry.prevLastDayWasCool3 && (
