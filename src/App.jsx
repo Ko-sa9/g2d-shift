@@ -19,6 +19,8 @@ import { WheelTimeInput, WheelDurationInput } from './components/WheelTimePicker
 import AnnualSundayBellModal from './components/AnnualSundayBellModal';
 import LeaveLedgerModal from './components/LeaveLedgerModal';
 import MealScheduleModal from './components/MealScheduleModal';
+import KikuriScheduleView, { KikuriPrintableSheet } from './components/KikuriScheduleView';
+import { buildMondayFirstWeeks, getKikuriDayMembers } from './utils/kikuriSchedule';
 import { DEFAULT_MEAL_CONFIG, normalizeMealConfig, resolveStaffMealConfig } from './utils/mealSchedule';
 import {
   hasAnyUserInputMeta,
@@ -122,6 +124,7 @@ const BG_COLOR_OPTIONS = [
 
 const TEAMS = [
   { id: 'all', label: '全体', role: null },
+  { id: 'kikuri', label: '木クリ', role: null },
   { id: 'ope', label: 'オペ班', role: 'オペ班' }, 
   { id: 'echo', label: 'エコー班', role: 'エコー班' },
   { id: 'hhd', label: 'HHD班', role: 'HHD班' },
@@ -194,12 +197,15 @@ const INITIAL_STAFF = [
 
 const TEAM_ADMIN_LABELS = {
   all: '全体管理者',
+  kikuri: '木クリ管理者',
   ope: 'オペ班管理者',
   echo: 'エコー班管理者',
   hhd: 'HHD班管理者',
 };
 
-const ADMIN_ROLE_KEYS = ['all', 'ope', 'echo', 'hhd'];
+const ADMIN_ROLE_KEYS = ['all', 'kikuri', 'ope', 'echo', 'hhd'];
+const TEAM_SUB_ADMIN_KEYS = ['kikuri', 'ope', 'echo', 'hhd'];
+const DEFAULT_KIKURI_EVENT_PRESETS = ['院長ミーティング', 'CTR測定'];
 
 const ADMIN_ROLE_META = {
   all: {
@@ -210,6 +216,15 @@ const ADMIN_ROLE_META = {
     desc: '全シフト・設定・AI作成・権限管理が可能',
     badgeClass: 'bg-red-100 text-red-700 border-red-200',
     cardClass: 'bg-red-50/50 border-red-200',
+  },
+  kikuri: {
+    key: 'kikuri',
+    short: '木クリ管理',
+    headerLabel: '木クリ',
+    label: '木クリ管理者',
+    desc: '木クリ勤務表の編集・イベント設定・印刷および許可シフト/タスク編集が可能',
+    badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
+    cardClass: 'bg-amber-50/50 border-amber-200',
   },
   ope: {
     key: 'ope',
@@ -262,10 +277,12 @@ const DEFAULT_FACILITY_POWER_TARGETS = {
 };
 
 const DEFAULT_ADMIN_SETTINGS = {
-  'all':   { password: 'admin',       label: '全体管理者' },
-  'ope':   { password: 'admin-ope',   label: 'オペ班管理者' }, 
-  'echo':  { password: 'admin-echo',  label: 'エコー班管理者' },
-  'hhd':   { password: 'admin-hhd',   label: 'HHD班管理者' },
+  'all':    { password: 'admin',        label: '全体管理者' },
+  'kikuri': { password: 'admin-kikuri', label: '木クリ管理者' },
+  'ope':    { password: 'admin-ope',    label: 'オペ班管理者' }, 
+  'echo':   { password: 'admin-echo',   label: 'エコー班管理者' },
+  'hhd':    { password: 'admin-hhd',    label: 'HHD班管理者' },
+  'kikuriEventPresets': DEFAULT_KIKURI_EVENT_PRESETS,
   'deadline': '',    // 旧設定（念のため残す）
   'deadlineDay': '', // ★追加: 毎月の締切日 (1-31の数値)
   'countedOffShifts': ['HOPE'], // 休み希望人数にカウントするシフトコード配列
@@ -2363,6 +2380,9 @@ export default function WorkScheduleApp() {
   const [bellData, setBellData] = useState({}); // カテゴリ1: 緊急待機番(ベル)のタスク欄背景色フラグ
   const [leaderData, setLeaderData] = useState({}); // カテゴリ1: 3クールにリーダー不在時などの手動リーダー背景色フラグ
   const [halfDayModes, setHalfDayModes] = useState({}); // 半日出勤シフトの扱い切替 ('paid' | 'furikyu_use' | 'furikyu_earn')
+  const [kikuriEvents, setKikuriEvents] = useState({}); // 木クリ月間勤務表の日別イベント ({ [day]: string[] })
+  const [kikuriSubViewMode, setKikuriSubViewMode] = useState('weekly'); // 'weekly' (木クリ週表) | 'monthly' | 'daily'
+  const [isPrintingKikuri, setIsPrintingKikuri] = useState(false);
   const [userInputs, setUserInputs] = useState({}); // ★追加：個人が入力した箇所を記憶するリスト
   const latestRemoteScheduleRef = useRef(null); // サーバー最新のスケジュールスナップショット（AI作成中やUndo時の個人入力保護用）
   const [isScheduleFinalized, setIsScheduleFinalized] = useState(false); // ★追加：当月シフトの確定（公開）フラグ
@@ -2701,6 +2721,9 @@ export default function WorkScheduleApp() {
            const { opera, ...rest } = loadedAdminSettings;
            loadedAdminSettings = { ...rest, 'ope': opera };
         }
+        if (!loadedAdminSettings['kikuri']) {
+           loadedAdminSettings = { ...loadedAdminSettings, kikuri: { ...DEFAULT_ADMIN_SETTINGS.kikuri } };
+        }
         setAdminSettings(loadedAdminSettings);
 
         if (Array.isArray(data.autoFillConditions)) {
@@ -2750,6 +2773,7 @@ export default function WorkScheduleApp() {
     setBellData({});
     setLeaderData({});
     setHalfDayModes({});
+    setKikuriEvents({});
     setUserInputs({});
     setChangeRequests([]);
     setIsScheduleFinalized(false);
@@ -2777,6 +2801,7 @@ export default function WorkScheduleApp() {
         setBellData(data.bells || {});
         setLeaderData(data.leaders || {});
         setHalfDayModes(data.halfDayModes || {});
+        setKikuriEvents(data.kikuriEvents && typeof data.kikuriEvents === 'object' ? data.kikuriEvents : {});
         setUserInputs(data.userInputs || {}); // ★追加: 保護リストを読み込む
         setChangeRequests(Array.isArray(data.changeRequests) ? data.changeRequests : []);
         setIsScheduleFinalized(Boolean(data.isFinalized));
@@ -2786,6 +2811,7 @@ export default function WorkScheduleApp() {
         setBellData({});
         setLeaderData({});
         setHalfDayModes({});
+        setKikuriEvents({});
         setUserInputs({});
         setChangeRequests([]);
         setIsScheduleFinalized(false);
@@ -4049,18 +4075,18 @@ export default function WorkScheduleApp() {
     return isMeShiftDef(code, defs, cats);
   };
 
-  // 現在ログイン中または選択中の班管理者キー（ope / echo / hhd）を取得
+  // 現在ログイン中または選択中の班管理者キー（kikuri / ope / echo / hhd）を取得
   const getActiveTeamAdminKey = () => {
     if (!appUser || appUser.role !== 'admin') return null;
-    if (['ope', 'echo', 'hhd'].includes(appUser.initialView)) return appUser.initialView;
-    if (['ope', 'echo', 'hhd'].includes(currentView)) return currentView;
+    if (TEAM_SUB_ADMIN_KEYS.includes(appUser.initialView)) return appUser.initialView;
+    if (TEAM_SUB_ADMIN_KEYS.includes(currentView)) return currentView;
     return null;
   };
 
-  // 現在ログインしている管理者自身のキー（'all' | 'ope' | 'echo' | 'hhd'）と表示名を取得
+  // 現在ログインしている管理者自身のキー（'all' | 'kikuri' | 'ope' | 'echo' | 'hhd'）と表示名を取得
   const getLoggedInAdminKey = () => {
     if (!appUser || appUser.role !== 'admin') return null;
-    return ['ope', 'echo', 'hhd'].includes(appUser.initialView) ? appUser.initialView : 'all';
+    return TEAM_SUB_ADMIN_KEYS.includes(appUser.initialView) ? appUser.initialView : 'all';
   };
 
   const getLoggedInAdminDisplayLabel = (adminKey = getLoggedInAdminKey()) => {
@@ -4068,7 +4094,7 @@ export default function WorkScheduleApp() {
     return adminSettings?.[adminKey]?.label || TEAM_ADMIN_LABELS[adminKey] || '全体管理者';
   };
 
-  // 各班管理者（ope / echo / hhd）のデフォルト入力可能シフトコード一覧を算出（未設定時の互換用）
+  // 各班管理者（kikuri / ope / echo / hhd）のデフォルト入力可能シフトコード一覧を算出（未設定時の互換用）
   const getDefaultTeamAllowedShiftCodes = (teamKey, defs = shiftDefs, cats = categoryDefs) => {
     const allShiftCodes = Object.values(defs)
       .filter(s => s && getEffectiveShiftType(s, cats) === 'shift')
@@ -4077,12 +4103,19 @@ export default function WorkScheduleApp() {
     if (teamKey === 'ope') {
       return allShiftCodes.filter(c => isMeShiftDef(c, defs, cats));
     }
+    if (teamKey === 'kikuri') {
+      const kikuriCodes = allShiftCodes.filter(c => {
+        const cat = cats?.[defs[c]?.category];
+        return isKikuriFacilityCategory(cat);
+      });
+      return kikuriCodes.length > 0 ? kikuriCodes : allShiftCodes;
+    }
     return allShiftCodes;
   };
 
-  // 各班管理者（ope / echo / hhd）の実効入力可能シフトコード一覧を解決
+  // 各班管理者（kikuri / ope / echo / hhd）の実効入力可能シフトコード一覧を解決
   const resolveTeamAllowedShiftCodes = (teamKey, settingsObj = adminSettings, defs = shiftDefs, cats = categoryDefs) => {
-    if (!['ope', 'echo', 'hhd'].includes(teamKey)) return [];
+    if (!TEAM_SUB_ADMIN_KEYS.includes(teamKey)) return [];
     const savedMap = settingsObj?.teamAllowedShifts;
     if (savedMap && Array.isArray(savedMap[teamKey])) {
       return savedMap[teamKey].filter(c => Boolean(defs[c]) && getEffectiveShiftType(defs[c], cats) === 'shift');
@@ -4090,9 +4123,9 @@ export default function WorkScheduleApp() {
     return getDefaultTeamAllowedShiftCodes(teamKey, defs, cats);
   };
 
-  // 各班管理者（ope / echo / hhd）の実効入力可能タスクコード一覧を解決
+  // 各班管理者（kikuri / ope / echo / hhd）の実効入力可能タスクコード一覧を解決
   const resolveTeamAllowedTaskCodes = (teamKey, settingsObj = adminSettings, defs = shiftDefs, cats = categoryDefs) => {
-    if (!['ope', 'echo', 'hhd'].includes(teamKey)) return [];
+    if (!TEAM_SUB_ADMIN_KEYS.includes(teamKey)) return [];
     const allTaskCodes = Object.values(defs)
       .filter(s => s && getEffectiveShiftType(s, cats) === 'task')
       .sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999))
@@ -4106,7 +4139,7 @@ export default function WorkScheduleApp() {
 
   // 全体管理者専用: 各班管理者の入力可能シフト・タスク設定を更新＆即時保存
   const saveTeamAllowedCodes = (teamKey, nextCodes, codeType = 'shift') => {
-    if (!isMasterAdmin || !['ope', 'echo', 'hhd'].includes(teamKey)) return;
+    if (!isMasterAdmin || !TEAM_SUB_ADMIN_KEYS.includes(teamKey)) return;
     const fieldName = codeType === 'task' ? 'teamAllowedTasks' : 'teamAllowedShifts';
     const currentMap = adminSettings?.[fieldName] && typeof adminSettings[fieldName] === 'object' ? adminSettings[fieldName] : {};
     const nextMap = { ...currentMap };
@@ -4118,6 +4151,52 @@ export default function WorkScheduleApp() {
     const newSettings = { ...adminSettings, [fieldName]: nextMap };
     setAdminSettings(newSettings);
     saveMasterData({ adminSettings: newSettings });
+  };
+
+  // 木クリ勤務表：イベント候補リスト（プリセット）を即時保存
+  const handleSaveKikuriEventPresets = (nextPresets) => {
+    if (!appUser || appUser.role !== 'admin') return;
+    if (!isMasterAdmin && appUser.initialView !== 'kikuri') return;
+    const cleaned = Array.from(
+      new Set(
+        (Array.isArray(nextPresets) ? nextPresets : [])
+          .map(v => String(v || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const newSettings = { ...adminSettings, kikuriEventPresets: cleaned };
+    setAdminSettings(newSettings);
+    saveMasterData({ adminSettings: newSettings });
+  };
+
+  // 木クリ勤務表：単日または複数日のイベントをピンポイント部分保存
+  const handleBatchUpdateKikuriEvents = (dayToEventsMap) => {
+    if (!appUser || appUser.role !== 'admin') return;
+    if (!isMasterAdmin && appUser.initialView !== 'kikuri') return;
+    if (!dayToEventsMap || typeof dayToEventsMap !== 'object') return;
+    const entries = Object.entries(dayToEventsMap);
+    if (entries.length === 0) return;
+
+    const nextMap = { ...(kikuriEvents || {}) };
+    const patches = [];
+    entries.forEach(([dayKey, rawList]) => {
+      const cleanList = Array.from(
+        new Set(
+          (Array.isArray(rawList) ? rawList : [])
+            .map(v => String(v || '').trim())
+            .filter(Boolean)
+        )
+      );
+      if (cleanList.length > 0) {
+        nextMap[dayKey] = cleanList;
+        patches.push({ path: ['kikuriEvents', dayKey], value: cleanList });
+      } else {
+        delete nextMap[dayKey];
+        patches.push({ path: ['kikuriEvents', dayKey], value: DELETE_SCHEDULE_FIELD });
+      }
+    });
+    setKikuriEvents(nextMap);
+    patchScheduleDocFields(patches);
   };
 
   // HHD班・エコー班・オペ班管理者が入力したシフトかどうかを判定（AI変更ロック＆条件考慮用）
@@ -4144,11 +4223,12 @@ export default function WorkScheduleApp() {
   };
 
   // 管理者バッジの表示対象ソースを解決
-  // - 管理者: 常に全種別（E / O / H / 全体●）を表示
-  // - 一般職員: 未確定時は全種別（E / O / H / 全体●）を表示、確定済（完）時は全体●のみ非表示にして各班（E / O / H）を残す
+  // - 木クリ管理者（kikuri）はバッジ表示なし
+  // - 管理者: E / O / H / 全体● を表示
+  // - 一般職員: 未確定時は E / O / H / 全体● を表示、確定済（完）時は全体●のみ非表示にして各班（E / O / H）を残す
   const getVisibleAdminLockSource = (staffId, day, shiftsMap = shiftData, inputsMap = userInputs) => {
     const src = getTeamLockedShiftSource(staffId, day, shiftsMap, inputsMap);
-    if (!src) return null;
+    if (!src || src === 'kikuri') return null;
     if (appUser?.role === 'admin') return src;
     if (src === 'all' && isScheduleFinalized) return null;
     return src;
@@ -12296,13 +12376,31 @@ ${messageText}`;
     daysInMonth,
   ]);
 
+  const triggerKikuriPrint = () => {
+    setActivePopup(null);
+    setIsPrintingKikuri(true);
+    const cleanup = () => {
+      setIsPrintingKikuri(false);
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    setTimeout(() => {
+      window.print();
+      setTimeout(cleanup, 1200);
+    }, 80);
+  };
+
   const handleOpenPrintModal = () => {
     setActivePopup(null);
+    if (appUser?.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly') {
+      triggerKikuriPrint();
+      return;
+    }
     const initialTeam =
       appUser?.role === 'admin' && appUser.initialView && appUser.initialView !== 'all'
         ? appUser.initialView
         : currentView || 'all';
-    setPrintTeamFilter(initialTeam);
+    setPrintTeamFilter(initialTeam === 'kikuri' ? 'all' : initialTeam);
     setShowPrintModal(true);
   };
 
@@ -13049,6 +13147,7 @@ ${messageText}`;
   // 管理者向けキーボード操作ハンドラ（月間全体表・施設別表示）
   adminKeyboardHandlerRef.current = (e) => {
     if (!appUser || appUser.role !== 'admin') return;
+    if (currentView === 'kikuri' && kikuriSubViewMode === 'weekly') return;
     if (e.isComposing || e.keyCode === 229) return;
     if (isAutoFillRunningRef.current) return;
 
@@ -13708,7 +13807,7 @@ ${messageText}`;
   return (
     <>
       <div
-        className={`flex flex-col h-[100dvh] overflow-hidden bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal || showLeaveLedgerModal ? 'print:hidden' : ''}`}
+        className={`flex flex-col h-[100dvh] overflow-hidden bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal || showLeaveLedgerModal || isPrintingKikuri ? 'print:hidden' : ''}`}
         onClick={() => {
           if (popupJustDraggedRef.current) {
             popupJustDraggedRef.current = false;
@@ -13787,7 +13886,17 @@ ${messageText}`;
             {appUser.role === 'admin' && (
               <div className="flex items-center bg-gray-100 rounded p-1 border shrink-0">
                 {TEAMS.filter(team => appUser.initialView === 'all' || team.id === appUser.initialView).map(team => (
-                  <button key={team.id} onClick={() => { setCurrentView(team.id); if(appUser.role==='staff') setViewMode('all'); }} className={`px-2 sm:px-3 py-1 text-xs rounded transition ${currentView === team.id ? 'bg-white shadow text-blue-600 font-bold' : 'text-gray-500 hover:bg-gray-200'}`}>{team.label}</button>
+                  <button
+                    key={team.id}
+                    onClick={() => {
+                      setCurrentView(team.id);
+                      if (team.id === 'kikuri') setKikuriSubViewMode('weekly');
+                      if (appUser.role === 'staff') setViewMode('all');
+                    }}
+                    className={`px-2 sm:px-3 py-1 text-xs rounded transition ${currentView === team.id ? 'bg-white shadow text-blue-600 font-bold' : 'text-gray-500 hover:bg-gray-200'}`}
+                  >
+                    {team.label}
+                  </button>
                 ))}
               </div>
             )}
@@ -14642,6 +14751,51 @@ ${messageText}`;
                               <span className="hidden sm:inline">食事</span>
                             </button>
                           </>
+                        ) : currentView === 'kikuri' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setKikuriSubViewMode('weekly')}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                kikuriSubViewMode === 'weekly'
+                                  ? 'bg-amber-600 text-white shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <CalendarIcon size={13} />
+                              <span>木クリ勤務表</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKikuriSubViewMode('monthly');
+                                setOverallSubViewMode('monthly');
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                kikuriSubViewMode === 'monthly'
+                                  ? 'bg-white text-blue-700 shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <CalendarIcon size={13} />
+                              <span>月間全体表</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKikuriSubViewMode('daily');
+                                setOverallSubViewMode('daily');
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                kikuriSubViewMode === 'daily'
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <Users size={13} />
+                              <span>施設別</span>
+                            </button>
+                          </>
                         ) : (
                           <>
                             <button
@@ -14671,12 +14825,12 @@ ${messageText}`;
                           </>
                         )}
                       </div>
-                      {overallSubViewMode === 'monthly' && (
+                      {!(appUser.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly') && overallSubViewMode === 'monthly' && (
                         <span className="text-[11px] text-gray-400 hidden sm:inline">
                           ※日付数字をクリックするとその日の「施設別」表示に切り替わります
                         </span>
                       )}
-                      {overallSubViewMode === 'daily' && (
+                      {!(appUser.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly') && overallSubViewMode === 'daily' && (
                         <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] text-gray-500 ml-1 flex-wrap">
                           {appUser.role === 'admin' && (
                             <>
@@ -14719,7 +14873,36 @@ ${messageText}`;
                   </div>
                 </div>
 
-                {overallSubViewMode === 'daily' ? (
+                {appUser.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly' ? (
+                  <KikuriScheduleView
+                    year={year}
+                    month={month}
+                    staffList={staffList}
+                    shiftData={shiftData}
+                    taskData={taskData}
+                    shiftDefs={shiftDefs}
+                    categoryDefs={categoryDefs}
+                    kikuriEvents={kikuriEvents}
+                    eventPresets={
+                      Array.isArray(adminSettings?.kikuriEventPresets)
+                        ? adminSettings.kikuriEventPresets
+                        : DEFAULT_KIKURI_EVENT_PRESETS
+                    }
+                    isHolidayFn={(d) => isHoliday(year, month, d, clinicClosedDays)}
+                    isKikuriCategoryFn={isKikuriFacilityCategory}
+                    canEdit={isMasterAdmin || appUser.initialView === 'kikuri'}
+                    allowedTaskOptions={getPopupOptions('task')}
+                    canClearTaskFn={(staffId, day) =>
+                      isMasterAdmin ? { allowed: true } : canTeamAdminClearCell(staffId, day, 'task')
+                    }
+                    onUpdateTask={(staffId, day, taskCode) =>
+                      handleUpdateCell(staffId, day, taskCode, 'task')
+                    }
+                    onBatchUpdateEvents={handleBatchUpdateKikuriEvents}
+                    onSaveEventPresets={handleSaveKikuriEventPresets}
+                    onPrint={triggerKikuriPrint}
+                  />
+                ) : overallSubViewMode === 'daily' ? (
                   (() => {
                     const todayNow = new Date();
                     const todayY = todayNow.getFullYear();
@@ -19116,7 +19299,7 @@ ${messageText}`;
                     </div>
                   )}
                   {activeSettingsTab === 'teamAdmin' && isMasterAdmin && (() => {
-                    const teamKeys = ['ope', 'echo', 'hhd'];
+                    const teamKeys = TEAM_SUB_ADMIN_KEYS;
                     const shiftGroups = dynamicPaletteGroups
                       .map(g => ({
                         ...g,
@@ -19270,13 +19453,13 @@ ${messageText}`;
                             <span>各班管理者の入力可能シフト・タスク設定</span>
                           </h4>
                           <p className="text-xs text-gray-500 mt-2 leading-relaxed">
-                            オペ班・エコー班・HHD班の各管理者としてログインした際（およびヘッダーの各班タブ選択時）に、シフト表上で選択・入力できる項目を設定します。<br />
+                            木クリ・オペ班・エコー班・HHD班の各管理者としてログインした際（およびヘッダーの各班タブ選択時）に、シフト表上で選択・入力できる項目を設定します。<br />
                             ※チェックを外した項目は選択ポップアップに表示されず、該当する班の管理者からは入力できなくなります（変更は自動で保存されます）。
                           </p>
                         </div>
 
                         {/* 班ごとの切り替えタブ */}
-                        <div className="grid grid-cols-3 gap-2 bg-gray-100 p-1.5 rounded-xl border border-gray-200">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-gray-100 p-1.5 rounded-xl border border-gray-200">
                           {teamKeys.map(tKey => {
                             const tLabel = adminSettings[tKey]?.label || TEAM_ADMIN_LABELS[tKey];
                             const allowedCount = resolveTeamAllowedShiftCodes(tKey, adminSettings, shiftDefs, categoryDefs).length;
@@ -22944,6 +23127,39 @@ ${messageText}`;
         </div>
       </div>
     )}
+    {isPrintingKikuri && (() => {
+      const printWeeks = buildMondayFirstWeeks(year, month);
+      const printMembersByDay = {};
+      const totalDays = getDaysInMonth(year, month);
+      for (let d = 1; d <= totalDays; d++) {
+        printMembersByDay[d] = getKikuriDayMembers({
+          day: d,
+          staffList,
+          shiftData,
+          taskData,
+          shiftDefs,
+          categoryDefs,
+          isKikuriCategoryFn: isKikuriFacilityCategory,
+        });
+      }
+      return (
+        <>
+          <style>{`@media print { @page { size: A4 portrait; margin: 7mm 8mm; } }`}</style>
+          <div className="hidden print:block bg-white text-black w-full">
+            <KikuriPrintableSheet
+              year={year}
+              month={month}
+              weeks={printWeeks}
+              membersByDay={printMembersByDay}
+              kikuriEvents={kikuriEvents}
+              isHolidayFn={(d) => isHoliday(year, month, d, clinicClosedDays)}
+              isPrint={true}
+              canEdit={false}
+            />
+          </div>
+        </>
+      );
+    })()}
     {headerTooltip && (
       <div
         className="fixed z-[9999] pointer-events-none print:hidden -translate-x-1/2 px-2.5 py-1.5 rounded-md bg-slate-900/95 text-white text-xs font-medium shadow-lg whitespace-nowrap"
