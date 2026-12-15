@@ -14379,7 +14379,7 @@ ${messageText}`;
                 })()}
                 {!isScheduleFinalized && (
                   <div className="px-4 py-1.5 bg-white border-b flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-gray-500">
-                    <span>※日付横の「休○」は現在の休み希望人数（パート除く）</span>
+                    <span>※日付横の「休○」は現在の休み希望人数</span>
                     {parseInt(adminSettings.offRequestAlertCount, 10) > 0 && (
                       <span className="inline-flex items-center gap-1">
                         <span className="px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 border border-red-300 font-bold text-[10px] leading-none">
