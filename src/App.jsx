@@ -13144,10 +13144,9 @@ ${messageText}`;
     return keys;
   };
 
-  // 管理者向けキーボード操作ハンドラ（月間全体表・施設別表示）
+  // 管理者向けキーボード操作ハンドラ（月間全体表・施設別表示・木クリ勤務表）
   adminKeyboardHandlerRef.current = (e) => {
     if (!appUser || appUser.role !== 'admin') return;
-    if (currentView === 'kikuri' && kikuriSubViewMode === 'weekly') return;
     if (e.isComposing || e.keyCode === 229) return;
     if (isAutoFillRunningRef.current) return;
 
@@ -13215,8 +13214,9 @@ ${messageText}`;
     const curDay = activePopup.day;
     const curType = activePopup.type;
     const curStaffObj = staffList.find(s => s.id === curStaffId) || null;
-    const isDailyMode = overallSubViewMode === 'daily';
-    const kbdCellMode = isDailyMode ? 'daily' : 'monthly';
+    const isKikuriWeeklyMode = currentView === 'kikuri' && kikuriSubViewMode === 'weekly';
+    const isDailyMode = !isKikuriWeeklyMode && overallSubViewMode === 'daily';
+    const kbdCellMode = isKikuriWeeklyMode ? 'kikuri' : isDailyMode ? 'daily' : 'monthly';
 
     // 指定セルへキーボードフォーカス＆ポップアップを追従移動
     const focusCellByKey = (targetStaffId, targetDay, targetType) => {
@@ -13450,10 +13450,55 @@ ${messageText}`;
       return;
     }
 
+    // 4.5) Tab（木クリ勤務表のみ）: 同じ職員・同じ日のシフト枠 ⇔ タスク枠を切替
+    if (isKikuriWeeklyMode && e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      focusCellByKey(curStaffId, curDay, curType === 'task' ? 'shift' : 'task');
+      return;
+    }
+
     // 5) 通常の矢印キー（修飾キーなし）: セル移動
     if (!e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       e.preventDefault();
-      if (!isDailyMode) {
+      if (isKikuriWeeklyMode) {
+        // 木クリ週単位ミニカード: 上下＝同日内のメンバー移動 / 左右＝前後の稼働日の同じ行位置へ移動
+        const sameDayEls = Array.from(
+          document.querySelectorAll(`[data-kbd-cell="kikuri"][data-day="${curDay}"][data-cell-type="${curType}"]`)
+        );
+        const curRowIdx = sameDayEls.findIndex((el) => el.getAttribute('data-staff-id') === String(curStaffId));
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          if (curRowIdx >= 0) {
+            const nextIdx = curRowIdx + (e.key === 'ArrowDown' ? 1 : -1);
+            if (nextIdx >= 0 && nextIdx < sameDayEls.length) {
+              const targetEl = sameDayEls[nextIdx];
+              const nextStaffId = targetEl.getAttribute('data-staff-id');
+              if (nextStaffId) focusCellByKey(nextStaffId, curDay, curType);
+            }
+          }
+        } else {
+          const allEls = Array.from(
+            document.querySelectorAll(`[data-kbd-cell="kikuri"][data-cell-type="${curType}"]`)
+          );
+          const uniqueDays = Array.from(
+            new Set(allEls.map((el) => Number(el.getAttribute('data-day'))).filter((n) => Number.isFinite(n)))
+          ).sort((a, b) => a - b);
+          const dayIdx = uniqueDays.indexOf(curDay);
+          if (dayIdx >= 0) {
+            const nextDayIdx = dayIdx + (e.key === 'ArrowRight' ? 1 : -1);
+            if (nextDayIdx >= 0 && nextDayIdx < uniqueDays.length) {
+              const targetDay = uniqueDays[nextDayIdx];
+              const targetDayEls = Array.from(
+                document.querySelectorAll(`[data-kbd-cell="kikuri"][data-day="${targetDay}"][data-cell-type="${curType}"]`)
+              );
+              if (targetDayEls.length > 0) {
+                const targetEl = targetDayEls[Math.min(Math.max(0, curRowIdx), targetDayEls.length - 1)];
+                const nextStaffId = targetEl.getAttribute('data-staff-id');
+                if (nextStaffId) focusCellByKey(nextStaffId, targetDay, curType);
+              }
+            }
+          }
+        }
+      } else if (!isDailyMode) {
         // 月間全体表: 左右＝日付移動 / 上下＝1.A案（同じ職員のシフト⇔タスクを1段ずつ上下して次職員へ）
         const canEditMonthly = (d, t) => {
           if (t === 'shift') return !isSunday(year, month, d) || hasSundayShiftDef;
@@ -14880,6 +14925,7 @@ ${messageText}`;
                     staffList={staffList}
                     shiftData={shiftData}
                     taskData={taskData}
+                    bellData={bellData}
                     shiftDefs={shiftDefs}
                     categoryDefs={categoryDefs}
                     kikuriEvents={kikuriEvents}
@@ -14888,16 +14934,18 @@ ${messageText}`;
                         ? adminSettings.kikuriEventPresets
                         : DEFAULT_KIKURI_EVENT_PRESETS
                     }
+                    dailyStats={dailyStats}
+                    dailyFacilitySkillSummary={dailyFacilitySkillSummary}
+                    dailyFacilityTaskSummary={dailyFacilityTaskSummary}
+                    autoShiftHighlightMap={autoShiftHighlightMap}
+                    getTargetCountFn={getTargetCount}
                     isHolidayFn={(d) => isHoliday(year, month, d, clinicClosedDays)}
+                    getClosedRuleFn={(d) => getClinicClosedRuleMatch(year, month, d, clinicClosedDays)}
                     isKikuriCategoryFn={isKikuriFacilityCategory}
                     canEdit={isMasterAdmin || appUser.initialView === 'kikuri'}
-                    allowedTaskOptions={getPopupOptions('task')}
-                    canClearTaskFn={(staffId, day) =>
-                      isMasterAdmin ? { allowed: true } : canTeamAdminClearCell(staffId, day, 'task')
-                    }
-                    onUpdateTask={(staffId, day, taskCode) =>
-                      handleUpdateCell(staffId, day, taskCode, 'task')
-                    }
+                    activePopup={activePopup}
+                    onCellClick={handleCellClick}
+                    onCloseActivePopup={() => setActivePopup(null)}
                     onBatchUpdateEvents={handleBatchUpdateKikuriEvents}
                     onSaveEventPresets={handleSaveKikuriEventPresets}
                     onPrint={triggerKikuriPrint}
