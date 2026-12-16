@@ -11380,7 +11380,7 @@ ${messageText}`;
       return [...slotGroups, ...meGroups, ...offGroups];
     }
 
-    // <施設別>: 坂田(各シフト + 計) / 君津(各シフト + 計) / 木クリ(各シフト + 計) / じんクリ(各シフト + 計) / ME室 / 休み / 3クール計
+    // <施設別>: 坂田(各シフト + 計) / 君津(各シフト + 計) / 木クリ(各シフト + 計) / じんクリ(各シフト + 計) / ME室 / 休み
     const facGroups = sortedCats
       .filter(c => resolveCategoryKind(c) === 'facility')
       .map(c => {
@@ -11405,19 +11405,7 @@ ${messageText}`;
       })
       .filter(Boolean);
 
-    const hasAnyCool3 = allShifts.some(s => isCool3ShiftDef(s, categoryDefs));
-    const cool3SummaryGroup = hasAnyCool3
-      ? [
-          {
-            id: 'slot_cool3_total',
-            label: '3ｸｰﾙ',
-            headerColor: 'bg-purple-50 text-purple-800',
-            shifts: [cool3TotalCol],
-          },
-        ]
-      : [];
-
-    return [...facGroups, ...meGroups, ...offGroups, ...cool3SummaryGroup];
+    return [...facGroups, ...meGroups, ...offGroups];
   }, [categoryDefs, shiftDefs, adminCountDisplayMode]);
 
   const adminRightFlatShifts = useMemo(() => {
