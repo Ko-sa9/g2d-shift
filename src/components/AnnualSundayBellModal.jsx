@@ -17,6 +17,7 @@ import {
   GripHorizontal,
 } from 'lucide-react';
 import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
+import { computePaperFitMetrics } from '../utils/printExport';
 
 const MONTHS_1_TO_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
@@ -230,6 +231,48 @@ export default function AnnualSundayBellModal({
   const [rotStartStaffId, setRotStartStaffId] = useState('');
   const [rotBlockSize, setRotBlockSize] = useState(4);
   const [rotAutoShiftHint, setRotAutoShiftHint] = useState('');
+  const printRootRef = useRef(null);
+  const printInnerRef = useRef(null);
+  const [printFit, setPrintFit] = useState({ width: 740, height: 1000, scale: 1 });
+
+  const handlePrintA4 = () => {
+    const rootEl = printRootRef.current;
+    const innerEl = printInnerRef.current;
+    if (rootEl && innerEl) {
+      const prevStyle = rootEl.getAttribute('style') || '';
+      rootEl.style.display = 'block';
+      rootEl.style.position = 'fixed';
+      rootEl.style.left = '-99999px';
+      rootEl.style.top = '0';
+      rootEl.style.visibility = 'hidden';
+      const w = innerEl.offsetWidth || 740;
+      const h = innerEl.offsetHeight || 1000;
+      if (prevStyle) {
+        rootEl.setAttribute('style', prevStyle);
+      } else {
+        rootEl.removeAttribute('style');
+      }
+      const metrics = computePaperFitMetrics({
+        paperSize: 'A4',
+        orientation: 'portrait',
+        marginMm: 6,
+        contentWidth: w,
+        contentHeight: h,
+        fitMode: 'auto',
+        allowUpscale: true,
+        minScale: 0.25,
+        maxScale: 1.4,
+      });
+      setPrintFit({ width: w, height: h, scale: metrics.autoFitScale });
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          window.print();
+        });
+      });
+      return;
+    }
+    window.print();
+  };
 
   // 共通: 選択セルの右側へ表示し、右端なら左側へ自動反転＋縦方向も画面内へ収める位置計算
   const positionPopoverBesideCell = useCallback((el, rect, manualPosRef) => {
@@ -1023,11 +1066,12 @@ export default function AnnualSundayBellModal({
               )}
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-700 hover:bg-slate-800 text-white transition"
+                onClick={handlePrintA4}
+                title="A4サイズで印刷（1ページ自動フィット）"
+                aria-label="A4印刷"
+                className="flex items-center justify-center w-8 h-8 rounded-lg bg-slate-700 hover:bg-slate-800 text-white transition"
               >
-                <Printer size={14} />
-                <span>印刷(A4)</span>
+                <Printer size={15} />
               </button>
               <button
                 type="button"
@@ -1597,8 +1641,24 @@ export default function AnnualSundayBellModal({
         );
       })()}
 
-      {/* 案⑤：A4縦1枚カラー印刷用シート（画面表示と同じカラー・要素をそのまま出力） */}
-      <div id="annual-bell-print-root" className="hidden print:block bg-white text-gray-800 w-full space-y-2.5">
+      {/* 案⑤：A4縦1枚カラー印刷用シート（画面表示と同じカラー・要素を自動フィットでそのまま出力） */}
+      <div id="annual-bell-print-root" ref={printRootRef} className="hidden print:block bg-white text-gray-800">
+        <div
+          style={{
+            width: `${Math.ceil(printFit.width * printFit.scale) + 2}px`,
+            height: `${Math.ceil(printFit.height * printFit.scale) + 2}px`,
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            ref={printInnerRef}
+            className="space-y-2.5 bg-white"
+            style={{
+              width: '740px',
+              transform: `scale(${printFit.scale})`,
+              transformOrigin: 'top left',
+            }}
+          >
         {/* タイトルヘッダー */}
         <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-gradient-to-r from-orange-50 to-amber-50 border border-orange-200">
           <div className="flex items-center gap-2">
@@ -1819,6 +1879,8 @@ export default function AnnualSundayBellModal({
               ))}
             </tbody>
           </table>
+        </div>
+          </div>
         </div>
       </div>
     </>

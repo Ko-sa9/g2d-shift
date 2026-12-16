@@ -6,6 +6,7 @@ import {
   Printer,
   Save,
   BookOpen,
+  User,
   Users,
   FileText,
   Sparkles,
@@ -28,6 +29,7 @@ import {
   computeFiscalYearLeaveSummary,
   resolveLeaveThemeByOffCategory,
 } from '../utils/leaveLedger';
+import { computePaperFitMetrics } from '../utils/printExport';
 
 const FISCAL_MONTH_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
 
@@ -90,6 +92,8 @@ export default function LeaveLedgerModal({
   const [isSaving, setIsSaving] = useState(false);
   const [autoSaveStatus, setAutoSaveStatus] = useState('idle'); // 'idle' | 'pending' | 'saving' | 'saved' | 'error'
   const [printMode, setPrintMode] = useState('single'); // 'single' | 'all'
+  const [printPageFits, setPrintPageFits] = useState({});
+  const printRootRef = useRef(null);
   const autoSaveTimerRef = useRef(null);
   const latestSaveCtxRef = useRef({});
   const inFlightSaveRef = useRef(null);
@@ -476,9 +480,51 @@ export default function LeaveLedgerModal({
 
   const handleTriggerPrint = (mode) => {
     setPrintMode(mode);
-    setTimeout(() => {
-      window.print();
-    }, 60);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const rootEl = printRootRef.current;
+        if (rootEl) {
+          const prevStyle = rootEl.getAttribute('style') || '';
+          rootEl.style.display = 'block';
+          rootEl.style.position = 'fixed';
+          rootEl.style.left = '-99999px';
+          rootEl.style.top = '0';
+          rootEl.style.visibility = 'hidden';
+          const nextFits = {};
+          const pageNodes = rootEl.querySelectorAll('[data-leave-print-inner]');
+          pageNodes.forEach((node) => {
+            const idxKey = node.getAttribute('data-leave-print-inner');
+            const w = node.offsetWidth || 740;
+            const h = node.offsetHeight || 1000;
+            const metrics = computePaperFitMetrics({
+              paperSize: 'A4',
+              orientation: 'portrait',
+              marginMm: 6,
+              contentWidth: w,
+              contentHeight: h,
+              fitMode: 'auto',
+              allowUpscale: true,
+              minScale: 0.25,
+              maxScale: 1.25,
+            });
+            nextFits[idxKey] = { width: w, height: h, scale: metrics.autoFitScale };
+          });
+          if (prevStyle) {
+            rootEl.setAttribute('style', prevStyle);
+          } else {
+            rootEl.removeAttribute('style');
+          }
+          setPrintPageFits(nextFits);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.print();
+            });
+          });
+          return;
+        }
+        window.print();
+      });
+    });
   };
 
   if (!isOpen) return null;
@@ -1898,24 +1944,28 @@ export default function LeaveLedgerModal({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
                     disabled={!selectedStaff}
                     onClick={() => handleTriggerPrint('single')}
-                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-gray-100 text-gray-800 border border-gray-300 font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
+                    title="この1名をA4印刷（自動フィット）"
+                    aria-label="この1名をA4印刷"
+                    className="h-8 px-2.5 rounded-lg bg-white hover:bg-gray-100 disabled:opacity-45 text-gray-800 border border-gray-300 flex items-center justify-center gap-0.5 shadow-xs transition"
                   >
-                    <Printer size={14} />
-                    <span>この1名をA4印刷</span>
+                    <Printer size={15} />
+                    <User size={11} className="text-gray-500" />
                   </button>
                   <button
                     type="button"
                     disabled={managedStaffList.length === 0}
                     onClick={() => handleTriggerPrint('all')}
-                    className={`px-3 py-1.5 rounded-lg text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition ${leaveTheme.printAllBtn}`}
+                    title="全員を一括印刷（A4縦・3名/頁・自動フィット）"
+                    aria-label="全員を一括印刷（A4縦・3名/頁）"
+                    className={`h-8 px-2.5 rounded-lg disabled:opacity-45 text-white flex items-center justify-center gap-0.5 shadow-sm transition ${leaveTheme.printAllBtn}`}
                   >
-                    <Printer size={14} />
-                    <span>全員を一括印刷（A4縦・3名/頁）</span>
+                    <Printer size={15} />
+                    <Users size={11} className="opacity-90" />
                   </button>
                 </div>
               </div>
@@ -2043,23 +2093,44 @@ export default function LeaveLedgerModal({
         </div>
       </div>
 
-      {/* A4 印刷専用シート（通常表示時は hidden、印刷時のみ block） */}
-      <div id="leave-ledger-print-root" className="hidden bg-white">
-        {printPages.map((group, pageIdx) => (
-          <div key={pageIdx} className={`leave-print-page ${printMode === 'all' ? 'space-y-1.5' : 'space-y-4'}`}>
-            <div className="flex items-center justify-between text-[9px] text-gray-600 border-b border-gray-300 pb-0.5">
-              <span className="font-bold">
-                {fiscalYear}年度 年間休暇管理簿（{fiscalYear}年4月〜{fiscalYear + 1}年3月）
-              </span>
-              <span>
-                {pageIdx + 1} / {printPages.length} ページ
-              </span>
+      {/* A4 印刷専用シート（通常表示時は hidden、印刷時のみページごとにA4縦自動フィットで展開） */}
+      <div id="leave-ledger-print-root" ref={printRootRef} className="hidden bg-white">
+        {printPages.map((group, pageIdx) => {
+          const fit = printPageFits[String(pageIdx)] || { width: 740, height: 1020, scale: 1 };
+          return (
+            <div key={pageIdx} className="leave-print-page">
+              <div
+                style={{
+                  width: `${Math.ceil(fit.width * fit.scale) + 2}px`,
+                  height: `${Math.ceil(fit.height * fit.scale) + 2}px`,
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  data-leave-print-inner={String(pageIdx)}
+                  className={printMode === 'all' ? 'space-y-1.5 bg-white' : 'space-y-4 bg-white'}
+                  style={{
+                    width: '740px',
+                    transform: `scale(${fit.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                >
+                  <div className="flex items-center justify-between text-[9px] text-gray-600 border-b border-gray-300 pb-0.5">
+                    <span className="font-bold">
+                      {fiscalYear}年度 年間休暇管理簿（{fiscalYear}年4月〜{fiscalYear + 1}年3月）
+                    </span>
+                    <span>
+                      {pageIdx + 1} / {printPages.length} ページ
+                    </span>
+                  </div>
+                  {group.map((stf) => (
+                    <div key={stf.id}>{renderStaffLedgerCard(stf, printMode === 'all' ? 'triple' : 'single')}</div>
+                  ))}
+                </div>
+              </div>
             </div>
-            {group.map((stf) => (
-              <div key={stf.id}>{renderStaffLedgerCard(stf, printMode === 'all' ? 'triple' : 'single')}</div>
-            ))}
-          </div>
-        ))}
+          );
+        })}
       </div>
     </>
   );

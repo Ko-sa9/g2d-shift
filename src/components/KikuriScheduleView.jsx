@@ -533,10 +533,11 @@ export default function KikuriScheduleView({
               e.stopPropagation();
               onPrint?.();
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs transition shrink-0"
+            title="木クリ勤務表を印刷・高画質画像保存（A4 / B4 / A3）"
+            aria-label="木クリ勤務表を印刷・高画質画像保存"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-amber-600 hover:bg-amber-700 text-white shadow-xs transition shrink-0"
           >
-            <Printer size={14} />
-            <span>A4縦印刷</span>
+            <Printer size={15} />
           </button>
         </div>
 

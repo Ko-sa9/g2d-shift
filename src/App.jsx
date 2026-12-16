@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Search, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils } from 'lucide-react';
+import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Search, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, ImageDown, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils } from 'lucide-react';
 import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport';
+import {
+  PRINT_PAPER_PRESETS,
+  PRINT_MARGIN_MM,
+  PRINT_PX_PER_MM,
+  computePaperFitMetrics,
+  exportElementToPng,
+} from './utils/printExport';
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
 import { validateShiftCode, migrateMasterDataShiftCode, migrateScheduleDocShiftCode } from './utils/shiftCodeMigration';
 import {
@@ -131,14 +138,6 @@ const TEAMS = [
   { id: 'echo', label: 'エコー班', role: 'エコー班' },
   { id: 'hhd', label: 'HHD班', role: 'HHD班' },
 ];
-
-const PRINT_PAPER_PRESETS = {
-  A4: { label: 'A4', shortMm: 210, longMm: 297 },
-  B4: { label: 'B4 (JIS)', shortMm: 257, longMm: 364 },
-  A3: { label: 'A3', shortMm: 297, longMm: 420 },
-};
-const PRINT_MARGIN_MM = 6;
-const PRINT_PX_PER_MM = 96 / 25.4;
 
 // 画面のドロップダウン等で選択できるAIモデルのリストを定義します
 // ユーザーが用途に合わせてAIの性能を選べるようにするための設定です
@@ -2416,7 +2415,12 @@ export default function WorkScheduleApp() {
   const [halfDayModes, setHalfDayModes] = useState({}); // 半日出勤シフトの扱い切替 ('paid' | 'furikyu_use' | 'furikyu_earn')
   const [kikuriEvents, setKikuriEvents] = useState({}); // 木クリ月間勤務表の日別イベント ({ [day]: string[] })
   const [kikuriSubViewMode, setKikuriSubViewMode] = useState('weekly'); // 'weekly' (木クリ週表) | 'monthly' | 'daily'
-  const [isPrintingKikuri, setIsPrintingKikuri] = useState(false);
+  const [showKikuriPrintModal, setShowKikuriPrintModal] = useState(false);
+  const [kikuriPrintPaperSize, setKikuriPrintPaperSize] = useState('A4');
+  const [kikuriPrintOrientation, setKikuriPrintOrientation] = useState('portrait');
+  const [kikuriPrintMeasuredSize, setKikuriPrintMeasuredSize] = useState({ width: 740, height: 1020 });
+  const kikuriPrintMeasureRef = useRef(null);
+  const [isExportingKikuriImage, setIsExportingKikuriImage] = useState(false);
   const [userInputs, setUserInputs] = useState({}); // ★追加：個人が入力した箇所を記憶するリスト
   const latestRemoteScheduleRef = useRef(null); // サーバー最新のスケジュールスナップショット（AI作成中やUndo時の個人入力保護用）
   const [isScheduleFinalized, setIsScheduleFinalized] = useState(false); // ★追加：当月シフトの確定（公開）フラグ
@@ -2505,6 +2509,7 @@ export default function WorkScheduleApp() {
   const [printShowMarks, setPrintShowMarks] = useState(false);
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
   const printSheetMeasureRef = useRef(null);
+  const [isExportingPrintImage, setIsExportingPrintImage] = useState(false);
   const [excelCopyDone, setExcelCopyDone] = useState(false);
   const [excelMenuAnchor, setExcelMenuAnchor] = useState(null);
   const [excelImportPreview, setExcelImportPreview] = useState(null);
@@ -12471,32 +12476,84 @@ ${messageText}`;
   }, [staffList, printTeamFilter]);
 
   const printPaperMetrics = useMemo(() => {
-    const preset = PRINT_PAPER_PRESETS[printPaperSize] || PRINT_PAPER_PRESETS.A4;
-    const widthMm = printOrientation === 'landscape' ? preset.longMm : preset.shortMm;
-    const heightMm = printOrientation === 'landscape' ? preset.shortMm : preset.longMm;
-    const printableWidthPx = Math.floor((widthMm - PRINT_MARGIN_MM * 2) * PRINT_PX_PER_MM);
-    const printableHeightPx = Math.floor((heightMm - PRINT_MARGIN_MM * 2) * PRINT_PX_PER_MM);
-    const widthPx = Math.round(widthMm * PRINT_PX_PER_MM);
-    const heightPx = Math.round(heightMm * PRINT_PX_PER_MM);
-    const fitScaleW = (printableWidthPx - 6) / Math.max(1, printMeasuredSize.width);
-    const fitScaleH = (printableHeightPx - 6) / Math.max(1, printMeasuredSize.height);
-    const autoFitScale = Math.max(0.25, Math.min(1, fitScaleW, fitScaleH));
-    const effectiveScale =
-      printFitMode === 'auto'
-        ? autoFitScale
-        : Math.max(0.3, Math.min(1.2, (Number(printManualScale) || 100) / 100));
-    return {
-      label: preset.label,
-      widthMm,
-      heightMm,
-      widthPx,
-      heightPx,
-      printableWidthPx,
-      printableHeightPx,
-      autoFitScale,
-      effectiveScale,
-    };
+    return computePaperFitMetrics({
+      paperSize: printPaperSize,
+      orientation: printOrientation,
+      marginMm: PRINT_MARGIN_MM,
+      contentWidth: printMeasuredSize.width,
+      contentHeight: printMeasuredSize.height,
+      fitMode: printFitMode,
+      manualScalePercent: printManualScale,
+      allowUpscale: true,
+      minScale: 0.25,
+      maxScale: 1.8,
+    });
   }, [printPaperSize, printOrientation, printMeasuredSize, printFitMode, printManualScale]);
+
+  const KIKURI_PRINT_MARGIN_MM = 7;
+  const kikuriPrintPaperMetrics = useMemo(() => {
+    return computePaperFitMetrics({
+      paperSize: kikuriPrintPaperSize,
+      orientation: kikuriPrintOrientation,
+      marginMm: KIKURI_PRINT_MARGIN_MM,
+      contentWidth: kikuriPrintMeasuredSize.width,
+      contentHeight: kikuriPrintMeasuredSize.height,
+      fitMode: 'auto',
+      allowUpscale: true,
+      minScale: 0.25,
+      maxScale: 2.0,
+    });
+  }, [kikuriPrintPaperSize, kikuriPrintOrientation, kikuriPrintMeasuredSize]);
+
+  useLayoutEffect(() => {
+    if (!showKikuriPrintModal || !kikuriPrintMeasureRef.current) return;
+    const el = kikuriPrintMeasureRef.current;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    if (w > 0 && h > 0) {
+      setKikuriPrintMeasuredSize(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    }
+  }, [showKikuriPrintModal, year, month, shiftData, taskData, kikuriEvents, staffList, shiftDefs, categoryDefs]);
+
+  const handleExportSchedulePng = async () => {
+    if (!printSheetMeasureRef.current || isExportingPrintImage) return;
+    setIsExportingPrintImage(true);
+    try {
+      const teamObj = TEAMS.find(t => t.id === printTeamFilter);
+      const teamSuffix = teamObj?.role ? `_${teamObj.label}` : '_全体';
+      const res = await exportElementToPng({
+        element: printSheetMeasureRef.current,
+        filename: `勤務表_${year}年${month}月${teamSuffix}.png`,
+        scale: 3,
+        paddingPx: 18,
+      });
+      showHeaderNotice(`高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+    } catch (e) {
+      console.error('全体表PNG出力エラー:', e);
+      alert('画像出力に失敗しました: ' + (e?.message || e));
+    } finally {
+      setIsExportingPrintImage(false);
+    }
+  };
+
+  const handleExportKikuriPng = async () => {
+    if (!kikuriPrintMeasureRef.current || isExportingKikuriImage) return;
+    setIsExportingKikuriImage(true);
+    try {
+      const res = await exportElementToPng({
+        element: kikuriPrintMeasureRef.current,
+        filename: `木クリ勤務表_${year}年${month}月.png`,
+        scale: 3,
+        paddingPx: 18,
+      });
+      showHeaderNotice(`木クリ勤務表の高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+    } catch (e) {
+      console.error('木クリPNG出力エラー:', e);
+      alert('画像出力に失敗しました: ' + (e?.message || e));
+    } finally {
+      setIsExportingKikuriImage(false);
+    }
+  };
 
   useLayoutEffect(() => {
     if (!showPrintModal || !printSheetMeasureRef.current) return;
@@ -12522,16 +12579,7 @@ ${messageText}`;
 
   const triggerKikuriPrint = () => {
     setActivePopup(null);
-    setIsPrintingKikuri(true);
-    const cleanup = () => {
-      setIsPrintingKikuri(false);
-      window.removeEventListener('afterprint', cleanup);
-    };
-    window.addEventListener('afterprint', cleanup);
-    setTimeout(() => {
-      window.print();
-      setTimeout(cleanup, 1200);
-    }, 80);
+    setShowKikuriPrintModal(true);
   };
 
   const handleOpenPrintModal = () => {
@@ -13472,6 +13520,7 @@ ${messageText}`;
       confirmModal?.isOpen ||
       showTargetCountModal ||
       showPrintModal ||
+      showKikuriPrintModal ||
       showAnnualBellModal ||
       showLeaveLedgerModal ||
       showMealScheduleModal ||
@@ -14176,7 +14225,7 @@ ${messageText}`;
   return (
     <>
       <div
-        className={`flex flex-col h-[100dvh] overflow-hidden bg-gray-100 text-sm font-sans ${showPrintModal || showAnnualBellModal || showLeaveLedgerModal || isPrintingKikuri ? 'print:hidden' : ''}`}
+        className={`flex flex-col h-[100dvh] overflow-hidden bg-gray-100 text-sm font-sans ${showPrintModal || showKikuriPrintModal || showAnnualBellModal || showLeaveLedgerModal ? 'print:hidden' : ''}`}
         onClick={() => {
           if (popupJustDraggedRef.current) {
             popupJustDraggedRef.current = false;
@@ -14523,14 +14572,15 @@ ${messageText}`;
                </button>
              </>
            ) : (
-             <button
-               type="button"
-               onClick={handleOpenPrintModal}
-               className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-50 hover:bg-slate-200 text-slate-700 rounded transition font-bold border border-slate-300 shadow-sm shrink-0"
-               title="全体表を印刷（A4・B4・A3サイズ調整対応）"
-             >
-               <Printer size={16} className="sm:w-4 sm:h-4" /> <span className="hidden md:inline text-sm">印刷</span>
-             </button>
+              <button
+                type="button"
+                onClick={handleOpenPrintModal}
+                aria-label="全体表を印刷・画像出力"
+                className="flex items-center justify-center w-9 h-9 bg-slate-50 hover:bg-slate-200 text-slate-700 rounded transition font-bold border border-slate-300 shadow-sm shrink-0"
+                title="全体表を印刷・高画質画像保存（A4 / B4 / A3）"
+              >
+                <Printer size={17} />
+              </button>
            )}
            {appUser.role === 'admin' && isMasterAdmin && (
              <button
@@ -23429,7 +23479,7 @@ ${messageText}`;
                         <input
                           type="range"
                           min={35}
-                          max={110}
+                          max={180}
                           value={printManualScale}
                           onChange={e => setPrintManualScale(Number(e.target.value))}
                           className="w-24"
@@ -23554,12 +23604,24 @@ ${messageText}`;
                     </button>
                     <button
                       type="button"
+                      onClick={handleExportSchedulePng}
+                      disabled={printStaffList.length === 0 || isExportingPrintImage}
+                      title="高画質画像ファイル（PNG・3倍解像度）として保存"
+                      aria-label="高画質画像保存"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 text-white text-xs font-bold shadow-sm transition"
+                    >
+                      {isExportingPrintImage ? <Loader2 size={15} className="animate-spin" /> : <ImageDown size={15} />}
+                      <span>画像保存</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => window.print()}
                       disabled={printStaffList.length === 0}
-                      className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white text-xs font-bold shadow-sm transition"
+                      title={`この設定で印刷する（${printPaperMetrics.label}・${printOrientation === 'landscape' ? '横' : '縦'}）`}
+                      aria-label="この設定で印刷する"
+                      className="flex items-center justify-center w-9 h-8 rounded bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white shadow-sm transition"
                     >
-                      <Printer size={15} />
-                      この設定で印刷する
+                      <Printer size={16} />
                     </button>
                   </div>
                 </div>
@@ -23596,7 +23658,7 @@ ${messageText}`;
             }
           }
         `}</style>
-        <div id="print-sheet-root" className={`hidden ${showAnnualBellModal || showLeaveLedgerModal ? '' : 'print:block'} bg-white`}>
+        <div id="print-sheet-root" className={`hidden ${showAnnualBellModal || showLeaveLedgerModal || showKikuriPrintModal ? '' : 'print:block'} bg-white`}>
           <div
             style={{
               width: `${Math.ceil(printMeasuredSize.width * printPaperMetrics.effectiveScale) + 2}px`,
@@ -24021,7 +24083,7 @@ ${messageText}`;
         </div>
       </div>
     )}
-    {isPrintingKikuri && (() => {
+    {showKikuriPrintModal && (() => {
       const printWeeks = buildMondayFirstWeeks(year, month);
       const printMembersByDay = {};
       const totalDays = getDaysInMonth(year, month);
@@ -24036,20 +24098,215 @@ ${messageText}`;
           isKikuriCategoryFn: isKikuriFacilityCategory,
         });
       }
+      const previewPaperScale = Math.min(
+        640 / Math.max(1, kikuriPrintPaperMetrics.widthPx),
+        420 / Math.max(1, kikuriPrintPaperMetrics.heightPx)
+      );
+      const paperBoxW = Math.round(kikuriPrintPaperMetrics.widthPx * previewPaperScale);
+      const paperBoxH = Math.round(kikuriPrintPaperMetrics.heightPx * previewPaperScale);
+      const marginPx = Math.round(KIKURI_PRINT_MARGIN_MM * PRINT_PX_PER_MM * previewPaperScale);
+      const previewContentScale = kikuriPrintPaperMetrics.effectiveScale * previewPaperScale;
+      const renderKikuriSheetNode = () => (
+        <div style={{ width: '740px' }} className="bg-white text-black">
+          <KikuriPrintableSheet
+            year={year}
+            month={month}
+            weeks={printWeeks}
+            membersByDay={printMembersByDay}
+            kikuriEvents={kikuriEvents}
+            isHolidayFn={(d) => isHoliday(year, month, d, clinicClosedDays)}
+            isPrint={true}
+            canEdit={false}
+          />
+        </div>
+      );
       return (
         <>
-          <style>{`@media print { @page { size: A4 portrait; margin: 7mm 8mm; } }`}</style>
-          <div className="hidden print:block bg-white text-black w-full">
-            <KikuriPrintableSheet
-              year={year}
-              month={month}
-              weeks={printWeeks}
-              membersByDay={printMembersByDay}
-              kikuriEvents={kikuriEvents}
-              isHolidayFn={(d) => isHoliday(year, month, d, clinicClosedDays)}
-              isPrint={true}
-              canEdit={false}
-            />
+          <style>{`
+            @media print {
+              @page {
+                size: ${kikuriPrintPaperMetrics.widthMm}mm ${kikuriPrintPaperMetrics.heightMm}mm;
+                margin: ${KIKURI_PRINT_MARGIN_MM}mm;
+              }
+              html, body {
+                margin: 0 !important;
+                padding: 0 !important;
+                width: auto !important;
+                height: auto !important;
+                overflow: visible !important;
+                background: #ffffff !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
+              #kikuri-print-sheet-root * {
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
+            }
+          `}</style>
+
+          {/* 木クリ勤務表 印刷・高画質画像出力モーダル（印刷時は非表示） */}
+          <div
+            className="fixed inset-0 z-[120] bg-black/55 flex items-center justify-center p-2 sm:p-4 print:hidden"
+            onClick={() => setShowKikuriPrintModal(false)}
+          >
+            <div
+              className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden border border-amber-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b bg-amber-50 flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <Printer size={18} className="text-amber-700" />
+                  <h3 className="font-bold text-amber-950 text-sm sm:text-base">
+                    木クリ勤務表 印刷・高画質画像出力（{year}年{month}月）
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowKikuriPrintModal(false)}
+                  className="p-1 text-gray-500 hover:text-gray-700 rounded"
+                  title="閉じる"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="px-4 py-2.5 border-b bg-white flex flex-wrap items-center gap-x-5 gap-y-2 text-xs shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-gray-600">用紙:</span>
+                  {Object.entries(PRINT_PAPER_PRESETS).map(([key, preset]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setKikuriPrintPaperSize(key)}
+                      className={`px-2.5 py-1 rounded border font-bold transition ${
+                        kikuriPrintPaperSize === key
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-gray-600">向き:</span>
+                  {[
+                    { id: 'portrait', label: '縦向き' },
+                    { id: 'landscape', label: '横向き' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setKikuriPrintOrientation(opt.id)}
+                      className={`px-2.5 py-1 rounded border font-bold transition ${
+                        kikuriPrintOrientation === opt.id
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                  1ページ自動フィット ({Math.round(kikuriPrintPaperMetrics.autoFitScale * 100)}%)
+                </span>
+              </div>
+
+              <div className="flex-1 overflow-auto bg-gray-200/80 p-4 flex flex-col items-center justify-center min-h-[260px]">
+                <div className="mb-2 flex items-center gap-2 text-[11px] text-gray-600">
+                  <span className="font-bold bg-white/90 px-2 py-0.5 rounded border border-gray-300">
+                    {kikuriPrintPaperMetrics.label} {kikuriPrintOrientation === 'landscape' ? '横' : '縦'}（{kikuriPrintPaperMetrics.widthMm}×{kikuriPrintPaperMetrics.heightMm}mm）
+                  </span>
+                </div>
+                <div
+                  className="bg-white shadow-lg border border-gray-300"
+                  style={{
+                    width: `${paperBoxW}px`,
+                    height: `${paperBoxH}px`,
+                    padding: `${marginPx}px`,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.ceil(kikuriPrintMeasuredSize.width * previewContentScale) + 2}px`,
+                      height: `${Math.ceil(kikuriPrintMeasuredSize.height * previewContentScale) + 2}px`,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      ref={kikuriPrintMeasureRef}
+                      className="inline-block"
+                      style={{
+                        width: '740px',
+                        transform: `scale(${previewContentScale})`,
+                        transformOrigin: 'top left',
+                      }}
+                    >
+                      {renderKikuriSheetNode()}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-4 py-3 border-t bg-gray-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+                <p className="text-[11px] text-gray-500">
+                  ※ 選択した用紙サイズ（{kikuriPrintPaperMetrics.label}・{kikuriPrintOrientation === 'landscape' ? '横' : '縦'}）に1枚ぴったり自動フィットします。
+                </p>
+                <div className="flex items-center justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowKikuriPrintModal(false)}
+                    className="px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-100 text-gray-700 text-xs font-bold"
+                  >
+                    閉じる
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportKikuriPng}
+                    disabled={isExportingKikuriImage}
+                    title="高画質画像ファイル（PNG・3倍解像度）として保存"
+                    aria-label="高画質画像保存"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 text-white text-xs font-bold shadow-sm transition"
+                  >
+                    {isExportingKikuriImage ? <Loader2 size={15} className="animate-spin" /> : <ImageDown size={15} />}
+                    <span>画像保存</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    title={`この設定で印刷する（${kikuriPrintPaperMetrics.label}・${kikuriPrintOrientation === 'landscape' ? '横' : '縦'}）`}
+                    aria-label="この設定で印刷する"
+                    className="flex items-center justify-center w-9 h-8 rounded bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition"
+                  >
+                    <Printer size={16} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 実際の印刷出力専用コンテナ（画面上は非表示、印刷時のみ1ページ用紙サイズで展開） */}
+          <div id="kikuri-print-sheet-root" className="hidden print:block bg-white">
+            <div
+              style={{
+                width: `${Math.ceil(kikuriPrintMeasuredSize.width * kikuriPrintPaperMetrics.effectiveScale) + 2}px`,
+                height: `${Math.ceil(kikuriPrintMeasuredSize.height * kikuriPrintPaperMetrics.effectiveScale) + 2}px`,
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: '740px',
+                  transform: `scale(${kikuriPrintPaperMetrics.effectiveScale})`,
+                  transformOrigin: 'top left',
+                }}
+              >
+                {renderKikuriSheetNode()}
+              </div>
+            </div>
           </div>
         </>
       );
