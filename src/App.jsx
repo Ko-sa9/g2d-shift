@@ -11380,16 +11380,30 @@ ${messageText}`;
       return [...slotGroups, ...meGroups, ...offGroups];
     }
 
-    // <施設別>: 坂田 / 君津 / 木クリ / じんクリ / ME室 / 休み / 3クール計
+    // <施設別>: 坂田(各シフト + 計) / 君津(各シフト + 計) / 木クリ(各シフト + 計) / じんクリ(各シフト + 計) / ME室 / 休み / 3クール計
     const facGroups = sortedCats
       .filter(c => resolveCategoryKind(c) === 'facility')
-      .map(c => ({
-        id: `cat_${c.id}`,
-        label: c.label,
-        headerColor: c.color || 'bg-blue-50 text-blue-800',
-        shifts: allShifts.filter(s => s.category === c.id),
-      }))
-      .filter(g => g.shifts.length > 0);
+      .map(c => {
+        const headerColor = c.color || 'bg-blue-50 text-blue-800';
+        const catShifts = allShifts.filter(s => s.category === c.id);
+        if (catShifts.length === 0) return null;
+        return {
+          id: `cat_${c.id}`,
+          label: c.label,
+          headerColor,
+          shifts: [
+            ...catShifts,
+            {
+              code: `__FAC_TOTAL_${c.id}__`,
+              label: '計',
+              text: '',
+              isFacilityTotal: true,
+              facilityHeaderColor: headerColor,
+            },
+          ],
+        };
+      })
+      .filter(Boolean);
 
     const hasAnyCool3 = allShifts.some(s => isCool3ShiftDef(s, categoryDefs));
     const cool3SummaryGroup = hasAnyCool3
@@ -11421,7 +11435,7 @@ ${messageText}`;
     return flat;
   }, [adminRightCountGroups]);
 
-  // #4: 各職員のシフトコード別取得回数集計（日曜除外）＋ 3クール合計
+  // #4: 各職員のシフトコード別取得回数集計（日曜除外）＋ 3クール合計 ＋ 施設別合計
   const staffShiftCodeCounts = useMemo(() => {
     const result = {};
     staffList.forEach(staff => {
@@ -11430,9 +11444,17 @@ ${messageText}`;
         if (isSunday(year, month, day)) return;
         const code = shiftData[staff.id]?.[day];
         if (code && shiftDefs[code]) {
+          const def = shiftDefs[code];
           counts[code] = (counts[code] || 0) + 1;
-          if (isCool3ShiftDef(shiftDefs[code], categoryDefs)) {
+          if (isCool3ShiftDef(def, categoryDefs)) {
             counts.__COOL3_TOTAL__ += 1;
+          }
+          if (
+            getEffectiveShiftType(def, categoryDefs) === 'shift' &&
+            getCategoryKindById(def.category, categoryDefs) === 'facility'
+          ) {
+            const facKey = `__FAC_TOTAL_${def.category}__`;
+            counts[facKey] = (counts[facKey] || 0) + 1;
           }
         }
       });
@@ -14066,9 +14088,15 @@ ${messageText}`;
                 {adminRightFlatShifts.map(item => (
                   <th
                     key={`${item.groupId}_${item.shift.code}`}
-                    className="w-[24px] min-w-[24px] px-0.5 py-0.5 text-center border border-gray-400 bg-gray-50 text-[9px] font-bold whitespace-nowrap"
+                    className={`w-[24px] min-w-[24px] px-0.5 py-0.5 text-center border border-gray-400 text-[9px] font-bold whitespace-nowrap ${
+                      item.shift.isFacilityTotal
+                        ? item.shift.facilityHeaderColor || 'bg-slate-100 text-slate-800'
+                        : 'bg-gray-50'
+                    }`}
                   >
-                    <span className={item.shift.text || 'text-gray-700'}>{item.shift.label}</span>
+                    <span className={item.shift.isFacilityTotal ? '' : item.shift.text || 'text-gray-700'}>
+                      {item.shift.label}
+                    </span>
                   </th>
                 ))}
               </tr>
@@ -14196,6 +14224,18 @@ ${messageText}`;
                             }`}
                           >
                             {cnt > 0 ? cnt : <span className="text-gray-400 font-normal">0</span>}
+                          </td>
+                        );
+                      }
+                      if (item.shift.isFacilityTotal) {
+                        return (
+                          <td
+                            key={`${item.groupId}_${item.shift.code}`}
+                            className={`w-[24px] min-w-[24px] px-0.5 py-0.5 border border-gray-400 text-center text-[10px] font-extrabold ${
+                              item.shift.facilityHeaderColor || 'bg-slate-100 text-slate-800'
+                            }`}
+                          >
+                            {cnt > 0 ? cnt : <span className="opacity-45 font-normal">0</span>}
                           </td>
                         );
                       }
@@ -16450,8 +16490,16 @@ ${messageText}`;
                           {adminRightFlatShifts.map((item, idx) => (
                             <th
                               key={`${item.groupId}_${item.shift.code}`}
-                              title={`${item.groupLabel} — ${item.shift.label} (${item.shift.code})`}
-                              className={`bg-gray-50 border-b border-r px-1 py-0.5 w-7 min-w-[28px] text-center text-[11px] font-bold whitespace-nowrap ${
+                              title={
+                                item.shift.isFacilityTotal
+                                  ? `${item.groupLabel} — 施設合計`
+                                  : `${item.groupLabel} — ${item.shift.label} (${item.shift.code})`
+                              }
+                              className={`border-b border-r px-1 py-0.5 w-7 min-w-[28px] text-center text-[11px] font-bold whitespace-nowrap ${
+                                item.shift.isFacilityTotal
+                                  ? `${item.shift.facilityHeaderColor || 'bg-slate-100 text-slate-800'} border-l border-l-gray-300`
+                                  : 'bg-gray-50'
+                              } ${
                                 idx === 0
                                   ? 'border-l border-l-gray-300'
                                   : item.isFirstInGroup
@@ -16459,7 +16507,9 @@ ${messageText}`;
                                     : ''
                               }`}
                             >
-                              <span className={item.shift.text || 'text-gray-700'}>{item.shift.label}</span>
+                              <span className={item.shift.isFacilityTotal ? '' : item.shift.text || 'text-gray-700'}>
+                                {item.shift.label}
+                              </span>
                             </th>
                           ))}
                         </tr>
@@ -16853,6 +16903,25 @@ ${messageText}`;
                                       }`}
                                     >
                                       {cnt > 0 ? cnt : <span className="text-gray-400 font-normal">0</span>}
+                                    </td>
+                                  );
+                                }
+                                if (item.shift.isFacilityTotal) {
+                                  return (
+                                    <td
+                                      key={`${item.groupId}_${item.shift.code}`}
+                                      title={`${staff.name} — ${item.groupLabel} 合計: ${cnt}回`}
+                                      className={`border-b border-r text-center px-1 py-0.5 text-xs font-extrabold w-7 min-w-[28px] ${
+                                        item.shift.facilityHeaderColor || 'bg-slate-50 text-slate-800'
+                                      } ${
+                                        idx === 0
+                                          ? 'border-l border-l-gray-300'
+                                          : item.isFirstInGroup
+                                            ? 'border-l-2 border-l-gray-300'
+                                            : 'border-l border-l-gray-300'
+                                      }`}
+                                    >
+                                      {cnt > 0 ? cnt : <span className="opacity-40 font-normal">0</span>}
                                     </td>
                                   );
                                 }
