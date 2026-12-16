@@ -14262,10 +14262,9 @@ ${messageText}`;
                  onFocus={(e) => showHeaderTooltip(e, '作業の履歴を確認・状態移行')}
                  onBlur={hideHeaderTooltip}
                  aria-label="履歴"
-                 className="flex items-center gap-1 px-1.5 py-1 sm:py-1.5 rounded text-gray-700 hover:bg-gray-200 transition font-bold text-xs"
+                 className="flex items-center justify-center gap-1 px-1.5 py-1 sm:py-1.5 rounded text-gray-700 hover:bg-gray-200 transition font-bold text-xs"
                >
-                 <Clock size={14} className="text-indigo-600 shrink-0" />
-                 <span>履歴</span>
+                 <Clock size={16} className="text-indigo-600 shrink-0" />
                  {(undoHistory.past.length + undoHistory.future.length) > 0 && (
                    <span className="px-1 py-0.2 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-extrabold leading-none">
                      {undoHistory.past.length}/{undoHistory.past.length + undoHistory.future.length}
@@ -14283,10 +14282,9 @@ ${messageText}`;
                      onFocus={(e) => showHeaderTooltip(e, `手動セーブ（クラウド復元ポイント: ${scheduleBackups.length}/15件）`)}
                      onBlur={hideHeaderTooltip}
                      aria-label="手動セーブ"
-                     className="flex items-center gap-1 px-1.5 py-1 sm:py-1.5 rounded text-emerald-700 hover:bg-emerald-100/80 transition font-bold text-xs"
+                     className="flex items-center justify-center gap-1 px-1.5 py-1 sm:py-1.5 rounded text-emerald-700 hover:bg-emerald-100/80 transition font-bold text-xs"
                    >
-                     <Save size={14} className="text-emerald-600 shrink-0" />
-                     <span>セーブ</span>
+                     <Save size={16} className="text-emerald-600 shrink-0" />
                      {scheduleBackups.length > 0 && (
                        <span className="px-1 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold leading-none">
                          {scheduleBackups.length}
