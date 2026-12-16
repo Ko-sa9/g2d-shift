@@ -23809,7 +23809,7 @@ ${messageText}`;
               <MessageSquare size={18} className="text-blue-600 fill-blue-100" />
               <div>
                 <h3 className="text-sm font-bold text-blue-900">個人要望の入力</h3>
-                <p className="text-[10px] text-blue-700">毎月のシフト作成時に管理画面で参照されます（通年保存）</p>
+                <p className="text-[10px] text-blue-700">要望が必ず通るわけではありません。あくまで参考です。</p>
               </div>
             </div>
             <button
@@ -23830,8 +23830,7 @@ ${messageText}`;
               placeholder="例：水曜日は子どものお迎えのため早番希望、連勤は4日まで希望 など"
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <div className="flex items-center justify-between text-[11px] text-gray-500">
-              <span>※管理者の職員設定「希望要項・契約内容」と連動します</span>
+            <div className="flex items-center justify-end text-[11px] text-gray-500">
               <span>{personalNoteDraft.length}/500</span>
             </div>
           </div>
