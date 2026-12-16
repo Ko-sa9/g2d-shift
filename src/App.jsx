@@ -2173,6 +2173,7 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const passwordInputRef = useRef(null);
 
   const handleLogin = () => {
     if (selectedRole === 'admin') {
@@ -2244,10 +2245,16 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
               <label className="block text-sm font-bold text-gray-600 mb-1">ログインID</label>
               <input
                 type="text"
+                autoFocus
                 className="w-full border p-2 rounded-lg"
                 value={loginId}
                 onChange={e => setLoginId(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleLogin()}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
+                    e.preventDefault();
+                    passwordInputRef.current?.focus();
+                  }
+                }}
                 placeholder="IDを入力"
               />
             </div>
@@ -2256,7 +2263,19 @@ const LoginScreen = ({ onLogin, staffList, adminSettings = DEFAULT_ADMIN_SETTING
             <label className="block text-sm font-bold text-gray-600 mb-1">
               {selectedRole === 'admin' ? '管理者共通パスワード' : 'パスワード'}
             </label>
-            <input type="password" className="w-full border p-2 rounded-lg" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleLogin()}/>
+            <input
+              ref={passwordInputRef}
+              type="password"
+              className="w-full border p-2 rounded-lg"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.nativeEvent?.isComposing && e.keyCode !== 229 && isDataLoaded) {
+                  e.preventDefault();
+                  handleLogin();
+                }
+              }}
+            />
           </div>
           {error && <p className="text-red-500 text-sm font-bold text-center">{error}</p>}
           
@@ -13432,9 +13451,12 @@ ${messageText}`;
     return keys;
   };
 
-  // 管理者向けキーボード操作ハンドラ（月間全体表・施設別表示・木クリ勤務表）
+  // 管理者向けキーボード操作ハンドラ（月間全体表・施設別表示・木クリ勤務表）＋一般職員の施設別日移動
   adminKeyboardHandlerRef.current = (e) => {
-    if (!appUser || appUser.role !== 'admin') return;
+    if (!appUser) return;
+    const isStaffDailyOnly =
+      appUser.role === 'staff' && viewMode === 'all' && overallSubViewMode === 'daily' && !activePopup;
+    if (appUser.role !== 'admin' && !isStaffDailyOnly) return;
     if (e.isComposing || e.keyCode === 229) return;
     if (isAutoFillRunningRef.current) return;
 
@@ -13481,17 +13503,29 @@ ${messageText}`;
       }
     };
 
-    // 1) セル未選択時: 左右矢印キーで表示月を移動
+    // 1) セル未選択時: 施設別表示中は左右矢印キーで表示日を移動、それ以外は表示月を移動
     if (!activePopup) {
       if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const isDailyViewActive =
+          !(currentView === 'kikuri' && kikuriSubViewMode === 'weekly') &&
+          overallSubViewMode === 'daily' &&
+          (appUser.role === 'admin' || viewMode === 'all');
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
           blurFocusedButton();
-          handleChangeMonth(-1);
+          if (isDailyViewActive) {
+            setSelectedDailyViewDay(prev => (prev > 1 ? prev - 1 : daysInMonth));
+          } else if (appUser.role === 'admin') {
+            handleChangeMonth(-1);
+          }
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
           blurFocusedButton();
-          handleChangeMonth(1);
+          if (isDailyViewActive) {
+            setSelectedDailyViewDay(prev => (prev < daysInMonth ? prev + 1 : 1));
+          } else if (appUser.role === 'admin') {
+            handleChangeMonth(1);
+          }
         }
       }
       return;
