@@ -520,7 +520,7 @@ export default function KikuriScheduleView({
               <span>木クリ 勤務表（{year}年{month}月）</span>
             </span>
             <span className="text-[11px] text-gray-500 flex items-center gap-1 flex-wrap">
-              <span>シフト・タスク枠クリックで編集（上段: I等 ／ 下段: K・O）</span>
+              <span>シフト・タスク枠クリックで編集</span>
               <span className="hidden md:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">
                 <Keyboard size={11} />
                 <span>矢印移動・英数字+Enter・Tab(シフト⇄タスク)・Delクリア対応</span>

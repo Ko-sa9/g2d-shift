@@ -475,6 +475,7 @@ export const resolveMonthlyOffQuotas = (fiscalYear, ledgerDoc = null, clinicClos
  */
 export const isDesignatedOffShiftDef = (def, categoryDefs = {}, helpers = {}) => {
   if (!def) return false;
+  if (def.offSubType === 'holiday_off') return false;
   const { getEffectiveShiftType, getCategoryKindById } = helpers;
   const effType = getEffectiveShiftType ? getEffectiveShiftType(def, categoryDefs) : def.type || 'shift';
   if (effType !== 'shift') return false;
@@ -487,6 +488,11 @@ export const isDesignatedOffShiftDef = (def, categoryDefs = {}, helpers = {}) =>
   if (codeNorm === 'S' && catKind === 'off') return true;
   return false;
 };
+
+/**
+ * 祝日・休診休シフト（offSubType === 'holiday_off'）かどうかを判定
+ */
+export const isHolidayOffShiftDef = (def) => Boolean(def && def.offSubType === 'holiday_off');
 
 /**
  * 年度（4月〜翌3月）の全月スケジュールから職員ごとの年休・積立・特休・指定休・祝日振休集計を一括計算
@@ -642,6 +648,17 @@ export const computeFiscalYearLeaveSummary = ({
               shiftLabel: def.label || code,
             });
             monthDesignatedSum = roundHalf(monthDesignatedSum + 1);
+          }
+          if (isHolidayOffShiftDef(def)) {
+            holidayOffEvents.push({
+              year: y,
+              month: m,
+              day: d,
+              amount: 1,
+              shiftCode: code,
+              shiftLabel: def.label || '祝日・休診休',
+            });
+            monthHolidayOffSum = roundHalf(monthHolidayOffSum + 1);
           }
           // 祝日・休診日に半日出勤（振休発生+0.5日）をした場合、残りの半日休み（0.5日）を祝日・振休カウントへ計上
           if (isHol && effect.isHalfWorkShift && effect.resolvedHalfDayMode === 'furikyu_earn') {

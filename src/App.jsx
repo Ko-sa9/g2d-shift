@@ -14,6 +14,8 @@ import {
   resolveCellLeaveEffect,
   computeFiscalYearLeaveSummary,
   resolveLeaveThemeByOffCategory,
+  isDesignatedOffShiftDef,
+  isHolidayOffShiftDef,
 } from './utils/leaveLedger';
 import { WheelTimeInput, WheelDurationInput } from './components/WheelTimePicker';
 import AnnualSundayBellModal from './components/AnnualSundayBellModal';
@@ -571,6 +573,7 @@ const isCool3ShiftDef = (def, categoryDefs = {}) => {
 const isPaidLeaveShiftDef = (def, categoryDefs = {}) => {
   if (!def) return false;
   if (isKoushutsuShiftDef(def, categoryDefs)) return true;
+  if (isHolidayOffShiftDef(def)) return true;
   if (!isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) return false;
   const cfg = resolveShiftLeaveConfig(def, categoryDefs, {
     getEffectiveShiftType,
@@ -582,9 +585,16 @@ const isPaidLeaveShiftDef = (def, categoryDefs = {}) => {
   return cfg.paidLeaveDays > 0 || cfg.furikyuUseDays > 0 || Boolean(cfg.specialLeaveType);
 };
 
+// パート職員の週契約出勤日数から差し引く別枠休暇（年休・振休・特休等）か判定（祝日・休診休は差し引かない）
+const isPartContractDeductibleLeaveDef = (def, categoryDefs = {}) => {
+  if (!def || isHolidayOffShiftDef(def)) return false;
+  return isPaidLeaveShiftDef(def, categoryDefs);
+};
+
 const resolveOffSubType = (def, categoryDefs = {}) => {
   if (!def) return null;
   if (isWorkRequestShiftDef(def, categoryDefs)) return null;
+  if (isHolidayOffShiftDef(def)) return 'holiday_off';
   if (isPaidLeaveShiftDef(def, categoryDefs)) return 'paid_leave';
   const catKind = getCategoryKindById(def.category, categoryDefs);
   if (catKind === 'off' || catKind === 'req') return 'regular_off';
@@ -1159,6 +1169,8 @@ const buildShiftSystemReferenceText = (shiftDefs = {}, categoryDefs = {}, adminS
       } else if (kind === 'off' || kind === 'req') {
         if (kind === 'req' && isWorkRequestShiftDef(s, categoryDefs)) {
           lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:出勤希望（AIからの出力・上書き変更は禁止 / 管理者が後から実シフトを割り当てる前提のため、その日は出勤1日・連勤対象としてカウントし、同じ週の別日に公休の空欄を1日確保すること）]`);
+        } else if (isHolidayOffShiftDef(s)) {
+          lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:祝日・休診休（AI出力・上書き禁止 / 常勤は同じ週の別日に指定休1日も残して週4日出勤、パートは週契約出勤日数から差し引かない）]`);
         } else if (isPaidLeaveShiftDef(s, categoryDefs)) {
           lines.push(`  ・コード "${s.code}" ＝ 表示名「${s.label}」 [区分:指定休とは別枠の休暇（年休・振休・特休・リフレ等 / 常勤は同じ週の別日に空欄の指定休も1日残して週4日出勤とし、パートは週契約出勤日数から差し引く）]`);
         } else {
@@ -1257,8 +1269,11 @@ const evaluateScheduleValidation = ({
 
   const isMeCode = (code) => isMeShiftDef(code, shiftDefs, categoryDefs);
 
-  const isPaidLeaveCode = (code) => {
+  const isPaidLeaveCode = (code, staffObj = null) => {
     if (!code || !shiftDefs[code]) return false;
+    if (staffObj?.jobTitle === 'パート') {
+      return isPartContractDeductibleLeaveDef(shiftDefs[code], categoryDefs);
+    }
     return isPaidLeaveShiftDef(shiftDefs[code], categoryDefs);
   };
 
@@ -1436,7 +1451,7 @@ const evaluateScheduleValidation = ({
 
       if (!code || !def) {
         flushStreakRun(d - 1);
-        if (reqShift && shiftDefs[reqShift] && isPaidLeaveCode(reqShift)) {
+        if (reqShift && shiftDefs[reqShift] && isPaidLeaveCode(reqShift, s)) {
           paidLeaveDays++;
           paidLeaveDaySet.add(d);
         } else if (reqShift && shiftDefs[reqShift] && isNonWorkOrKoushutsuShiftDef(shiftDefs[reqShift], categoryDefs)) {
@@ -1452,7 +1467,7 @@ const evaluateScheduleValidation = ({
 
       if (isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) {
         flushStreakRun(d - 1);
-        if (isPaidLeaveCode(code)) {
+        if (isPaidLeaveCode(code, s)) {
           paidLeaveDays++;
           paidLeaveDaySet.add(d);
         } else {
@@ -2457,6 +2472,11 @@ export default function WorkScheduleApp() {
   const [mealSettings, setMealSettings] = useState({ staffOrder: [], shiftMealRules: {} });
   // 個人カレンダーの年休内訳（スマホ向けタップ開閉）
   const [showPersonalLeaveDetail, setShowPersonalLeaveDetail] = useState(false);
+  // 個人要望（通年 requestNote）入力モーダル＆管理者向け全文閲覧モーダル
+  const [showPersonalNoteModal, setShowPersonalNoteModal] = useState(false);
+  const [personalNoteDraft, setPersonalNoteDraft] = useState('');
+  const [isSavingPersonalNote, setIsSavingPersonalNote] = useState(false);
+  const [viewingRequestNoteStaff, setViewingRequestNoteStaff] = useState(null);
   const [printPaperSize, setPrintPaperSize] = useState('A4');
   const [printOrientation, setPrintOrientation] = useState('portrait');
   const [printFitMode, setPrintFitMode] = useState('auto'); // 'auto' | 'manual'
@@ -2483,6 +2503,11 @@ export default function WorkScheduleApp() {
   const undoHistoryRef = useRef({ past: [], future: [] });
   const activeUndoHistoryKeyRef = useRef(null);
   const [showUndoHistoryModal, setShowUndoHistoryModal] = useState(false);
+  const [historyModalTab, setHistoryModalTab] = useState('undo'); // 'undo' | 'backup'
+  const [scheduleBackups, setScheduleBackups] = useState([]);
+  const [backupNameInput, setBackupNameInput] = useState('');
+  const [isSavingBackup, setIsSavingBackup] = useState(false);
+  const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const scheduleSnapshotRef = useRef({
     shifts: {},
     tasks: {},
@@ -5334,6 +5359,53 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     saveMasterData({ mealSettings: clean });
   };
 
+  // 個人カレンダーから本人が通年の「個人要望（requestNote）」を安全に更新（runTransactionで他職員データを保護）
+  const handleOpenPersonalNoteModal = () => {
+    if (!appUser?.id) return;
+    const latestSelf = staffList.find((s) => s.id === appUser.id);
+    setPersonalNoteDraft(latestSelf?.requestNote ?? appUser.requestNote ?? '');
+    setShowPersonalNoteModal(true);
+  };
+
+  const handleSavePersonalRequestNote = async () => {
+    if (!appUser?.id || isSavingPersonalNote) return;
+    const trimmed = String(personalNoteDraft || '').trim();
+    setIsSavingPersonalNote(true);
+    try {
+      const masterDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'general', 'masterData');
+      let updatedStaffList = null;
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(masterDocRef);
+        const currentList =
+          snap.exists() && Array.isArray(snap.data()?.staffList)
+            ? snap.data().staffList
+            : staffList;
+        updatedStaffList = currentList.map((s) =>
+          s.id === appUser.id ? { ...s, requestNote: trimmed } : s
+        );
+        if (snap.exists()) {
+          tx.update(masterDocRef, { staffList: updatedStaffList });
+        } else {
+          tx.set(masterDocRef, { staffList: updatedStaffList }, { merge: true });
+        }
+      });
+      if (updatedStaffList) {
+        setStaffList(updatedStaffList);
+      }
+      setAppUser((prev) => (prev ? { ...prev, requestNote: trimmed } : prev));
+      setShowPersonalNoteModal(false);
+      showHeaderNotice(
+        trimmed ? '個人要望を保存しました（管理画面に反映されます）' : '個人要望をクリアしました',
+        'success'
+      );
+    } catch (e) {
+      console.error('個人要望の保存に失敗:', e);
+      alert('個人要望の保存に失敗しました: ' + (e?.message || e));
+    } finally {
+      setIsSavingPersonalNote(false);
+    }
+  };
+
   const removeStaff = (id) => {
     if (!isMasterAdmin) return;
     setConfirmModal({
@@ -5460,6 +5532,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       type: defaultType,
       shiftSlot: 'other',
       offSubType: 'regular_off',
+      hideLabelOnGrid: false,
       facilityTargets: {},
       originalCode: null,
       isRequestable: getCategoryKindById(defaultCatId, categoryDefs) === 'req',
@@ -5493,6 +5566,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       isRequestable: isShiftRequestableDef(target, categoryDefs),
       isWorkRequest: catKind === 'req' ? isWorkRequestShiftDef(target, categoryDefs) : Boolean(target.isWorkRequest),
       allowAiAssignOnHalfShift: isAiAssignableHalfWorkShiftDef(target, categoryDefs),
+      hideLabelOnGrid: Boolean(target.hideLabelOnGrid),
       originalCode: code,
     });
   };
@@ -5541,7 +5615,11 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     cleanShift.isRequestable = Boolean(cleanShift.isRequestable);
     if (cleanShift.type === 'shift') {
       if (catKind === 'off') {
-        cleanShift.offSubType = resolveOffSubType(cleanShift, categoryDefs) || 'regular_off';
+        cleanShift.offSubType =
+          cleanShift.offSubType === 'holiday_off'
+            ? 'holiday_off'
+            : resolveOffSubType(cleanShift, categoryDefs) || 'regular_off';
+        cleanShift.hideLabelOnGrid = Boolean(cleanShift.hideLabelOnGrid);
         delete cleanShift.shiftSlot;
         delete cleanShift.isWorkRequest;
       } else if (catKind === 'req') {
@@ -5552,10 +5630,12 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           cleanShift.offSubType = 'regular_off';
         }
         delete cleanShift.shiftSlot;
+        delete cleanShift.hideLabelOnGrid;
       } else {
         cleanShift.shiftSlot = resolveShiftWorkSlot(cleanShift, categoryDefs) || 'other';
         delete cleanShift.offSubType;
         delete cleanShift.isWorkRequest;
+        delete cleanShift.hideLabelOnGrid;
       }
       delete cleanShift.facilityTargets;
       cleanShift.isHalfWorkShift = Boolean(cleanShift.isHalfWorkShift);
@@ -5564,9 +5644,15 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       } else {
         delete cleanShift.allowAiAssignOnHalfShift;
       }
-      cleanShift.paidLeaveDays = Number(cleanShift.paidLeaveDays) || 0;
-      cleanShift.furikyuUseDays = Number(cleanShift.furikyuUseDays) || 0;
-      cleanShift.specialLeaveType = cleanShift.specialLeaveType || '';
+      if (cleanShift.offSubType === 'holiday_off') {
+        cleanShift.paidLeaveDays = 0;
+        cleanShift.furikyuUseDays = 0;
+        cleanShift.specialLeaveType = '';
+      } else {
+        cleanShift.paidLeaveDays = Number(cleanShift.paidLeaveDays) || 0;
+        cleanShift.furikyuUseDays = Number(cleanShift.furikyuUseDays) || 0;
+        cleanShift.specialLeaveType = cleanShift.specialLeaveType || '';
+      }
       cleanShift.allowSunday = Boolean(cleanShift.allowSunday);
       cleanShift.sundayFurikyuEarnDays = cleanShift.allowSunday
         ? roundHalf(Math.max(0, Math.min(1, Number(cleanShift.sundayFurikyuEarnDays) || 0)))
@@ -5588,6 +5674,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       delete cleanShift.specialLeaveType;
       delete cleanShift.allowSunday;
       delete cleanShift.sundayFurikyuEarnDays;
+      delete cleanShift.hideLabelOnGrid;
     }
 
     const prevDef = oldCode ? newDefs[oldCode] : newDefs[nextCode];
@@ -6367,8 +6454,11 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
     const cool3Set = new Set(cool3ShiftCodes);
 
     // 現在のシフト設定に即して「週休枠の公休」と「別枠の有休」を区別（コードではなく設定区分・表示名を参照）
-    const isPaidLeaveShiftCode = (code) => {
+    const isPaidLeaveShiftCode = (code, staffObj = null) => {
       if (!code || !shiftDefs[code]) return false;
+      if (staffObj?.jobTitle === 'パート') {
+        return isPartContractDeductibleLeaveDef(shiftDefs[code], categoryDefs);
+      }
       return isPaidLeaveShiftDef(shiftDefs[code], categoryDefs);
     };
 
@@ -6471,7 +6561,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           // 管理者が希望休等をクリアして空欄にした（希望履歴が残っている）セルは、既に休み確定の空欄として扱う
           if (reqShift && shiftDefs[reqShift] && isNonWorkOrKoushutsuShiftDef(shiftDefs[reqShift], categoryDefs)) {
             lockedBlankOffDays++;
-            if (isPaidLeaveShiftCode(reqShift)) {
+            if (isPaidLeaveShiftCode(reqShift, s)) {
               paidLeaveDays++;
               dayStateMap[d] = 'paid_off';
             } else {
@@ -6489,7 +6579,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           if (isNonWorkOrKoushutsuShiftDef(def, categoryDefs)) {
             offDays++;
             currentStreak = 0;
-            if (isPaidLeaveShiftCode(code)) {
+            if (isPaidLeaveShiftCode(code, s)) {
               paidLeaveDays++;
               dayStateMap[d] = 'paid_off';
             } else {
@@ -7098,10 +7188,10 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                   if (getEffectiveShiftType(sDef, categoryDefs) === 'shift' && !isNonWorkOrKoushutsuShiftDef(sDef, categoryDefs)) {
                     return true;
                   }
-                  if (isPaidLeaveShiftDef(sDef, categoryDefs)) return true;
+                  if (isPartContractDeductibleLeaveDef(sDef, categoryDefs)) return true;
                   return false;
                 }
-                if (req && shiftDefs[req] && isPaidLeaveShiftDef(shiftDefs[req], categoryDefs)) {
+                if (req && shiftDefs[req] && isPartContractDeductibleLeaveDef(shiftDefs[req], categoryDefs)) {
                   return true;
                 }
                 return false;
@@ -7359,8 +7449,11 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       return getEffectiveShiftType(def, categoryDefs) === 'shift' && !isNonWorkOrKoushutsuShiftDef(def, categoryDefs);
     };
 
-    const isPaidLeave = (code) => {
+    const isPaidLeave = (code, staffObj = null) => {
       if (!code || !shiftDefs[code]) return false;
+      if (staffObj?.jobTitle === 'パート') {
+        return isPartContractDeductibleLeaveDef(shiftDefs[code], categoryDefs);
+      }
       return isPaidLeaveShiftDef(shiftDefs[code], categoryDefs);
     };
 
@@ -7590,9 +7683,9 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
 
       const isCellPaidLeave = (staffId, d) => {
         const c = ns[staffId]?.[d];
-        if (c && shiftDefs[c]) return isPaidLeave(c);
+        if (c && shiftDefs[c]) return isPaidLeave(c, s);
         const req = getUserRequestedShift(staffId, d);
-        return Boolean(req && shiftDefs[req] && isPaidLeave(req));
+        return Boolean(req && shiftDefs[req] && isPaidLeave(req, s));
       };
 
       // 2-A: パート職員の週契約上限超過を空欄に戻す（年休等の別枠休暇も契約日数1日分として合算）
@@ -7734,9 +7827,9 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
 
       const isCellPaidLeaveP3 = (staffId, d) => {
         const c = ns[staffId]?.[d];
-        if (c && shiftDefs[c]) return isPaidLeave(c);
+        if (c && shiftDefs[c]) return isPaidLeave(c, s);
         const req = getUserRequestedShift(staffId, d);
-        return Boolean(req && shiftDefs[req] && isPaidLeave(req));
+        return Boolean(req && shiftDefs[req] && isPaidLeave(req, s));
       };
 
       if (partRange) {
@@ -8094,11 +8187,11 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
     }
 
     // --- Phase 6: 3クール必要人数の確実確保 ＆ 3クール枠内リーダー1名以上 ＆ 木クリリーダー1名以上 ＆ 必須半日枠(Z1等)の自動確保パス ---
-    const isCellPaidLeaveP6 = (staffId, dNum) => {
+    const isCellPaidLeaveP6 = (staffId, dNum, staffObj = null) => {
       const c = ns[staffId]?.[dNum];
-      if (c && shiftDefs[c]) return isPaidLeave(c);
+      if (c && shiftDefs[c]) return isPaidLeave(c, staffObj);
       const req = getUserRequestedShift(staffId, dNum);
-      return Boolean(req && shiftDefs[req] && isPaidLeave(req));
+      return Boolean(req && shiftDefs[req] && isPaidLeave(req, staffObj));
     };
 
     const canSafelyAssignBlankStaffToWorkOnDay = (staff, d) => {
@@ -8108,10 +8201,10 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       const wDays = operatingWeeks.find(w => w.includes(d));
       if (wDays) {
         const curWeekWork = wDays.filter(wd => isWorkCode(ns[staff.id]?.[wd])).length;
-        const curWeekPaid = wDays.filter(wd => isCellPaidLeaveP6(staff.id, wd)).length;
+        const curWeekPaid = wDays.filter(wd => isCellPaidLeaveP6(staff.id, wd, staff)).length;
         if (partRange && curWeekWork + curWeekPaid >= partRange.max) return false;
         if (!partRange && staff.jobTitle !== 'パート' && wDays.length === 6) {
-          const otherRegOffs = wDays.filter(wd => wd !== d && !isWorkCode(ns[staff.id]?.[wd]) && !isCellPaidLeaveP6(staff.id, wd)).length;
+          const otherRegOffs = wDays.filter(wd => wd !== d && !isWorkCode(ns[staff.id]?.[wd]) && !isCellPaidLeaveP6(staff.id, wd, staff)).length;
           if (otherRegOffs === 0) return false;
         }
       }
@@ -9499,13 +9592,13 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             if (code && shiftDefs[code]) {
               existingShiftsInThisWeek[d] = code;
               if (isNonWorkOrKoushutsuShiftDef(shiftDefs[code], categoryDefs)) {
-                if (isPaidLeaveCode(code)) paidOffInThisWeek++;
+                if (isPaidLeaveCode(code) && !(st.jobTitle === 'パート' && isHolidayOffShiftDef(shiftDefs[code]))) paidOffInThisWeek++;
                 else regOffInThisWeek++;
               }
             } else if (reqShift || teamLock) {
               lockedBlankOffDaysInThisWeek.push(d);
               if (reqShift && shiftDefs[reqShift] && isNonWorkOrKoushutsuShiftDef(shiftDefs[reqShift], categoryDefs)) {
-                if (isPaidLeaveCode(reqShift)) paidOffInThisWeek++;
+                if (isPaidLeaveCode(reqShift) && !(st.jobTitle === 'パート' && isHolidayOffShiftDef(shiftDefs[reqShift]))) paidOffInThisWeek++;
                 else regOffInThisWeek++;
               }
             } else if (!st.excludeFromAi) {
@@ -11709,6 +11802,38 @@ ${messageText}`;
     return result;
   }, [staffList, daysArray, year, month, shiftData, halfDayModes, shiftDefs, categoryDefs, clinicClosedDays, leaveCalcHelpers]);
 
+  const staffDesignatedStats = useMemo(() => {
+    const result = {};
+    const quota = fiscalYearLeaveSummary.monthlyOffQuotas?.[month]?.designatedQuota ?? 4;
+    staffList.forEach(staff => {
+      const isTarget = staff.jobTitle !== 'パート' && staff.jobTitle !== '顧問';
+      const usedDays = [];
+      daysArray.forEach(day => {
+        if (isSunday(year, month, day)) return;
+        const code = shiftData[staff.id]?.[day];
+        const def = code ? shiftDefs[code] : null;
+        if (!def) return;
+        if (isDesignatedOffShiftDef(def, categoryDefs, leaveCalcHelpers)) {
+          usedDays.push(`${month}/${day}`);
+        }
+      });
+      const used = usedDays.length;
+      const rem = Math.max(0, quota - used);
+      const isOver = used > quota;
+      const usedStr = usedDays.join(', ');
+      const tooltip = `${month}月の指定休: 取得 ${used}日${usedStr ? `（${usedStr}）` : ''} / 月間枠 ${quota}日 / 残 ${rem}日${isOver ? `（${used - quota}日超過）` : ''}`;
+      result[staff.id] = {
+        quota,
+        used,
+        rem,
+        isOver,
+        isTarget,
+        tooltip,
+      };
+    });
+    return result;
+  }, [staffList, daysArray, year, month, shiftData, shiftDefs, categoryDefs, leaveCalcHelpers, fiscalYearLeaveSummary]);
+
   const hasSundayShiftDef = useMemo(() => {
     return Object.values(shiftDefs).some(s => isSundayAllowedShiftDef(s, categoryDefs));
   }, [shiftDefs, categoryDefs]);
@@ -12736,6 +12861,169 @@ ${messageText}`;
     showHeaderNotice(`${year}年${month}月の変更履歴をクリアしました`);
   };
 
+  // 当月のクラウド手動セーブ（復元ポイント）を Firestore からリアルタイム購読（本体 schedules とは別コレクション）
+  useEffect(() => {
+    if (!authUser || !isMasterAdmin) {
+      setScheduleBackups([]);
+      return;
+    }
+    const scheduleId = `schedule_${year}_${month}`;
+    const backupDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleBackups', scheduleId);
+    const unsub = onSnapshot(
+      backupDocRef,
+      (snap) => {
+        if (snap.exists() && Array.isArray(snap.data()?.items)) {
+          setScheduleBackups(snap.data().items);
+        } else {
+          setScheduleBackups([]);
+        }
+      },
+      (err) => {
+        console.warn('手動セーブ一覧の読み込みに失敗:', err);
+      }
+    );
+    return () => unsub();
+  }, [authUser, isMasterAdmin, year, month]);
+
+  const handleCreateScheduleBackup = async () => {
+    if (!authUser || !isMasterAdmin || isSavingBackup) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) {
+      alert('シフトデータの読み込み完了後にセーブしてください。');
+      return;
+    }
+    setIsSavingBackup(true);
+    try {
+      const now = new Date();
+      const createdAtLabel = `${now.getFullYear()}/${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const labelName = String(backupNameInput || '').trim() || `${year}年${month}月 セーブ (${createdAtLabel})`;
+      const countCells = (mapObj) => {
+        if (!mapObj || typeof mapObj !== 'object') return 0;
+        return Object.values(mapObj).reduce((acc, dayMap) => {
+          if (!dayMap || typeof dayMap !== 'object') return acc;
+          return acc + Object.values(dayMap).filter((v) => v !== null && v !== undefined && v !== '').length;
+        }, 0);
+      };
+      const cleanData = JSON.parse(
+        JSON.stringify({
+          shifts: shiftData || {},
+          tasks: taskData || {},
+          userInputs: userInputs || {},
+          bells: bellData || {},
+          leaders: leaderData || {},
+          halfDayModes: halfDayModes || {},
+          kikuriEvents: kikuriEvents || {},
+        })
+      );
+      const newEntry = {
+        id: `bk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: labelName,
+        createdAtIso: now.toISOString(),
+        createdAtLabel,
+        savedByName: appUser?.name || '全体管理者',
+        shiftCellCount: countCells(cleanData.shifts),
+        taskCellCount: countCells(cleanData.tasks),
+        data: cleanData,
+      };
+      const nextItems = [newEntry, ...scheduleBackups].slice(0, 15);
+      const backupDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleBackups', scheduleId);
+      await setDoc(backupDocRef, {
+        items: nextItems,
+        updatedAt: now.toISOString(),
+      });
+      setBackupNameInput('');
+      showHeaderNotice(`手動セーブ「${labelName}」を保存しました`, 'success');
+    } catch (e) {
+      console.error('手動セーブ保存エラー:', e);
+      alert('手動セーブの保存に失敗しました: ' + (e?.message || e));
+    } finally {
+      setIsSavingBackup(false);
+    }
+  };
+
+  const handleRestoreScheduleBackup = async (backupItem) => {
+    if (!authUser || !isMasterAdmin || !backupItem?.data || isRestoringBackup) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) {
+      alert('シフトデータの読み込み完了後に復元してください。');
+      return;
+    }
+    const ok = window.confirm(
+      `「${backupItem.name}」（保存日時: ${backupItem.createdAtLabel || ''}）の状態に復元しますか？\n\n※現在のシフト・タスク・希望・ベル・木クリイベントは上書きされますが、復元直前の状態は「編集履歴（1つ戻る）」に自動保存されます。`
+    );
+    if (!ok) return;
+
+    setIsRestoringBackup(true);
+    try {
+      recordAdminUndoSnapshot(null, {
+        label: '手動セーブから復元',
+        detail: `${backupItem.name}（${backupItem.createdAtLabel || ''}）`,
+      });
+      const restored = JSON.parse(JSON.stringify(backupItem.data || {}));
+      const nextShifts = restored.shifts || {};
+      const nextTasks = restored.tasks || {};
+      const nextUserInputs = restored.userInputs || {};
+      const nextBells = restored.bells || {};
+      const nextLeaders = restored.leaders || {};
+      const nextHalfDayModes = restored.halfDayModes || {};
+      const nextKikuriEvents = restored.kikuriEvents && typeof restored.kikuriEvents === 'object' ? restored.kikuriEvents : {};
+
+      scheduleSnapshotRef.current = {
+        shifts: nextShifts,
+        tasks: nextTasks,
+        userInputs: nextUserInputs,
+        bells: nextBells,
+        leaders: nextLeaders,
+        halfDayModes: nextHalfDayModes,
+      };
+      setActivePopup(null);
+      setShiftData(nextShifts);
+      setTaskData(nextTasks);
+      setUserInputs(nextUserInputs);
+      setBellData(nextBells);
+      setLeaderData(nextLeaders);
+      setHalfDayModes(nextHalfDayModes);
+      setKikuriEvents(nextKikuriEvents);
+
+      await saveSchedule(
+        nextShifts,
+        nextTasks,
+        nextUserInputs,
+        nextBells,
+        nextLeaders,
+        changeRequests,
+        nextHalfDayModes
+      );
+      const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
+      await setDoc(scheduleDocRef, { kikuriEvents: nextKikuriEvents }, { merge: true });
+      setShowUndoHistoryModal(false);
+      showHeaderNotice(`「${backupItem.name}」の状態へ復元しました（直前の状態は「戻る」で復元可）`, 'success');
+    } catch (e) {
+      console.error('手動セーブ復元エラー:', e);
+      alert('手動セーブからの復元に失敗しました: ' + (e?.message || e));
+    } finally {
+      setIsRestoringBackup(false);
+    }
+  };
+
+  const handleDeleteScheduleBackup = async (backupItem) => {
+    if (!authUser || !isMasterAdmin || !backupItem?.id) return;
+    if (!window.confirm(`手動セーブ「${backupItem.name}」を削除しますか？`)) return;
+    try {
+      const scheduleId = `schedule_${year}_${month}`;
+      const nextItems = scheduleBackups.filter((it) => it.id !== backupItem.id);
+      const backupDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleBackups', scheduleId);
+      await setDoc(backupDocRef, {
+        items: nextItems,
+        updatedAt: new Date().toISOString(),
+      });
+      showHeaderNotice(`手動セーブ「${backupItem.name}」を削除しました`);
+    } catch (e) {
+      console.error('手動セーブ削除エラー:', e);
+      alert('手動セーブの削除に失敗しました: ' + (e?.message || e));
+    }
+  };
+
   const recordAdminUndoSnapshot = (customSnapshot = null, actionMeta = null) => {
     if (!appUser || appUser.role !== 'admin') return;
     const baseSnap = cloneScheduleSnapshot(customSnapshot || scheduleSnapshotRef.current);
@@ -13165,6 +13453,8 @@ ${messageText}`;
       showAnnualBellModal ||
       showLeaveLedgerModal ||
       showMealScheduleModal ||
+      showPersonalNoteModal ||
+      Boolean(viewingRequestNoteStaff) ||
       showUndoHistoryModal ||
       showSettingsModal ||
       showAutoFillModal ||
@@ -13772,7 +14062,7 @@ ${messageText}`;
                               <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-pink-500" />
                             )
                           )}
-                          {shift ? (
+                          {shift && !shift.hideLabelOnGrid ? (
                             <span className={`font-bold text-[10px] leading-none ${shift.text}`}>{shift.label}</span>
                           ) : null}
                           {showPrintHalfFuri && (
@@ -13966,7 +14256,7 @@ ${messageText}`;
                <div className="w-px h-4 bg-gray-300" />
                <button
                  type="button"
-                 onClick={() => { hideHeaderTooltip(); setShowUndoHistoryModal(true); }}
+                 onClick={() => { hideHeaderTooltip(); setHistoryModalTab('undo'); setShowUndoHistoryModal(true); }}
                  onMouseEnter={(e) => showHeaderTooltip(e, '作業の履歴を確認・状態移行')}
                  onMouseLeave={hideHeaderTooltip}
                  onFocus={(e) => showHeaderTooltip(e, '作業の履歴を確認・状態移行')}
@@ -13982,6 +14272,29 @@ ${messageText}`;
                    </span>
                  )}
                </button>
+               {isMasterAdmin && (
+                 <>
+                   <div className="w-px h-4 bg-gray-300" />
+                   <button
+                     type="button"
+                     onClick={() => { hideHeaderTooltip(); setHistoryModalTab('backup'); setShowUndoHistoryModal(true); }}
+                     onMouseEnter={(e) => showHeaderTooltip(e, `手動セーブ（クラウド復元ポイント: ${scheduleBackups.length}/15件）`)}
+                     onMouseLeave={hideHeaderTooltip}
+                     onFocus={(e) => showHeaderTooltip(e, `手動セーブ（クラウド復元ポイント: ${scheduleBackups.length}/15件）`)}
+                     onBlur={hideHeaderTooltip}
+                     aria-label="手動セーブ"
+                     className="flex items-center gap-1 px-1.5 py-1 sm:py-1.5 rounded text-emerald-700 hover:bg-emerald-100/80 transition font-bold text-xs"
+                   >
+                     <Save size={14} className="text-emerald-600 shrink-0" />
+                     <span>セーブ</span>
+                     {scheduleBackups.length > 0 && (
+                       <span className="px-1 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold leading-none">
+                         {scheduleBackups.length}
+                       </span>
+                     )}
+                   </button>
+                 </>
+               )}
                <div className="w-px h-4 bg-gray-300" />
                <button
                  type="button"
@@ -14404,22 +14717,39 @@ ${messageText}`;
                   {(() => {
                     const myPendingCount = myChangeRequests.filter(r => r && r.status === 'pending').length;
                     const defaultCrDay = year === todayY && month === todayM ? todayD : 1;
+                    const myStaffRec = staffList.find((s) => s.id === appUser.id);
+                    const hasMyRequestNote = Boolean((myStaffRec?.requestNote ?? appUser.requestNote ?? '').trim());
                     return (
-                      <button
-                        type="button"
-                        onClick={() => openStaffChangeRequestModal(defaultCrDay, 'swap')}
-                        title="勤務変更申請（交換・単独変更）"
-                        aria-label="勤務変更申請"
-                        className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
-                      >
-                        <ArrowLeftRight size={13} />
-                        <span>変更</span>
-                        {myPendingCount > 0 && (
-                          <span className="min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white text-[9px] font-extrabold flex items-center justify-center leading-none">
-                            {myPendingCount}
-                          </span>
-                        )}
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleOpenPersonalNoteModal}
+                          title={hasMyRequestNote ? `個人要望（入力済み）:\n${myStaffRec?.requestNote ?? appUser.requestNote}` : '個人要望を入力・編集（通年・管理者に共有）'}
+                          aria-label="個人要望を入力"
+                          className="relative flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-300 shadow-2xs text-xs font-bold transition shrink-0"
+                        >
+                          <MessageSquare size={13} className="text-blue-600 fill-blue-100" />
+                          <span className="hidden xs:inline sm:inline">要望</span>
+                          {hasMyRequestNote && (
+                            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-blue-600 ring-1 ring-white" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openStaffChangeRequestModal(defaultCrDay, 'swap')}
+                          title="勤務変更申請（交換・単独変更）"
+                          aria-label="勤務変更申請"
+                          className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
+                        >
+                          <ArrowLeftRight size={13} />
+                          <span>変更</span>
+                          {myPendingCount > 0 && (
+                            <span className="min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white text-[9px] font-extrabold flex items-center justify-center leading-none">
+                              {myPendingCount}
+                            </span>
+                          )}
+                        </button>
+                      </div>
                     );
                   })()}
                 </div>
@@ -14427,6 +14757,7 @@ ${messageText}`;
                   const myLeaveStat = fiscalYearLeaveSummary.byStaff[appUser.id] || null;
                   if (!myLeaveStat || myLeaveStat.entry.scope === 'excluded') return null;
                   const myFurikyu = staffFurikyuStats[appUser.id] || { earned: 0, used: 0, rem: 0, isOver: false, tooltip: '' };
+                  const myDesignated = staffDesignatedStats[appUser.id] || null;
                   const showMyFurikyu =
                     appUser.jobTitle !== 'パート' &&
                     appUser.jobTitle !== '顧問' &&
@@ -14471,6 +14802,18 @@ ${messageText}`;
                                 title={`積立休暇: 残 ${formatLeaveDays(myLeaveStat.remAccumulated)}日 / 保有 ${formatLeaveDays(myLeaveStat.entry.accumulated)}日`}
                               >
                                 積立: {formatLeaveDays(myLeaveStat.remAccumulated)}/{formatLeaveDays(myLeaveStat.entry.accumulated)}
+                              </span>
+                            )}
+                            {myDesignated?.isTarget && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-bold border ${
+                                  myDesignated.isOver
+                                    ? 'bg-red-100 text-red-700 border-red-300'
+                                    : 'bg-rose-50 text-rose-800 border-rose-200'
+                                }`}
+                                title={myDesignated.tooltip}
+                              >
+                                指定({month}月): {myDesignated.rem}/{myDesignated.quota}
                               </span>
                             )}
                             {showMyFurikyu && (
@@ -14689,14 +15032,16 @@ ${messageText}`;
                                 <MessageSquare size={9} className="absolute top-1 right-1 text-pink-500 fill-pink-100 pointer-events-none" />
                               )}
                               {shift ? (
-                                <>
-                                  <span className={`font-bold text-xs ${shift.text}`}>{shift.label}</span>
-                                  {!isScheduleFinalized && reqShiftCode && shiftCode !== reqShiftCode && (
-                                    <span className="text-[8px] text-pink-500 leading-none mt-0.5 truncate max-w-full">
-                                      希:{reqShift?.label || reqShiftCode}
-                                    </span>
-                                  )}
-                                </>
+                                shift.hideLabelOnGrid ? null : (
+                                  <>
+                                    <span className={`font-bold text-xs ${shift.text}`}>{shift.label}</span>
+                                    {!isScheduleFinalized && reqShiftCode && shiftCode !== reqShiftCode && (
+                                      <span className="text-[8px] text-pink-500 leading-none mt-0.5 truncate max-w-full">
+                                        希:{reqShift?.label || reqShiftCode}
+                                      </span>
+                                    )}
+                                  </>
+                                )
                               ) : isClearedOffHope ? null : !isScheduleFinalized && reqShiftCode ? (
                                 <span className="text-[9px] sm:text-[10px] font-bold text-pink-500 leading-tight text-center">
                                   {`${reqShift?.label || reqShiftCode}(希)`}
@@ -14874,22 +15219,6 @@ ${messageText}`;
                         <span className="text-[11px] text-gray-400 hidden sm:inline">
                           ※日付数字をクリックするとその日の「施設別」表示に切り替わります
                         </span>
-                      )}
-                      {!(appUser.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly') && overallSubViewMode === 'daily' && (
-                        <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] text-gray-500 ml-1 flex-wrap">
-                          {appUser.role === 'admin' && (
-                            <>
-                              <span className="inline-flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-pink-500 inline-block" />本人入力</span>
-                              <span className="inline-flex items-center gap-0.5 text-pink-600"><span className="w-0 h-0 border-t-[6px] border-t-pink-500 border-l-[6px] border-l-transparent inline-block" />理由あり</span>
-                            </>
-                          )}
-                          {(appUser.role === 'admin' || !isScheduleFinalized) && (
-                            <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('all')}全体</span>
-                          )}
-                          <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('echo', { size: 'xs' })}エコー</span>
-                          <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('ope', { size: 'xs' })}オペ</span>
-                          <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('hhd', { size: 'xs' })}HHD</span>
-                        </div>
                       )}
                     </div>
                     {appUser.role === 'staff' && (() => {
@@ -15104,6 +15433,7 @@ ${messageText}`;
                       const remCool3Count = cool3Badge ? Math.max(0, cool3Badge.max - usedCool3Count) : 0;
                       const isCool3Over = cool3Badge ? usedCool3Count > cool3Badge.max : false;
                       const furikyuStat = staffFurikyuStats[staff.id] || { earned: 0, used: 0, rem: 0, isOver: false, tooltip: '' };
+                      const designatedStat = staffDesignatedStats[staff.id] || null;
                       const isFurikyuTarget = staff.jobTitle !== 'パート' && staff.jobTitle !== '顧問';
                       const showFurikyuBadge = isFurikyuTarget && (furikyuStat.earned > 0 || furikyuStat.used > 0);
                       const leaveStat = fiscalYearLeaveSummary.byStaff[staff.id] || null;
@@ -15148,6 +15478,20 @@ ${messageText}`;
                                 {appUser.role === 'admin' && (
                                   <span className="text-[10px] text-gray-400 shrink-0">{staff.jobTitle}</span>
                                 )}
+                                {appUser.role === 'admin' && staff.requestNote?.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setViewingRequestNoteStaff(staff);
+                                    }}
+                                    className="inline-flex items-center p-0.5 rounded hover:bg-indigo-100 transition shrink-0"
+                                    title={`個人要望・契約内容（クリックで全文表示）:\n${staff.requestNote}`}
+                                    aria-label={`${staff.name}さんの個人要望を表示`}
+                                  >
+                                    <MessageSquare size={12} className="text-indigo-600 fill-indigo-100" />
+                                  </button>
+                                )}
                                 {isMeRow && (
                                   <span className="px-1 py-0.2 rounded bg-blue-600 text-white text-[9px] font-bold shrink-0">
                                     自分
@@ -15183,6 +15527,18 @@ ${messageText}`;
                                       title={leaveStat.tooltip}
                                     >
                                       {`有休:${formatLeaveDays(leaveStat.regularRem)}/${formatLeaveDays(leaveStat.regularTotal)}`}
+                                    </span>
+                                  )}
+                                  {designatedStat?.isTarget && (
+                                    <span
+                                      className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-tight shrink-0 ${
+                                        designatedStat.isOver
+                                          ? 'bg-red-50 text-red-700 border-red-300'
+                                          : 'bg-rose-50 text-rose-800 border-rose-200'
+                                      }`}
+                                      title={designatedStat.tooltip}
+                                    >
+                                      {`指定:${designatedStat.rem}/${designatedStat.quota}`}
                                     </span>
                                   )}
                                   {showFurikyuBadge && (
@@ -15310,6 +15666,7 @@ ${messageText}`;
                                 }
                               }}
                               title={[
+                                sDef && sDef.hideLabelOnGrid ? `${sDef.label}（空欄風表示）` : '',
                                 teamShiftLock ? `${TEAM_ADMIN_LABELS[teamShiftLock]}固定` : '',
                                 appUser.role === 'admin' && reqSCode ? `本人入力希望: ${reqSDef?.label || reqSCode}` : '',
                                 (appUser.role === 'admin' || (staff.id === appUser.id && !isScheduleFinalized)) && reqReason ? `理由: ${reqReason}` : '',
@@ -15338,8 +15695,8 @@ ${messageText}`;
                                   <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-pink-500 pointer-events-none" />
                                 )
                               )}
-                              <span className={sDef ? sDef.text : 'text-gray-400 font-normal text-[10px]'}>
-                                {sDef ? sDef.label : appUser.role === 'admin' ? '未割当' : '-'}
+                              <span className={sDef ? (sDef.hideLabelOnGrid ? 'text-gray-400 text-[10px]' : sDef.text) : 'text-gray-400 font-normal text-[10px]'}>
+                                {sDef ? (sDef.hideLabelOnGrid ? '' : sDef.label) : appUser.role === 'admin' ? '未割当' : '-'}
                               </span>
                               {showDailyHalfFuri && (
                                 <span
@@ -15525,6 +15882,21 @@ ${messageText}`;
                                   </button>
                                 );
                               })}
+                            </div>
+                            {/* 施設別表示の凡例（カレンダー下に常時固定） */}
+                            <div className="flex items-center gap-2 sm:gap-2.5 text-[10px] text-gray-500 pt-1.5 border-t border-gray-100 flex-wrap">
+                              {appUser.role === 'admin' && (
+                                <>
+                                  <span className="inline-flex items-center gap-0.5"><span className="w-1.5 h-1.5 rounded-full bg-pink-500 inline-block" />本人入力</span>
+                                  <span className="inline-flex items-center gap-0.5 text-pink-600"><span className="w-0 h-0 border-t-[6px] border-t-pink-500 border-l-[6px] border-l-transparent inline-block" />理由あり</span>
+                                </>
+                              )}
+                              {(appUser.role === 'admin' || !isScheduleFinalized) && (
+                                <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('all')}全体</span>
+                              )}
+                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('echo', { size: 'xs' })}エコー</span>
+                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('ope', { size: 'xs' })}オペ</span>
+                              <span className="inline-flex items-center gap-0.5">{renderAdminLockBadge('hhd', { size: 'xs' })}HHD</span>
                             </div>
                           </div>
                         </div>
@@ -16071,12 +16443,18 @@ ${messageText}`;
                                       </span>
                                     )}
                                     {appUser.role === 'admin' && staff.requestNote?.trim() && (
-                                      <span
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setViewingRequestNoteStaff(staff);
+                                        }}
                                         className="inline-flex items-center p-1 -m-1 rounded hover:bg-indigo-100 transition"
-                                        title={`希望要項・契約内容:\n${staff.requestNote}`}
+                                        title={`希望要項・契約内容（クリックで全文表示）:\n${staff.requestNote}`}
+                                        aria-label={`${staff.name}さんの個人要望を表示`}
                                       >
                                         <MessageSquare size={12} className="text-indigo-600 fill-indigo-100" />
-                                      </span>
+                                      </button>
                                     )}
                                     {staff.excludeFromAi && (
                                       <span className="inline-flex items-center" title="AI自動生成対象外">
@@ -16256,6 +16634,9 @@ ${messageText}`;
                                 }
                               });
                             }
+                            if (shift && shift.hideLabelOnGrid && appUser.role === 'admin') {
+                              shiftTooltips.push(`【空欄風シフト】${shift.label}（コード:${shift.code}）`);
+                            }
                             const tooltipText = shiftTooltips.join('\n\n');
 
                             const taskTooltips = [];
@@ -16308,7 +16689,7 @@ ${messageText}`;
                                         <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-pink-500 pointer-events-none" />
                                       )
                                     )}
-                                    {shift ? (
+                                    {shift && !shift.hideLabelOnGrid ? (
                                       <span className={`font-bold text-xs leading-none ${shift.text} ${canViewCellRequestBadge && reqShiftCode && shiftCode !== reqShiftCode ? 'mt-[13px]' : ''}`}>
                                         {shift.label}
                                       </span>
@@ -16651,6 +17032,21 @@ ${messageText}`;
                   <span className="truncate">
                     {month}月{activePopup.day}日{appUser.role === 'admin' && popupStaff ? ` (${popupStaff.name})` : ''} - {activePopup.type === 'shift' ? 'シフト選択' : 'タスク選択'}
                   </span>
+                  {appUser.role === 'admin' && popupStaff?.requestNote?.trim() && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setViewingRequestNoteStaff(popupStaff);
+                      }}
+                      className="inline-flex items-center p-0.5 rounded hover:bg-indigo-100 transition shrink-0"
+                      title={`個人要望・契約内容（クリックで全文表示）:\n${popupStaff.requestNote}`}
+                      aria-label={`${popupStaff.name}さんの個人要望を表示`}
+                    >
+                      <MessageSquare size={13} className="text-indigo-600 fill-indigo-100" />
+                    </button>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -16742,6 +17138,7 @@ ${messageText}`;
                   isOver: false,
                   tooltip: '当月の祝日・休診日出勤および振休取得はありません',
                 };
+                const popupDesignated = staffDesignatedStats[popupStaff.id] || null;
                 const showPopupFurikyu = popupStaff.jobTitle !== 'パート' && popupStaff.jobTitle !== '顧問';
 
                 return (
@@ -16769,6 +17166,18 @@ ${messageText}`;
                             title={popupLeaveStat.tooltip}
                           >
                             有休: {formatLeaveDays(popupLeaveStat.regularRem)}/{formatLeaveDays(popupLeaveStat.regularTotal)}
+                          </span>
+                        )}
+                        {popupDesignated?.isTarget && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold border ${
+                              popupDesignated.isOver
+                                ? 'bg-red-100 text-red-700 border-red-300'
+                                : 'bg-rose-50 text-rose-800 border-rose-200'
+                            }`}
+                            title={popupDesignated.tooltip}
+                          >
+                            指定: {popupDesignated.rem}/{popupDesignated.quota}
                           </span>
                         )}
                         {showPopupFurikyu && (
@@ -16814,6 +17223,19 @@ ${messageText}`;
                       </button>
                     </div>
 
+                    {appUser.role === 'admin' && popupStaff?.requestNote?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setViewingRequestNoteStaff(popupStaff)}
+                        className="w-full text-left px-2 py-1 rounded bg-indigo-50/80 hover:bg-indigo-100/80 border border-indigo-200 text-[10px] text-indigo-900 flex items-start gap-1.5 transition"
+                        title="クリックして個人要望の全文を表示"
+                      >
+                        <MessageSquare size={11} className="text-indigo-600 fill-indigo-100 shrink-0 mt-0.5" />
+                        <span className="line-clamp-2 leading-snug whitespace-pre-wrap">
+                          {popupStaff.requestNote}
+                        </span>
+                      </button>
+                    )}
                     {showPopupCarryBadges && (
                       <div className="flex items-center gap-1 flex-wrap" title={popupCarry.tooltipText}>
                         {popupCarry.trailingWorkStreak > 0 && (
@@ -16921,7 +17343,13 @@ ${messageText}`;
                               <>
                                 <div className="text-[11px] font-extrabold leading-tight mt-0.5">
                                   {wc.sDef ? (
-                                    <span className={wc.sDef.text || 'text-gray-800'}>{wc.sDef.label}</span>
+                                    wc.sDef.hideLabelOnGrid ? (
+                                      <span className="text-[9px] font-medium text-gray-400" title={`${wc.sDef.label}（空欄風表示）`}>
+                                        {wc.sDef.label}
+                                      </span>
+                                    ) : (
+                                      <span className={wc.sDef.text || 'text-gray-800'}>{wc.sDef.label}</span>
+                                    )
                                   ) : wc.reqDef ? (
                                     <span className="text-[9px] text-pink-500">希:{wc.reqDef.label}</span>
                                   ) : (
@@ -17029,7 +17457,7 @@ ${messageText}`;
                                   {isPrevStraddleCell ? `${cellM}/${cellD}` : cellD}
                                 </span>
                                 {(dNum || isPrevStraddleCell) && (
-                                  <span className={`text-[10px] font-bold leading-tight ${sDef ? sDef.text : 'text-gray-300'}`}>
+                                  <span className={`text-[10px] font-bold leading-tight ${sDef ? (sDef.hideLabelOnGrid ? 'text-gray-400 text-[8px] font-medium' : sDef.text) : 'text-gray-300'}`}>
                                     {sDef ? sDef.label : '-'}
                                   </span>
                                 )}
@@ -17127,7 +17555,6 @@ ${messageText}`;
                             } else {
                               handleUpdateCell(activePopup.staffId, activePopup.day, popupReqCode, activePopup.type);
                             }
-                            setActivePopup(null);
                           }}
                           className="px-2 py-1 bg-white hover:bg-pink-100 text-pink-700 border border-pink-300 rounded font-bold text-[10px] transition"
                           title="本人が入力した希望内容に戻します"
@@ -17137,7 +17564,7 @@ ${messageText}`;
                       )}
                       {isMasterAdmin && (
                         <button
-                          onClick={() => { handleClearUserRequest(activePopup.staffId, activePopup.day, activePopup.type); setActivePopup(null); }}
+                          onClick={() => { handleClearUserRequest(activePopup.staffId, activePopup.day, activePopup.type); }}
                           className="px-2 py-1 bg-white hover:bg-red-100 text-red-600 border border-red-200 rounded font-bold text-[10px] transition"
                           title="個人の希望履歴自体を消去します"
                         >
@@ -17207,7 +17634,6 @@ ${messageText}`;
                               activePopup.type,
                               popupProxyAsStaff && activePopup.type === 'shift' ? popupReasonText : undefined
                             );
-                            setActivePopup(null);
                           }}
                           className="px-2 py-0.5 bg-white hover:bg-pink-100 text-pink-700 border border-pink-300 rounded font-bold text-[10px] transition shrink-0 shadow-2xs"
                           title="現在入力されているシフト・タスクのまま、管理者入力扱いから本人入力（個人希望）扱いへ切り替えます"
@@ -17244,7 +17670,6 @@ ${messageText}`;
                                     'shift',
                                     popupReasonText
                                   );
-                                  setActivePopup(null);
                                 }}
                                 className="px-2 py-1 bg-pink-600 hover:bg-pink-700 text-white rounded font-bold text-[10px] transition shrink-0"
                                 title="現在のシフトのまま希望理由のみ更新します"
@@ -17341,7 +17766,7 @@ ${messageText}`;
                   <button
                     type="button"
                     data-popup-opt-key="__LEADER__"
-                    onClick={() => { handleToggleManualLeader(activePopup.staffId, activePopup.day); setActivePopup(null); }}
+                    onClick={() => { handleToggleManualLeader(activePopup.staffId, activePopup.day); }}
                     className={`mb-2.5 w-full py-2 px-3 rounded-lg border text-xs font-bold flex items-center justify-between transition shrink-0 ${
                       isManualOn
                         ? `${lightBg} border-blue-400 text-gray-900 shadow-xs hover:brightness-95`
@@ -17461,7 +17886,7 @@ ${messageText}`;
                   <button
                     type="button"
                     data-popup-opt-key="__BELL__"
-                    onClick={() => { handleToggleBell(activePopup.staffId, activePopup.day); setActivePopup(null); }}
+                    onClick={() => { handleToggleBell(activePopup.staffId, activePopup.day); }}
                     className={`mb-2.5 w-full py-2 px-3 rounded-lg border text-xs font-bold flex items-center justify-between transition shrink-0 ${
                       isBellActive
                         ? 'bg-orange-200 border-orange-400 text-orange-900 hover:bg-orange-300 shadow-xs'
@@ -17557,7 +17982,10 @@ ${messageText}`;
                       <button
                         type="button"
                         data-popup-opt-key="__CLEAR__"
-                        onClick={() => { handleUpdateCell(activePopup.staffId, activePopup.day, null, activePopup.type); setActivePopup(null); }}
+                        onClick={() => {
+                          handleUpdateCell(activePopup.staffId, activePopup.day, null, activePopup.type);
+                          if (appUser.role !== 'admin') setActivePopup(null);
+                        }}
                         className={`h-12 md:h-9 text-xs text-red-500 border border-red-200 bg-red-50 rounded hover:bg-red-100 flex items-center justify-center font-bold transition ${
                           popupFocusedOptionKey === '__CLEAR__' ? 'ring-2 ring-blue-600 ring-offset-1' : ''
                         }`}
@@ -17599,7 +18027,7 @@ ${messageText}`;
                               (appUser.role === 'staff' || useProxy) && activePopup.type === 'shift' ? popupReasonText : undefined,
                               { asStaffProxy: useProxy }
                             );
-                            setActivePopup(null);
+                            if (appUser.role !== 'admin') setActivePopup(null);
                           }}
                           className={`h-12 md:h-9 w-full rounded flex items-center justify-center font-bold text-xs border transition ${
                             isMeLockedShiftOption
@@ -17619,10 +18047,17 @@ ${messageText}`;
                               ? `${shift.label}（ME班（オペ班）のみ設定可能）`
                               : isRestrictedShiftOption
                                 ? `${shift.label}（制限・除外対象 / コード: ${kbdHintCode}）`
-                                : `${shift.label}（コード: ${kbdHintCode}）`
+                                : shift.hideLabelOnGrid
+                                  ? `${shift.label}（表・印刷では空欄風表示 / コード: ${kbdHintCode}）`
+                                  : `${shift.label}（コード: ${kbdHintCode}）`
                           }
                         >
-                          {shift.label}
+                          <span className="inline-flex flex-col items-center leading-tight">
+                            <span>{shift.label}</span>
+                            {shift.hideLabelOnGrid && (
+                              <span className="text-[8px] font-normal text-gray-400 leading-none">空欄風</span>
+                            )}
+                          </span>
                         </button>
                       );
                     })}
@@ -17677,15 +18112,30 @@ ${messageText}`;
             };
           }).reverse();
 
+          const activeTab = isMasterAdmin ? historyModalTab : 'undo';
           return (
             <div className="absolute inset-0 bg-black/50 z-[115] flex items-center justify-center p-4" onClick={() => setShowUndoHistoryModal(false)}>
-              <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[82vh] border border-gray-200" onClick={e => e.stopPropagation()}>
-                <div className="px-4 py-3 bg-gradient-to-r from-indigo-600 to-slate-800 text-white flex items-center justify-between shrink-0">
+              <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[84vh] border border-gray-200" onClick={e => e.stopPropagation()}>
+                <div className={`px-4 py-3 text-white flex items-center justify-between shrink-0 ${
+                  activeTab === 'backup'
+                    ? 'bg-gradient-to-r from-emerald-600 to-teal-800'
+                    : 'bg-gradient-to-r from-indigo-600 to-slate-800'
+                }`}>
                   <div className="flex items-center gap-2">
-                    <Clock size={18} className="text-indigo-200" />
+                    {activeTab === 'backup' ? (
+                      <Save size={18} className="text-emerald-200" />
+                    ) : (
+                      <Clock size={18} className="text-indigo-200" />
+                    )}
                     <div>
-                      <h3 className="text-sm font-bold leading-tight">変更履歴（{year}年{month}月）</h3>
-                      <p className="text-[11px] text-indigo-100">誰の何日を変更したかを確認し、クリックでその時点の状態に移行できます</p>
+                      <h3 className="text-sm font-bold leading-tight">
+                        {activeTab === 'backup' ? `手動セーブ・復元（${year}年${month}月）` : `変更履歴（${year}年${month}月）`}
+                      </h3>
+                      <p className="text-[11px] text-white/85">
+                        {activeTab === 'backup'
+                          ? '当月のシフト状態をクラウドに名前付き保存し、いつでも復元できます（最大15件）'
+                          : '誰の何日を変更したかを確認し、クリックでその時点の状態に移行できます'}
+                      </p>
                     </div>
                   </div>
                   <button
@@ -17698,6 +18148,140 @@ ${messageText}`;
                   </button>
                 </div>
 
+                {isMasterAdmin && (
+                  <div className="px-4 pt-2 bg-slate-50 border-b border-gray-200 flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryModalTab('undo')}
+                      className={`px-3 py-1.5 text-xs font-bold border-b-2 transition flex items-center gap-1.5 ${
+                        activeTab === 'undo'
+                          ? 'border-indigo-600 text-indigo-700 bg-white rounded-t-md'
+                          : 'border-transparent text-gray-500 hover:text-gray-700'
+                      }`}
+                    >
+                      <Clock size={13} />
+                      <span>編集履歴</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700 text-[10px]">
+                        {totalSteps}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryModalTab('backup')}
+                      className={`px-3 py-1.5 text-xs font-bold border-b-2 transition flex items-center gap-1.5 ${
+                        activeTab === 'backup'
+                          ? 'border-emerald-600 text-emerald-700 bg-white rounded-t-md'
+                          : 'border-transparent text-gray-500 hover:text-gray-700'
+                      }`}
+                    >
+                      <Save size={13} />
+                      <span>手動セーブ（復元ポイント）</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[10px]">
+                        {scheduleBackups.length}/15
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {activeTab === 'backup' ? (
+                  <>
+                    <div className="p-3 bg-emerald-50/50 border-b border-emerald-200/80 space-y-2 shrink-0">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={backupNameInput}
+                          onChange={(e) => setBackupNameInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              handleCreateScheduleBackup();
+                            }
+                          }}
+                          maxLength={60}
+                          placeholder="セーブ名（例：AI作成前、最終確認前 ※空欄で日時を自動入力）"
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSavingBackup || loadedScheduleId !== `schedule_${year}_${month}`}
+                          onClick={handleCreateScheduleBackup}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-300 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition shrink-0"
+                        >
+                          {isSavingBackup ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                          <span>今すぐセーブ</span>
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-emerald-900/80 leading-snug">
+                        ※シフト・タスク・個人希望・ベル・リーダー色・半日区分・木クリイベントをまとめてクラウド保存します（15件を超えると古いものから自動削除）。
+                      </p>
+                    </div>
+
+                    <div className="p-3 overflow-y-auto flex-1 space-y-2">
+                      {scheduleBackups.length === 0 ? (
+                        <div className="py-10 text-center text-gray-400 text-xs leading-relaxed">
+                          まだ {year}年{month}月 の手動セーブはありません。<br />
+                          AI自動作成や大きな編集の前に上の「今すぐセーブ」を押しておくと安心です。
+                        </div>
+                      ) : (
+                        scheduleBackups.map((bk, idx) => (
+                          <div
+                            key={bk.id || idx}
+                            className="p-2.5 rounded-lg border border-gray-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/20 transition flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                                  #{scheduleBackups.length - idx}
+                                </span>
+                                <span className="text-xs font-bold text-gray-800 truncate">{bk.name}</span>
+                              </div>
+                              <div className="mt-1 flex items-center gap-2 flex-wrap text-[10px] text-gray-500">
+                                <span className="font-mono">{bk.createdAtLabel}</span>
+                                {bk.savedByName && <span>保存者: {bk.savedByName}</span>}
+                                <span>シフト {bk.shiftCellCount ?? '-'}件 / タスク {bk.taskCellCount ?? '-'}件</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isRestoringBackup}
+                                onClick={() => handleRestoreScheduleBackup(bk)}
+                                className="px-2.5 py-1.5 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-800 text-[11px] font-bold flex items-center gap-1 transition"
+                              >
+                                <RotateCcw size={12} />
+                                <span>復元</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isRestoringBackup}
+                                onClick={() => handleDeleteScheduleBackup(bk)}
+                                className="p-1.5 rounded-md border border-red-200 bg-white hover:bg-red-50 disabled:opacity-40 text-red-500 transition"
+                                title="このセーブを削除"
+                                aria-label="このセーブを削除"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="px-4 py-2.5 bg-gray-50 border-t border-gray-200 flex items-center justify-between gap-2 shrink-0">
+                      <span className="text-[11px] text-gray-500 leading-snug">
+                        ※復元直前の状態は「編集履歴」に残るため、間違えて復元しても「1つ戻る」で元に戻せます。
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowUndoHistoryModal(false)}
+                        className="px-3.5 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-800 text-white text-xs font-bold transition shrink-0"
+                      >
+                        閉じる
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
                 <div className="px-4 py-2 bg-slate-50 border-b border-gray-200 flex items-center justify-between text-xs text-gray-600 shrink-0">
                   <span>
                     記録件数: <strong className="text-gray-900">{totalSteps}</strong> 件（最大50件保持）
@@ -17828,6 +18412,8 @@ ${messageText}`;
                     </button>
                   </div>
                 </div>
+                  </>
+                )}
               </div>
             </div>
           );
@@ -18308,7 +18894,48 @@ ${messageText}`;
                   {activeSettingsTab === 'shift' && (
                     <div className="flex h-full gap-4">
                       <div className="w-2/5 border-r pr-4 overflow-y-auto">
-                        <button onClick={handleAddNewShift} className="w-full mb-2.5 py-2 bg-blue-100 text-blue-700 font-bold rounded text-xs flex items-center justify-center gap-1 hover:bg-blue-200"><Plus size={12}/> 新規シフト</button>
+                        <button onClick={handleAddNewShift} className="w-full mb-2 py-2 bg-blue-100 text-blue-700 font-bold rounded text-xs flex items-center justify-center gap-1 hover:bg-blue-200"><Plus size={12}/> 新規シフト</button>
+                        {!Object.values(shiftDefs).some((s) => isHolidayOffShiftDef(s)) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const offCatId =
+                                Object.values(categoryDefs).find((c) => resolveCategoryKind(c) === 'off')?.id || 'off';
+                              const candidateCode = !shiftDefs.HOL ? 'HOL' : !shiftDefs.SHUKU ? 'SHUKU' : `HOL${Object.keys(shiftDefs).length + 1}`;
+                              const maxOrder = Math.max(0, ...Object.values(shiftDefs).map((s) => s.order || 0));
+                              const created = {
+                                code: candidateCode,
+                                label: '祝休',
+                                color: 'bg-transparent',
+                                text: 'text-gray-400',
+                                startTime: '',
+                                endTime: '',
+                                overtime: 0,
+                                time: 'Off',
+                                category: offCatId,
+                                type: 'shift',
+                                offSubType: 'holiday_off',
+                                hideLabelOnGrid: true,
+                                paidLeaveDays: 0,
+                                furikyuUseDays: 0,
+                                specialLeaveType: '',
+                                isHalfWorkShift: false,
+                                isRequestable: false,
+                                allowSunday: false,
+                                sundayFurikyuEarnDays: 0,
+                                order: maxOrder + 1,
+                              };
+                              const nextDefs = { ...shiftDefs, [candidateCode]: created };
+                              setShiftDefs(nextDefs);
+                              saveMasterData({ shiftDefs: nextDefs });
+                              setEditingShift({ ...created, originalCode: candidateCode });
+                            }}
+                            className="w-full mb-2.5 py-1.5 px-2 bg-amber-50 text-amber-800 border border-amber-300 font-bold rounded text-[11px] flex items-center justify-center gap-1 hover:bg-amber-100 transition"
+                            title="祝日・休診日に「未割当」扱いを防ぎつつ、表・印刷では空欄のまま表示する専用シフト「祝休」を作成します"
+                          >
+                            <Plus size={11} /> 祝日・休診休（空欄風）をワンクリック作成
+                          </button>
+                        )}
                         <p className="text-[10px] text-gray-500 mb-3 leading-snug bg-gray-50 border border-gray-200 rounded p-2">
                           右端の区分プルダウンを切り替えると即座に自動保存され、AI作成・検算ルールに反映されます。
                         </p>
@@ -18394,21 +19021,38 @@ ${messageText}`;
                                             <option value="work_req">出勤希望</option>
                                           </select>
                                         ) : catKind === 'off' ? (
-                                          isPaidLeaveShiftDef(sItem, categoryDefs) ? (
-                                            <span
-                                              className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-300 text-[10px] font-bold"
-                                              title="指定休（週1日の空欄公休）とは別枠の休暇：正職員は同じ週の別日に空欄の指定休も1日残し、パート職員は週契約日数から差し引きます"
-                                            >
-                                              別枠休暇
-                                            </span>
-                                          ) : (
-                                            <span
-                                              className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold"
-                                              title="その週の指定休（週休1日分）として扱い、残り5日間はAIが出勤配置します"
-                                            >
-                                              指定休枠
-                                            </span>
-                                          )
+                                          <div className="flex items-center gap-1">
+                                            {sItem.hideLabelOnGrid && (
+                                              <span
+                                                className="px-1 py-0.5 rounded bg-gray-100 text-gray-500 border border-gray-300 text-[9px] font-bold"
+                                                title="表・個人カレンダー・印刷・Excel出力では文字を非表示（空欄風）にします"
+                                              >
+                                                空欄風
+                                              </span>
+                                            )}
+                                            {isHolidayOffShiftDef(sItem) ? (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold"
+                                                title="祝日・休診休：年間休暇管理簿の「祝日・振休」へ1日計上し、正職員の週1指定休とは別枠、パートの週契約日数からは差し引きません"
+                                              >
+                                                祝日休
+                                              </span>
+                                            ) : isPaidLeaveShiftDef(sItem, categoryDefs) ? (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-300 text-[10px] font-bold"
+                                                title="指定休（週1日の空欄公休）とは別枠の休暇：正職員は同じ週の別日に空欄の指定休も1日残し、パート職員は週契約日数から差し引きます"
+                                              >
+                                                別枠休暇
+                                              </span>
+                                            ) : (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold"
+                                                title="その週の指定休（週休1日分）として扱い、残り5日間はAIが出勤配置します"
+                                              >
+                                                指定休枠
+                                              </span>
+                                            )}
+                                          </div>
                                         ) : catKind === 'me' ? (
                                           <span
                                             className="px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold"
@@ -18617,15 +19261,69 @@ ${messageText}`;
                               )}
 
                               {editEffType === 'shift' && editCatKind === 'off' && (
-                                isPaidLeaveShiftDef({ ...editingShift, type: editEffType }, categoryDefs) ? (
-                                  <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/40 text-[11px] text-emerald-900 leading-relaxed">
-                                    <strong>※別枠休暇（年休・振休・特休・リフレ等）：</strong>下の休暇カウント設定に基づき、週1日の指定休（空欄公休）とは<strong>別枠の休暇</strong>として扱われます。正職員は同じ週の別日に空欄の指定休も1日確保（週4日出勤）され、パート職員は週契約出勤日数から差し引かれます。
+                                <div className="space-y-2">
+                                  {editingShift.offSubType === 'holiday_off' ? (
+                                    <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/50 text-[11px] text-amber-950 leading-relaxed">
+                                      <strong>※祝日・休診休（空欄風シフト対応）：</strong>年間休暇管理簿の「祝日・振休」欄に1日計上され、AI作成・検算では割当済みの休みとして保護されます。正職員は同週に別日の指定休1日が確保され、パート職員の週契約出勤日数からは差し引かれません。
+                                    </div>
+                                  ) : isPaidLeaveShiftDef({ ...editingShift, type: editEffType }, categoryDefs) ? (
+                                    <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/40 text-[11px] text-emerald-900 leading-relaxed">
+                                      <strong>※別枠休暇（年休・振休・特休・リフレ等）：</strong>下の休暇カウント設定に基づき、週1日の指定休（空欄公休）とは<strong>別枠の休暇</strong>として扱われます。正職員は同じ週の別日に空欄の指定休も1日確保（週4日出勤）され、パート職員は週契約出勤日数から差し引かれます。
+                                    </div>
+                                  ) : (
+                                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] text-slate-800 leading-relaxed">
+                                      <strong>※指定休枠（週休1日分として充当）：</strong>このシフトが1日入っている週は、その週の指定休1日分として扱われ、残り5日間はAIが出勤シフトを割り当てます。
+                                    </div>
+                                  )}
+                                  <div className="grid grid-cols-1 gap-1.5">
+                                    <label className="flex items-start gap-2 cursor-pointer text-xs bg-white p-2 rounded border border-amber-200">
+                                      <input
+                                        type="checkbox"
+                                        checked={editingShift.offSubType === 'holiday_off'}
+                                        onChange={(e) => {
+                                          const checked = e.target.checked;
+                                          setEditingShift({
+                                            ...editingShift,
+                                            offSubType: checked ? 'holiday_off' : 'regular_off',
+                                            ...(checked
+                                              ? {
+                                                  paidLeaveDays: 0,
+                                                  furikyuUseDays: 0,
+                                                  specialLeaveType: '',
+                                                }
+                                              : {}),
+                                          });
+                                        }}
+                                        className="mt-0.5 rounded text-amber-600"
+                                      />
+                                      <span className="leading-snug">
+                                        <strong className="text-amber-900">祝日・休診休として集計（年間休暇管理簿の「祝日・振休」に1日計上）</strong>
+                                        <span className="block text-[10px] text-gray-500 mt-0.5">
+                                          ONにすると施設別「未割当」から外れ「休み・公出」枠に収まり、AI・検算でも保護されます。
+                                        </span>
+                                      </span>
+                                    </label>
+                                    <label className="flex items-start gap-2 cursor-pointer text-xs bg-white p-2 rounded border border-gray-200">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(editingShift.hideLabelOnGrid)}
+                                        onChange={(e) =>
+                                          setEditingShift({
+                                            ...editingShift,
+                                            hideLabelOnGrid: e.target.checked,
+                                          })
+                                        }
+                                        className="mt-0.5 rounded text-slate-600"
+                                      />
+                                      <span className="leading-snug">
+                                        <strong className="text-gray-800">表・個人カレンダー・印刷・Excel出力では文字を非表示にする（空欄風表示）</strong>
+                                        <span className="block text-[10px] text-gray-500 mt-0.5">
+                                          選択ポップアップでは表示名が見え、シフト表・個人画面・印刷・Excel上は空欄と同じ見た目になります。
+                                        </span>
+                                      </span>
+                                    </label>
                                   </div>
-                                ) : (
-                                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] text-slate-800 leading-relaxed">
-                                    <strong>※指定休枠（週休1日分として充当）：</strong>このシフトが1日入っている週は、その週の指定休1日分として扱われ、残り5日間はAIが出勤シフトを割り当てます。
-                                  </div>
-                                )
+                                </div>
                               )}
 
                               {editEffType === 'shift' && editCatKind === 'req' && (() => {
@@ -22946,6 +23644,122 @@ ${messageText}`;
       onUpdateMealSettings={handleUpdateMealSettings}
       onNotify={(msg) => showHeaderNotice(msg, 'success')}
     />
+    {showPersonalNoteModal && (
+      <div
+        className="fixed inset-0 z-[9995] bg-black/50 flex items-center justify-center p-3 print:hidden"
+        onClick={() => !isSavingPersonalNote && setShowPersonalNoteModal(false)}
+      >
+        <div
+          className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden border border-blue-200"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-4 py-3 bg-blue-50 border-b border-blue-100 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <MessageSquare size={18} className="text-blue-600 fill-blue-100" />
+              <div>
+                <h3 className="text-sm font-bold text-blue-900">個人要望の入力</h3>
+                <p className="text-[10px] text-blue-700">毎月のシフト作成時に管理画面で参照されます（通年保存）</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isSavingPersonalNote}
+              onClick={() => setShowPersonalNoteModal(false)}
+              className="p-1 text-gray-500 hover:bg-blue-100 rounded-md transition"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="p-4 space-y-3">
+            <textarea
+              value={personalNoteDraft}
+              onChange={(e) => setPersonalNoteDraft(e.target.value)}
+              rows={5}
+              maxLength={500}
+              placeholder="例：水曜日は子どものお迎えのため早番希望、連勤は4日まで希望 など"
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <div className="flex items-center justify-between text-[11px] text-gray-500">
+              <span>※管理者の職員設定「希望要項・契約内容」と連動します</span>
+              <span>{personalNoteDraft.length}/500</span>
+            </div>
+          </div>
+          <div className="px-4 py-3 bg-gray-50 border-t flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={isSavingPersonalNote}
+              onClick={() => setShowPersonalNoteModal(false)}
+              className="px-3.5 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs font-bold hover:bg-gray-100 transition"
+            >
+              キャンセル
+            </button>
+            <button
+              type="button"
+              disabled={isSavingPersonalNote}
+              onClick={handleSavePersonalRequestNote}
+              className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+            >
+              {isSavingPersonalNote ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              保存
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    {viewingRequestNoteStaff && (
+      <div
+        className="fixed inset-0 z-[9996] bg-black/45 flex items-center justify-center p-3 print:hidden"
+        onClick={() => setViewingRequestNoteStaff(null)}
+      >
+        <div
+          className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden border border-indigo-200"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-4 py-3 bg-indigo-50 border-b border-indigo-100 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <MessageSquare size={17} className="text-indigo-600 fill-indigo-100" />
+              <h3 className="text-sm font-bold text-indigo-900">
+                {viewingRequestNoteStaff.name} さんの個人要望・契約内容
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setViewingRequestNoteStaff(null)}
+              className="p-1 text-gray-500 hover:bg-indigo-100 rounded-md transition"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="p-4">
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-sm text-gray-800 whitespace-pre-wrap leading-relaxed max-h-[55vh] overflow-y-auto">
+              {viewingRequestNoteStaff.requestNote || '（記載なし）'}
+            </div>
+          </div>
+          <div className="px-4 py-2.5 bg-gray-50 border-t flex items-center justify-between gap-2">
+            {isMasterAdmin ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = viewingRequestNoteStaff;
+                  setViewingRequestNoteStaff(null);
+                  handleEditStaff(target);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center gap-1 transition"
+              >
+                <Edit2 size={12} /> 職員設定で編集
+              </button>
+            ) : <span />}
+            <button
+              type="button"
+              onClick={() => setViewingRequestNoteStaff(null)}
+              className="px-4 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-800 text-white text-xs font-bold transition"
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     {excelMenuAnchor && (
       <div
         className="fixed z-[9998] print:hidden w-[236px] bg-white rounded-lg shadow-xl border border-gray-200 py-1.5"

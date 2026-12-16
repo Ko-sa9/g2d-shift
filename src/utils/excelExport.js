@@ -160,6 +160,9 @@ export const resolveExportShiftCell = ({
     return { kind: 'empty', value: '' };
   }
   const def = shiftDefs[codeStr];
+  if (def && def.hideLabelOnGrid) {
+    return { kind: 'empty', value: '' };
+  }
   if (def && typeof isReqCategory === 'function' && isReqCategory(def.category)) {
     const labelStr = String(def.label || codeStr).trim();
     return { kind: 'req_label', value: labelStr };
