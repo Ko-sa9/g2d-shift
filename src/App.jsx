@@ -2546,6 +2546,9 @@ export default function WorkScheduleApp() {
   const [selectedDailyViewDay, setSelectedDailyViewDay] = useState(() => new Date().getDate());
   const dailyMeRowRef = useRef(null);
   const dailyScrollContainerRef = useRef(null);
+  const monthlyScrollContainerRef = useRef(null);
+  const monthlyScrollPosRef = useRef({ top: 0, left: 0 });
+  const dailyScrollPosRef = useRef({ top: 0, left: 0 });
   const [adminCountDisplayMode, setAdminCountDisplayMode] = useState('slot'); // 'slot' (<シフト表示別>) | 'facility' (<施設別>)
 
 // 設定モーダル内のタブ管理
@@ -12477,6 +12480,28 @@ ${messageText}`;
     }
   }, [appUser?.role, appUser?.id, viewMode, overallSubViewMode, selectedDailyViewDay, year, month, loadedScheduleId]);
 
+  // 全体勤務表（月間）および管理者の施設別表示へ戻ったときに前回の縦横スクロール位置を復元
+  useLayoutEffect(() => {
+    if (!appUser) return;
+    const isPersonal = viewMode === 'personal' && appUser.role === 'staff';
+    const isKikuriWeekly = appUser.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly';
+    if (isPersonal || isKikuriWeekly) return;
+
+    if (overallSubViewMode === 'monthly') {
+      const el = monthlyScrollContainerRef.current;
+      if (el) {
+        el.scrollTop = monthlyScrollPosRef.current.top;
+        el.scrollLeft = monthlyScrollPosRef.current.left;
+      }
+    } else if (overallSubViewMode === 'daily' && appUser.role === 'admin') {
+      const el = dailyScrollContainerRef.current;
+      if (el) {
+        el.scrollTop = dailyScrollPosRef.current.top;
+        el.scrollLeft = dailyScrollPosRef.current.left;
+      }
+    }
+  }, [appUser, viewMode, currentView, kikuriSubViewMode, overallSubViewMode]);
+
   const printStaffList = useMemo(() => {
     const team = TEAMS.find(t => t.id === printTeamFilter);
     if (team && team.role) {
@@ -16011,7 +16036,18 @@ ${messageText}`;
                           </div>
                         </div>
 
-                        <main ref={dailyScrollContainerRef} className="flex-1 overflow-auto bg-gray-100 px-2 sm:px-4 pb-4">
+                        <main
+                          ref={dailyScrollContainerRef}
+                          onScroll={(e) => {
+                            if (appUser.role === 'admin') {
+                              dailyScrollPosRef.current = {
+                                top: e.currentTarget.scrollTop,
+                                left: e.currentTarget.scrollLeft,
+                              };
+                            }
+                          }}
+                          className="flex-1 overflow-auto bg-gray-100 px-2 sm:px-4 pb-4"
+                        >
                           <div className="bg-white rounded-lg shadow border border-gray-200 p-2.5 sm:p-4 space-y-3 sm:space-y-4 w-full max-w-full overflow-x-hidden">
                             {/* セクション1: 管理者時は未割当確認＆変更案内を表示。個人カレンダーから見た際は「施設シフト以外の…」注意文章を削除し、該当者がいる場合のみ簡潔表示 */}
                         {appUser.role === 'admin' ? (
@@ -16332,7 +16368,16 @@ ${messageText}`;
                     );
                   })()
                 ) : (
-                  <main className="flex-1 overflow-auto bg-gray-100 relative px-2 sm:px-4 pb-4 pt-0">
+                  <main
+                    ref={monthlyScrollContainerRef}
+                    onScroll={(e) => {
+                      monthlyScrollPosRef.current = {
+                        top: e.currentTarget.scrollTop,
+                        left: e.currentTarget.scrollLeft,
+                      };
+                    }}
+                    className="flex-1 overflow-auto bg-gray-100 relative px-2 sm:px-4 pb-4 pt-0"
+                  >
                     <div className="inline-block min-w-full align-middle">
                       <div className="bg-transparent">
                 <table className="w-full border-separate border-spacing-0 select-none">
