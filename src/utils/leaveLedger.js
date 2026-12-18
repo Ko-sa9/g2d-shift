@@ -18,6 +18,24 @@ export const getFiscalYear = (year, month) => {
   return m >= 4 ? y : y - 1;
 };
 
+export const FISCAL_MONTH_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
+
+export const formatPartContractLabel = (staff) => {
+  if (!staff || staff.jobTitle !== 'パート') return null;
+  const minRaw = staff.contractWorkDaysMin;
+  const maxRaw = staff.contractWorkDaysMax;
+  const hasMin = minRaw !== undefined && minRaw !== null && minRaw !== '' && !isNaN(Number(minRaw));
+  const hasMax = maxRaw !== undefined && maxRaw !== null && maxRaw !== '' && !isNaN(Number(maxRaw));
+  if (!hasMin && !hasMax) return null;
+  const minVal = hasMin
+    ? Math.max(1, Math.min(6, Math.round(Number(minRaw))))
+    : Math.max(1, Math.min(6, Math.round(Number(maxRaw))));
+  const maxVal = hasMax
+    ? Math.max(minVal, Math.min(6, Math.round(Number(maxRaw))))
+    : minVal;
+  return minVal === maxVal ? `週${minVal}日` : `週${minVal}〜${maxVal}日`;
+};
+
 export const getFiscalYearMonths = (fiscalYear) => {
   const fy = Number(fiscalYear);
   const list = [];

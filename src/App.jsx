@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Search, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, ImageDown, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils, Eye, EyeOff } from 'lucide-react';
+import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Search, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, ImageDown, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils, Eye, EyeOff, ExternalLink } from 'lucide-react';
 import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport';
 import {
   PRINT_PAPER_PRESETS,
@@ -28,6 +28,7 @@ import {
 import { WheelTimeInput, WheelDurationInput } from './components/WheelTimePicker';
 import AnnualSundayBellModal from './components/AnnualSundayBellModal';
 import LeaveLedgerModal from './components/LeaveLedgerModal';
+import StaffLeaveLedgerCard from './components/StaffLeaveLedgerCard';
 import MealScheduleModal from './components/MealScheduleModal';
 import KikuriScheduleView, { KikuriPrintableSheet } from './components/KikuriScheduleView';
 import { buildMondayFirstWeeks, getKikuriDayMembers } from './utils/kikuriSchedule';
@@ -2493,6 +2494,9 @@ export default function WorkScheduleApp() {
   const [showAnnualBellModal, setShowAnnualBellModal] = useState(false);
   // 年間休暇管理簿モーダル用状態
   const [showLeaveLedgerModal, setShowLeaveLedgerModal] = useState(false);
+  const [leaveLedgerLaunchOpts, setLeaveLedgerLaunchOpts] = useState({ tab: 'list', staffId: '' });
+  const [staffModalMobileTab, setStaffModalMobileTab] = useState('profile'); // 'profile' | 'ledger'
+  const pendingLeaveCellJumpRef = useRef(null); // { year, month, day, staffId }
   // 職員食事表モーダル用状態・食事設定
   const [showMealScheduleModal, setShowMealScheduleModal] = useState(false);
   const [mealSettings, setMealSettings] = useState({ staffOrder: [], shiftMealRules: {} });
@@ -5262,6 +5266,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       requestNote: '',
     });
     setShowStaffShiftDetailRestriction(false);
+    setStaffModalMobileTab('profile');
     setShowStaffModal(true);
   };
 
@@ -5306,6 +5311,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
     setStaffModalValidationError('');
     setTargetStaff(initialDraft);
     setShowStaffShiftDetailRestriction(exShifts.length > 0);
+    setStaffModalMobileTab('profile');
     setShowStaffModal(true);
   };
 
@@ -11445,7 +11451,9 @@ ${messageText}`;
       const escStaff = staffId && typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(staffId)) : String(staffId || '');
       let el = null;
       if (staffId && targetDay) {
-        el = document.querySelector(`[data-kbd-cell="monthly"][data-staff-id="${escStaff}"][data-day="${targetDay}"][data-cell-type="shift"]`);
+        el =
+          document.querySelector(`[data-monthly-cell-staff="${escStaff}"][data-monthly-cell-day="${targetDay}"]`) ||
+          document.querySelector(`[data-kbd-cell="monthly"][data-staff-id="${escStaff}"][data-day="${targetDay}"][data-cell-type="shift"]`);
       }
       if (!el && targetDay) {
         el = document.querySelector(`[data-monthly-day-header="${targetDay}"]`);
@@ -11457,6 +11465,47 @@ ${messageText}`;
         el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
       }
     }, 30);
+  };
+
+  const handleJumpFromValidationRef = useRef(handleJumpFromValidation);
+  handleJumpFromValidationRef.current = handleJumpFromValidation;
+
+  // 別月ジャンプ後のデータ読込完了を待って対象職員・対象セルへスクロール＆ハイライト
+  useEffect(() => {
+    const pending = pendingLeaveCellJumpRef.current;
+    if (!pending) return;
+    if (year !== pending.year || month !== pending.month) return;
+    if (loadedScheduleId !== `schedule_${year}_${month}`) return;
+    pendingLeaveCellJumpRef.current = null;
+    const rafId = requestAnimationFrame(() => {
+      handleJumpFromValidationRef.current({
+        day: pending.day,
+        staffId: pending.staffId,
+      });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [year, month, loadedScheduleId]);
+
+  const handleJumpToShiftCellFromLedger = ({ year: targetY, month: targetM, day: targetD, staffId, staffName }) => {
+    const resolvedDay = targetD ? Number(targetD) : 1;
+    if (showStaffModal) closeStaffModal();
+    setShowLeaveLedgerModal(false);
+    if (showSettingsModal) closeSettingsModal();
+    setActivePopup(null);
+    if (targetY === year && targetM === month && loadedScheduleId === `schedule_${year}_${month}`) {
+      handleJumpFromValidation({ day: resolvedDay, staffId: staffId || null });
+    } else {
+      pendingLeaveCellJumpRef.current = {
+        year: targetY,
+        month: targetM,
+        day: resolvedDay,
+        staffId: staffId || null,
+      };
+      navigateToYearMonth(targetY, targetM, resolvedDay);
+    }
+    showHeaderNotice(
+      `${targetY}年${targetM}月${targetD ? `${targetD}日` : ''}${staffName ? `（${staffName}）` : ''} のシフト表へ移動しました`
+    );
   };
 
   const handleOpenValidationModal = () => {
@@ -14945,7 +14994,11 @@ ${messageText}`;
                </button>
                <button
                  type="button"
-                 onClick={() => { hideHeaderTooltip(); setShowLeaveLedgerModal(true); }}
+                 onClick={() => {
+                   hideHeaderTooltip();
+                   setLeaveLedgerLaunchOpts({ tab: 'list', staffId: '' });
+                   setShowLeaveLedgerModal(true);
+                 }}
                  onMouseEnter={(e) => showHeaderTooltip(e, `${activeFiscalYear}年度 年間休暇管理簿（年休付与・残数・A4印刷）`)}
                  onMouseLeave={hideHeaderTooltip}
                  onFocus={(e) => showHeaderTooltip(e, `${activeFiscalYear}年度 年間休暇管理簿（年休付与・残数・A4印刷）`)}
@@ -17255,8 +17308,19 @@ ${messageText}`;
                             }
                             const taskTooltip = taskTooltips.join('\n');
 
+                            const isJumpTargetCell =
+                              validationJumpHighlight?.staffId === staff.id &&
+                              validationJumpHighlight?.day === day;
+
                             return (
-                              <td key={day} className={`border-b border-r text-center p-0 ${useAdminTallRow ? 'h-[58px]' : 'h-11'} relative ${cellBg}`}>
+                              <td
+                                key={day}
+                                data-monthly-cell-staff={staff.id}
+                                data-monthly-cell-day={day}
+                                className={`border-b border-r text-center p-0 ${useAdminTallRow ? 'h-[58px]' : 'h-11'} relative ${cellBg} ${
+                                  isJumpTargetCell ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/75 z-20' : ''
+                                }`}
+                              >
                                 <div className="w-full h-full flex flex-col">
                                   {/* シフト表示部分(上段)：管理者表示は全行を希望変更バッジ表示時の高さに固定 */}
                                   <div
@@ -21617,10 +21681,23 @@ ${messageText}`;
         )}
 
         {/* スタッフ詳細（サブモーダル） (z-index 110) */}
-        {showStaffModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[110] flex items-center justify-center p-4" {...createSafeBackdropProps(closeStaffModal)}>
-            <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden" onClick={e => e.stopPropagation()}>
-              <div className="p-4 border-b flex justify-between items-center gap-2 bg-gray-50">
+        {showStaffModal && isMasterAdmin && (() => {
+          const existingStaffObj = targetStaff?.id ? staffList.find(s => s.id === targetStaff.id) : null;
+          const isExistingStaffModal = Boolean(existingStaffObj);
+          const modalStaffObj = isExistingStaffModal ? { ...existingStaffObj, ...targetStaff } : targetStaff;
+          return (
+          <div className="absolute inset-0 bg-black/50 z-[110] flex items-center justify-center p-2 sm:p-4" {...createSafeBackdropProps(closeStaffModal)}>
+            <div
+              className={`bg-white rounded-xl shadow-2xl w-full max-h-[90vh] flex flex-col overflow-hidden ${
+                isExistingStaffModal
+                  ? staffModalMobileTab === 'ledger'
+                    ? 'max-w-3xl lg:max-w-[1260px]'
+                    : 'max-w-md lg:max-w-[1260px]'
+                  : 'max-w-md'
+              }`}
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b flex justify-between items-center gap-2 bg-gray-50 shrink-0">
                 <h3 className="font-bold text-gray-800 flex items-center gap-2 min-w-0">
                   <User size={18} className="shrink-0" />
                   <span className="shrink-0">職員情報</span>
@@ -21631,9 +21708,46 @@ ${messageText}`;
                     </span>
                   )}
                 </h3>
-                <button onClick={closeStaffModal} className="shrink-0"><X size={20} className="text-gray-400"/></button>
+                <button type="button" onClick={closeStaffModal} className="shrink-0 p-1 rounded hover:bg-gray-200/70 transition"><X size={20} className="text-gray-400"/></button>
               </div>
-              <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+              {isExistingStaffModal && (
+                <div className="lg:hidden px-3 py-2 border-b bg-white flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setStaffModalMobileTab('profile')}
+                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      staffModalMobileTab === 'profile'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                    }`}
+                  >
+                    <User size={14} />
+                    <span>職員情報</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStaffModalMobileTab('ledger')}
+                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      staffModalMobileTab === 'ledger'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                    }`}
+                  >
+                    <BookOpen size={14} />
+                    <span>個人台帳（{activeFiscalYear}年度）</span>
+                  </button>
+                </div>
+              )}
+              <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+                <div
+                  className={
+                    isExistingStaffModal
+                      ? `lg:w-[400px] xl:w-[420px] shrink-0 lg:border-r border-gray-200 p-5 space-y-4 overflow-y-auto ${
+                          staffModalMobileTab === 'profile' ? 'block' : 'hidden lg:block'
+                        }`
+                      : 'p-6 space-y-4 overflow-y-auto flex-1'
+                  }
+                >
                 <div className="grid grid-cols-2 gap-3">
                   <div><label className="block text-xs font-bold text-gray-500 mb-1">ログインID <span className="text-red-500">*</span></label><input type="text" className="w-full border p-2 rounded text-sm" value={targetStaff.loginId || ''} onChange={e => setTargetStaff({...targetStaff, loginId: e.target.value})} /></div>
                   <div><label className="block text-xs font-bold text-gray-500 mb-1">役職</label><select className="w-full border p-2 rounded text-sm" value={targetStaff.jobTitle || '一般'} onChange={e => setTargetStaff({...targetStaff, jobTitle: e.target.value})}>{JOB_TITLES.map(t => <option key={t} value={t}>{t}</option>)}</select></div>
@@ -22056,10 +22170,62 @@ ${messageText}`;
                   </div>
                 )}
                 {targetStaff.id && <button onClick={() => { removeStaff(targetStaff.id); setShowStaffModal(false); }} className="w-full py-2 text-red-500 text-xs hover:underline">この職員を削除</button>}
+                </div>
+                {isExistingStaffModal && (
+                  <div
+                    className={`flex-1 min-w-0 bg-slate-50/70 flex-col overflow-hidden ${
+                      staffModalMobileTab === 'ledger' ? 'flex' : 'hidden lg:flex'
+                    }`}
+                  >
+                    <div className="px-4 py-2.5 bg-white border-b border-gray-200 flex items-center justify-between gap-2 shrink-0 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <BookOpen size={15} className="text-indigo-600 shrink-0" />
+                        <span className="text-xs sm:text-sm font-bold text-gray-800">
+                          {activeFiscalYear}年度 個人休暇台帳
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold">
+                          表示中: {year}年{month}月
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const sid = targetStaff.id;
+                          closeStaffModal();
+                          if (showSettingsModal) closeSettingsModal();
+                          setLeaveLedgerLaunchOpts({ tab: 'sheet', staffId: sid });
+                          setShowLeaveLedgerModal(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition shadow-2xs"
+                        title="年間休暇管理簿でこの職員の個人台帳を開きます（付与日数・枠編集や他年度確認）"
+                      >
+                        <span>年間休暇管理簿で開く</span>
+                        <ExternalLink size={12} />
+                      </button>
+                    </div>
+                    <div className="flex-1 overflow-auto p-3 sm:p-4">
+                      <div className="space-y-2 min-w-[540px]">
+                        <StaffLeaveLedgerCard
+                          staff={modalStaffObj}
+                          summary={fiscalYearLeaveSummary}
+                          fiscalYear={activeFiscalYear}
+                          compact={true}
+                          highlightYear={year}
+                          highlightMonth={month}
+                          onJumpToDate={handleJumpToShiftCellFromLedger}
+                        />
+                        <p className="text-[11px] text-gray-500 text-center">
+                          ※日付（または月数字）をクリックすると対象月のシフト表セルへ移動します。付与日数・特別休暇枠の編集や他年度の確認は「年間休暇管理簿で開く」から行えます。
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* パスワード変更モーダル（職員用含む） (z-index 120) */}
         {showPasswordChangeModal && (
@@ -24356,6 +24522,10 @@ ${messageText}`;
       isOpen={showLeaveLedgerModal}
       onClose={() => setShowLeaveLedgerModal(false)}
       initialFiscalYear={activeFiscalYear}
+      initialTab={leaveLedgerLaunchOpts.tab}
+      initialStaffId={leaveLedgerLaunchOpts.staffId}
+      highlightYear={year}
+      highlightMonth={month}
       staffList={staffList}
       shiftDefs={shiftDefs}
       categoryDefs={categoryDefs}
@@ -24367,13 +24537,7 @@ ${messageText}`;
       db={db}
       appId={appId}
       isEditable={isMasterAdmin}
-      onJumpToDate={({ year: targetY, month: targetM, day: targetD, staffName }) => {
-        navigateToYearMonth(targetY, targetM, targetD ?? 1);
-        setShowLeaveLedgerModal(false);
-        showHeaderNotice(
-          `${targetY}年${targetM}月${targetD ? `${targetD}日` : ''}${staffName ? `（${staffName}）` : ''} のシフト表へ移動しました`
-        );
-      }}
+      onJumpToDate={handleJumpToShiftCellFromLedger}
     />
     <MealScheduleModal
       isOpen={showMealScheduleModal}
