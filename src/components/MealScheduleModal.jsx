@@ -81,7 +81,6 @@ const MealScheduleModal = ({
   currentYear,
   currentMonth,
   currentShiftData = {},
-  deadlineDay = null,
   staffList = [],
   shiftDefs = {},
   categoryDefs = {},
@@ -168,22 +167,8 @@ const MealScheduleModal = ({
       (snap) => {
         if (cancelled) return;
         const data = snap.exists() ? snap.data() : null;
-        // 一般職員が今月以降の「締切後かつ未確定」月を食事表で開いた場合は、作成中シフトが漏れないよう空にする
-        let maskRemoteShifts = false;
-        if (appUser?.role === 'staff' && !data?.isFinalized) {
-          const now = new Date();
-          const curYm = now.getFullYear() * 12 + (now.getMonth() + 1);
-          const targetYm = viewYear * 12 + viewMonth;
-          const dlDay = parseInt(deadlineDay, 10);
-          if (targetYm >= curYm && dlDay && !isNaN(dlDay)) {
-            const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-            const dlDate = new Date(viewYear, viewMonth - 2, dlDay);
-            const dlStr = `${dlDate.getFullYear()}-${String(dlDate.getMonth() + 1).padStart(2, '0')}-${String(dlDate.getDate()).padStart(2, '0')}`;
-            if (todayStr > dlStr) {
-              maskRemoteShifts = true;
-            }
-          }
-        }
+        // 一般職員が管理者の「非表示（作成中）」設定中の月を食事表で開いた場合は、作成中シフトが漏れないよう空にする
+        const maskRemoteShifts = Boolean(appUser?.role === 'staff' && !data?.isFinalized && data?.isDraftHidden);
         setRemoteShiftData(maskRemoteShifts ? {} : data?.shifts || {});
         setIsLoadingMonth(false);
       },
@@ -199,7 +184,7 @@ const MealScheduleModal = ({
       cancelled = true;
       unsub();
     };
-  }, [isOpen, db, appId, viewYear, viewMonth, isViewingCurrentMonth, appUser?.role, deadlineDay]);
+  }, [isOpen, db, appId, viewYear, viewMonth, isViewingCurrentMonth, appUser?.role]);
 
   // 当該月の食事手動上書きドキュメント（mealOrders/meal_YYYY_M）をリアルタイム購読
   useEffect(() => {

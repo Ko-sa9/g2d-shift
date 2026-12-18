@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
-import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Search, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, ImageDown, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils } from 'lucide-react';
+import { Save, Trash2, Plus, ChevronLeft, ChevronRight, Calculator, Sparkles, MessageSquare, X, Send, Loader2, Edit2, Check, RotateCcw, AlertTriangle, User, LogOut, Calendar as CalendarIcon, Lock, Users, Clock, Key, GripVertical, Settings, ShieldCheck, Search, Activity, Zap, Heart, Star, ListFilter, Eraser, Palette, ArrowUp, ArrowDown, ArrowLeftRight, ArrowRight, Bot, Database, HelpCircle, Wand2, Printer, ImageDown, Bell, FileSpreadsheet, ClipboardCopy, FileUp, BookOpen, Utensils, Eye, EyeOff } from 'lucide-react';
 import { buildShiftExcelXlsxBytes, buildShiftCodeTsv } from './utils/excelExport';
 import {
   PRINT_PAPER_PRESETS,
@@ -2425,6 +2425,8 @@ export default function WorkScheduleApp() {
   const [userInputs, setUserInputs] = useState({}); // ★追加：個人が入力した箇所を記憶するリスト
   const latestRemoteScheduleRef = useRef(null); // サーバー最新のスケジュールスナップショット（AI作成中やUndo時の個人入力保護用）
   const [isScheduleFinalized, setIsScheduleFinalized] = useState(false); // ★追加：当月シフトの確定（公開）フラグ
+  const [isDraftHidden, setIsDraftHidden] = useState(false); // 未確定月の一般職員向け作成中非表示フラグ
+  const [publishMenuAnchor, setPublishMenuAnchor] = useState(null);
   const [fiscalYearSchedulesById, setFiscalYearSchedulesById] = useState({}); // 年度横断（4月〜翌3月）スケジュールキャッシュ
   const [fiscalYearLedgerDoc, setFiscalYearLedgerDoc] = useState(null); // 当該年度の年休付与マスタ (leaveLedgers/fy_{fy})
 
@@ -2841,6 +2843,8 @@ export default function WorkScheduleApp() {
     setUserInputs({});
     setChangeRequests([]);
     setIsScheduleFinalized(false);
+    setIsDraftHidden(false);
+    setPublishMenuAnchor(null);
     setValidationDismissedKeys({});
     setPrevMonthShiftData({});
     setActivePopup(null);
@@ -2870,6 +2874,7 @@ export default function WorkScheduleApp() {
         setUserInputs(data.userInputs || {}); // ★追加: 保護リストを読み込む
         setChangeRequests(Array.isArray(data.changeRequests) ? data.changeRequests : []);
         setIsScheduleFinalized(Boolean(data.isFinalized));
+        setIsDraftHidden(Boolean(data.isDraftHidden && !data.isFinalized));
         setValidationDismissedKeys(
           data.validationDismissedKeys && typeof data.validationDismissedKeys === 'object'
             ? data.validationDismissedKeys
@@ -2885,6 +2890,7 @@ export default function WorkScheduleApp() {
         setUserInputs({});
         setChangeRequests([]);
         setIsScheduleFinalized(false);
+        setIsDraftHidden(false);
         setValidationDismissedKeys({});
       }
       updateLoadedScheduleId(scheduleId);
@@ -3165,16 +3171,24 @@ export default function WorkScheduleApp() {
     }
   };
 
-  // ★追加：当月シフトの確定（公開）ON/OFFを切り替え（確定済みの月は個人カレンダーの希望表示を非表示化）
-  const handleToggleScheduleFinalized = async () => {
+  // 当月シフトの公開状態（'visible'=表示(未確定) / 'hidden'=非表示(作成中) / 'finalized'=確定(完)）を切り替え
+  const schedulePublishState = isScheduleFinalized ? 'finalized' : isDraftHidden ? 'hidden' : 'visible';
+
+  const handleSetSchedulePublishState = async (nextState) => {
     if (!authUser || !isMasterAdmin) return;
     const scheduleId = `schedule_${year}_${month}`;
     if (loadedScheduleIdRef.current !== scheduleId) return;
-    const nextVal = !isScheduleFinalized;
-    setIsScheduleFinalized(nextVal);
+    const nextFinalized = nextState === 'finalized';
+    const nextDraftHidden = nextState === 'hidden';
+    setIsScheduleFinalized(nextFinalized);
+    setIsDraftHidden(nextDraftHidden);
+    setPublishMenuAnchor(null);
     const scheduleDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId);
     try {
-      await updateDoc(scheduleDocRef, { isFinalized: nextVal });
+      await updateDoc(scheduleDocRef, {
+        isFinalized: nextFinalized,
+        isDraftHidden: nextDraftHidden,
+      });
     } catch (e) {
       if (e.code === 'not-found') {
         await setDoc(scheduleDocRef, {
@@ -3184,12 +3198,39 @@ export default function WorkScheduleApp() {
           bells: bellData,
           leaders: leaderData,
           changeRequests,
-          isFinalized: nextVal,
+          isFinalized: nextFinalized,
+          isDraftHidden: nextDraftHidden,
         });
       } else {
-        console.error('Finalize toggle error:', e);
+        console.error('Publish state update error:', e);
       }
     }
+    const labelMap = {
+      visible: '表示（未確定）',
+      hidden: '非表示（作成中）',
+      finalized: '確定（完）',
+    };
+    showHeaderNotice(`${year}年${month}月を「${labelMap[nextState] || nextState}」に切り替えました`);
+  };
+
+  const handleTogglePublishMenu = (e) => {
+    e.stopPropagation();
+    hideHeaderTooltip();
+    setActivePopup(null);
+    setExcelMenuAnchor(null);
+    if (publishMenuAnchor) {
+      setPublishMenuAnchor(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuWidth = 264;
+    const left = typeof window !== 'undefined'
+      ? Math.min(Math.max(rect.right - menuWidth, 8), window.innerWidth - menuWidth - 8)
+      : rect.left;
+    setPublishMenuAnchor({
+      left,
+      top: rect.bottom + 6,
+    });
   };
 
   // ★修正: 変更したいデータだけを指定して安全に更新する仕組みに変更
@@ -3318,16 +3359,12 @@ export default function WorkScheduleApp() {
     return false;
   }, [year, month, adminSettings.deadlineDay]);
 
-  // #7: 一般職員ログイン時、今月以降の「希望締切後かつシフト未確定（完OFF）」の月は作成中シフト・タスク・ベルを非表示＆他画面ロック
+  // #7: 一般職員ログイン時、管理者が手動で「非表示（作成中）」に設定した月のみ作成中シフト・タスク・ベルを非表示＆他画面ロック
   const isStaffDraftMaskActive = useMemo(() => {
     if (!appUser || appUser.role !== 'staff') return false;
     if (isScheduleFinalized) return false;
-    if (!isAfterDeadlineForCurrentMonth) return false;
-    const now = new Date();
-    const curYm = now.getFullYear() * 12 + (now.getMonth() + 1);
-    const targetYm = year * 12 + month;
-    return targetYm >= curYm;
-  }, [appUser, isScheduleFinalized, isAfterDeadlineForCurrentMonth, year, month]);
+    return Boolean(isDraftHidden);
+  }, [appUser, isScheduleFinalized, isDraftHidden]);
 
   // カテゴリ3(B案): スタッフ用の勤務変更・交換申請モーダルを開く初期化ヘルパー
   const openStaffChangeRequestModal = (initialDay = 1, defaultMode = 'swap') => {
@@ -12557,6 +12594,8 @@ ${messageText}`;
     setPrevMonthShiftData({});
     setChangeLogs([]);
     setChangeRequests([]);
+    setIsDraftHidden(false);
+    setPublishMenuAnchor(null);
     setValidationDismissedKeys({});
     setMonth(nm);
     setYear(ny);
@@ -13041,6 +13080,7 @@ ${messageText}`;
     e.stopPropagation();
     hideHeaderTooltip();
     setActivePopup(null);
+    setPublishMenuAnchor(null);
     if (excelMenuAnchor) {
       setExcelMenuAnchor(null);
       return;
@@ -14565,6 +14605,7 @@ ${messageText}`;
           }
           setActivePopup(null);
           setExcelMenuAnchor(null);
+          setPublishMenuAnchor(null);
         }}
       >
         <header className="bg-white border-b border-gray-200 p-2 sm:px-4 sm:py-3 shadow-sm flex items-center justify-between sticky top-0 z-[60] gap-2 overflow-x-auto no-scrollbar">
@@ -14783,33 +14824,45 @@ ${messageText}`;
                </button>
                <button
                  type="button"
-                 onClick={() => { hideHeaderTooltip(); handleToggleScheduleFinalized(); }}
+                 onClick={handleTogglePublishMenu}
                  disabled={loadedScheduleId !== `schedule_${year}_${month}`}
                  onMouseEnter={(e) => showHeaderTooltip(
                    e,
-                   isScheduleFinalized
-                     ? `${year}年${month}月はシフト確定済（クリックで解除・一般職員の個人カレンダーで休み希望数と希望内容を非表示中）`
-                     : `${year}年${month}月のシフトを確定（ONにすると一般職員の個人カレンダーから休み希望数と希望内容を非表示）`
+                   schedulePublishState === 'finalized'
+                     ? `${year}年${month}月：確定（完）— クリックで表示 / 非表示 / 確定を切替`
+                     : schedulePublishState === 'hidden'
+                       ? `${year}年${month}月：非表示（作成中）— 一般職員は本人の希望のみ閲覧可（クリックで切替）`
+                       : `${year}年${month}月：表示（未確定）— クリックで表示 / 非表示 / 確定を切替`
                  )}
                  onMouseLeave={hideHeaderTooltip}
                  onFocus={(e) => showHeaderTooltip(
                    e,
-                   isScheduleFinalized
-                     ? `${year}年${month}月はシフト確定済（クリックで解除・一般職員の個人カレンダーで休み希望数と希望内容を非表示中）`
-                     : `${year}年${month}月のシフトを確定（ONにすると一般職員の個人カレンダーから休み希望数と希望内容を非表示）`
+                   schedulePublishState === 'finalized'
+                     ? `${year}年${month}月：確定（完）— クリックで表示 / 非表示 / 確定を切替`
+                     : schedulePublishState === 'hidden'
+                       ? `${year}年${month}月：非表示（作成中）— 一般職員は本人の希望のみ閲覧可（クリックで切替）`
+                       : `${year}年${month}月：表示（未確定）— クリックで表示 / 非表示 / 確定を切替`
                  )}
                  onBlur={hideHeaderTooltip}
-                 aria-label={isScheduleFinalized ? 'シフト確定済（解除）' : 'シフト確定'}
-                 aria-pressed={isScheduleFinalized}
+                 aria-label="公開状態・シフト確定の切替"
+                 aria-expanded={Boolean(publishMenuAnchor)}
                  className={`flex items-center justify-center h-9 px-2.5 gap-1 rounded transition font-bold border shadow-sm shrink-0 disabled:opacity-50 ${
-                   isScheduleFinalized
+                   schedulePublishState === 'finalized'
                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
-                     : 'bg-white hover:bg-emerald-50 text-gray-600 hover:text-emerald-700 border-gray-300'
-                 }`}
+                     : schedulePublishState === 'hidden'
+                       ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
+                       : 'bg-white hover:bg-emerald-50 text-gray-600 hover:text-emerald-700 border-gray-300'
+                 } ${publishMenuAnchor ? 'ring-2 ring-blue-300' : ''}`}
                >
-                 <Check size={15} className={isScheduleFinalized ? 'text-white' : 'text-gray-400'} />
+                 {schedulePublishState === 'finalized' ? (
+                   <Check size={15} className="text-white" />
+                 ) : schedulePublishState === 'hidden' ? (
+                   <EyeOff size={15} className="text-white" />
+                 ) : (
+                   <Eye size={15} className="text-gray-400" />
+                 )}
                  <span className="text-xs whitespace-nowrap">
-                   {isScheduleFinalized ? '完' : '未'}
+                   {schedulePublishState === 'finalized' ? '完' : schedulePublishState === 'hidden' ? '非' : '未'}
                  </span>
                </button>
              </>
@@ -15701,8 +15754,8 @@ ${messageText}`;
                         {year}年{month}月のシフトは作成中です
                       </h3>
                       <p className="text-xs text-gray-600 leading-relaxed">
-                        希望締切後〜管理者によるシフト確定（「完」）までの間、施設別・全体表の閲覧を制限しています。<br />
-                        確定後に公開されますのでしばらくお待ちください。<br />
+                        管理者がシフトを作成中のため、施設別・全体表の閲覧を制限しています。<br />
+                        公開または確定後に閲覧できるようになりますのでしばらくお待ちください。<br />
                         ※ご自身の提出済み希望は「個人カレンダー」から確認できます。
                       </p>
                       <div className="pt-1">
@@ -24301,7 +24354,6 @@ ${messageText}`;
       currentYear={year}
       currentMonth={month}
       currentShiftData={isStaffDraftMaskActive ? {} : shiftData}
-      deadlineDay={adminSettings.deadlineDay}
       staffList={staffList}
       shiftDefs={shiftDefs}
       categoryDefs={categoryDefs}
@@ -24429,6 +24481,77 @@ ${messageText}`;
             </button>
           </div>
         </div>
+      </div>
+    )}
+    {publishMenuAnchor && isMasterAdmin && (
+      <div
+        className="fixed z-[9998] print:hidden w-[264px] bg-white rounded-xl shadow-xl border border-gray-200 py-1.5"
+        style={{ left: `${publishMenuAnchor.left}px`, top: `${publishMenuAnchor.top}px` }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-3 py-1.5 text-[11px] font-bold text-gray-500 border-b border-gray-100">
+          {year}年{month}月の公開・確定ステータス
+        </div>
+        <button
+          type="button"
+          onClick={() => handleSetSchedulePublishState('visible')}
+          className={`w-full flex items-start gap-2.5 px-3 py-2 text-left transition ${
+            schedulePublishState === 'visible' ? 'bg-blue-50/80' : 'hover:bg-gray-50'
+          }`}
+        >
+          <Eye size={16} className={`mt-0.5 shrink-0 ${schedulePublishState === 'visible' ? 'text-blue-600' : 'text-gray-400'}`} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className={`text-xs font-bold ${schedulePublishState === 'visible' ? 'text-blue-800' : 'text-gray-800'}`}>
+                表示（未確定）
+              </span>
+              {schedulePublishState === 'visible' && <Check size={14} className="text-blue-600 shrink-0" />}
+            </div>
+            <div className="text-[10px] text-gray-500 leading-snug mt-0.5">
+              通常表示（希望入力・休み希望人数も表示）
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSetSchedulePublishState('hidden')}
+          className={`w-full flex items-start gap-2.5 px-3 py-2 text-left transition ${
+            schedulePublishState === 'hidden' ? 'bg-amber-50' : 'hover:bg-amber-50/50'
+          }`}
+        >
+          <EyeOff size={16} className={`mt-0.5 shrink-0 ${schedulePublishState === 'hidden' ? 'text-amber-600' : 'text-gray-400'}`} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className={`text-xs font-bold ${schedulePublishState === 'hidden' ? 'text-amber-900' : 'text-gray-800'}`}>
+                非表示（作成中）
+              </span>
+              {schedulePublishState === 'hidden' && <Check size={14} className="text-amber-600 shrink-0" />}
+            </div>
+            <div className="text-[10px] text-gray-500 leading-snug mt-0.5">
+              一般職員には本人の希望のみ表示し、作成中シフト・施設別・全体表・食事表反映を隠す
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSetSchedulePublishState('finalized')}
+          className={`w-full flex items-start gap-2.5 px-3 py-2 text-left transition ${
+            schedulePublishState === 'finalized' ? 'bg-emerald-50' : 'hover:bg-emerald-50/50'
+          }`}
+        >
+          <Check size={16} className={`mt-0.5 shrink-0 ${schedulePublishState === 'finalized' ? 'text-emerald-600' : 'text-gray-400'}`} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className={`text-xs font-bold ${schedulePublishState === 'finalized' ? 'text-emerald-800' : 'text-gray-800'}`}>
+                確定（完）
+              </span>
+              {schedulePublishState === 'finalized' && <Check size={14} className="text-emerald-600 shrink-0" />}
+            </div>
+            <div className="text-[10px] text-gray-500 leading-snug mt-0.5">
+              シフトを確定公開（休み希望数・希望マーク・全体バッジを非表示）
+            </div>
+          </div>
+        </button>
       </div>
     )}
     {excelMenuAnchor && (
