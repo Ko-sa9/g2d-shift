@@ -15357,9 +15357,9 @@ ${messageText}`;
                   <div className="px-3 sm:px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-start gap-2 text-[11px] sm:text-xs text-amber-900">
                     <Lock size={14} className="text-amber-600 shrink-0 mt-0.5" />
                     <div className="leading-snug">
-                      <strong>{year}年{month}月のシフトは現在作成中です（確定後に公開されます）。</strong>
+                      <strong>{year}年{month}月のシフトは現在作成中です。</strong>
                       <span className="block text-[10px] sm:text-[11px] text-amber-800/90 mt-0.5">
-                        ご本人が提出した希望のみ表示しています（作成途中のシフト・タスクは確定まで非表示です）。
+                        確認のため、希望のみ表示しています。
                       </span>
                     </div>
                   </div>
