@@ -39,7 +39,16 @@ import {
   shouldHideClearedOffHopeOnPersonalCalendar,
   mergeLatestPersonalInputsOnBulkSave,
 } from './utils/scheduleProtection';
-import { buildUndoHistoryKey, loadUndoHistory, saveUndoHistory, deleteUndoHistory, clearAllUndoHistories } from './utils/undoHistoryStorage';
+import {
+  createHistorySnapshotId,
+  buildCloudSnapshotDocId,
+  sanitizeCloudHistoryDoc,
+  collectHistorySnapshotIds,
+  computePushHistoryState,
+  computeUndoHistoryState,
+  computeRedoHistoryState,
+  computeJumpHistoryState,
+} from './utils/cloudEditHistory';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
@@ -2494,7 +2503,7 @@ export default function WorkScheduleApp() {
   const [showAnnualBellModal, setShowAnnualBellModal] = useState(false);
   // 年間休暇管理簿モーダル用状態
   const [showLeaveLedgerModal, setShowLeaveLedgerModal] = useState(false);
-  const [leaveLedgerLaunchOpts, setLeaveLedgerLaunchOpts] = useState({ tab: 'list', staffId: '' });
+  const [leaveLedgerLaunchOpts, setLeaveLedgerLaunchOpts] = useState({ tab: null, staffId: '' });
   const [staffModalMobileTab, setStaffModalMobileTab] = useState('profile'); // 'profile' | 'ledger'
   const pendingLeaveCellJumpRef = useRef(null); // { year, month, day, staffId }
   // 職員食事表モーダル用状態・食事設定
@@ -2533,10 +2542,13 @@ export default function WorkScheduleApp() {
   const headerNoticeTimerRef = useRef(null);
   const excelCopyDoneTimerRef = useRef(null);
 
-  // 管理者編集用の戻る・進む（Undo / Redo）履歴
+  // 管理者編集用の戻る・進む（Undo / Redo）履歴（Firestoreクラウド共有）
   const [undoHistory, setUndoHistory] = useState({ past: [], future: [] });
   const undoHistoryRef = useRef({ past: [], future: [] });
-  const activeUndoHistoryKeyRef = useRef(null);
+  const undoSnapshotCacheRef = useRef(new Map());
+  const cloudHistoryWriteQueueRef = useRef(Promise.resolve());
+  const [isRestoringHistory, setIsRestoringHistory] = useState(false);
+  const isRestoringHistoryRef = useRef(false);
   const [showUndoHistoryModal, setShowUndoHistoryModal] = useState(false);
   const [historyModalTab, setHistoryModalTab] = useState('undo'); // 'undo' | 'backup'
   const [scheduleBackups, setScheduleBackups] = useState([]);
@@ -5865,9 +5877,20 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
 
         const emptyHistory = { past: [], future: [] };
         undoHistoryRef.current = emptyHistory;
+        undoSnapshotCacheRef.current.clear();
         setUndoHistory(emptyHistory);
         setShowUndoHistoryModal(false);
-        clearAllUndoHistories(appId);
+        // クラウド上の全月編集履歴・スナップショットも一括クリア（旧コード復活防止）
+        try {
+          const histColSnap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'scheduleEditHistory'));
+          const snapColSnap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'scheduleEditSnapshots'));
+          const delPromises = [];
+          histColSnap.forEach((d) => delPromises.push(deleteDoc(d.ref).catch(() => {})));
+          snapColSnap.forEach((d) => delPromises.push(deleteDoc(d.ref).catch(() => {})));
+          if (delPromises.length > 0) await Promise.all(delPromises);
+        } catch (clearErr) {
+          console.warn('クラウド編集履歴の一括クリアに失敗:', clearErr);
+        }
         setActivePopup(null);
 
         setEditingShift({
@@ -11490,6 +11513,7 @@ ${messageText}`;
     const resolvedDay = targetD ? Number(targetD) : 1;
     if (showStaffModal) closeStaffModal();
     setShowLeaveLedgerModal(false);
+    setLeaveLedgerLaunchOpts({ tab: null, staffId: '' });
     if (showSettingsModal) closeSettingsModal();
     setActivePopup(null);
     if (targetY === year && targetM === month && loadedScheduleId === `schedule_${year}_${month}`) {
@@ -13266,7 +13290,7 @@ ${messageText}`;
     }
   };
 
-  // --- 管理者編集の戻る・進む（Undo / Redo） ---
+  // --- 管理者編集の戻る・進む（Undo / Redo・クラウド同期） ---
   const cloneScheduleSnapshot = (snap) => ({
     shifts: JSON.parse(JSON.stringify(snap?.shifts || {})),
     tasks: JSON.parse(JSON.stringify(snap?.tasks || {})),
@@ -13287,61 +13311,126 @@ ${messageText}`;
     };
   }, [shiftData, taskData, userInputs, bellData, leaderData, halfDayModes]);
 
-  const commitUndoHistory = (nextHistory) => {
-    undoHistoryRef.current = nextHistory;
-    setUndoHistory(nextHistory);
-    const key = activeUndoHistoryKeyRef.current;
-    if (key) {
-      saveUndoHistory(key, nextHistory);
-    }
+  const enqueueCloudHistoryWrite = (taskFn) => {
+    const nextPromise = cloudHistoryWriteQueueRef.current
+      .catch(() => {})
+      .then(taskFn)
+      .catch((err) => {
+        console.warn('クラウド変更履歴の保存に失敗:', err);
+      });
+    cloudHistoryWriteQueueRef.current = nextPromise;
+    return nextPromise;
   };
 
+  const saveCloudHistorySnapshot = async (scheduleId, snapshotId, snapshot) => {
+    const docId = buildCloudSnapshotDocId(scheduleId, snapshotId);
+    const cloned = cloneScheduleSnapshot(snapshot);
+    undoSnapshotCacheRef.current.set(docId, cloned);
+    if (!authUser) return;
+    const snapDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleEditSnapshots', docId);
+    await setDoc(snapDocRef, {
+      scheduleId,
+      snapshotId,
+      snapshot: cloned,
+      createdAt: Date.now(),
+    });
+  };
+
+  const loadCloudHistorySnapshot = async (scheduleId, snapshotId) => {
+    if (!snapshotId) return null;
+    const docId = buildCloudSnapshotDocId(scheduleId, snapshotId);
+    if (undoSnapshotCacheRef.current.has(docId)) {
+      return cloneScheduleSnapshot(undoSnapshotCacheRef.current.get(docId));
+    }
+    if (!authUser) return null;
+    try {
+      const snapDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleEditSnapshots', docId);
+      const docSnap = await getDoc(snapDocRef);
+      if (docSnap.exists() && docSnap.data()?.snapshot) {
+        const cloned = cloneScheduleSnapshot(docSnap.data().snapshot);
+        undoSnapshotCacheRef.current.set(docId, cloned);
+        return cloneScheduleSnapshot(cloned);
+      }
+    } catch (err) {
+      console.warn('クラウド変更履歴スナップショットの読み込みに失敗:', err);
+    }
+    return null;
+  };
+
+  const persistCloudHistoryIndex = async (scheduleId, nextHistory) => {
+    if (!authUser) return;
+    const histDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleEditHistory', scheduleId);
+    await setDoc(histDocRef, {
+      scheduleId,
+      past: nextHistory.past || [],
+      future: nextHistory.future || [],
+      updatedAt: Date.now(),
+    });
+  };
+
+  const cleanupCloudHistorySnapshots = async (scheduleId, snapshotIds = []) => {
+    if (!Array.isArray(snapshotIds) || snapshotIds.length === 0) return;
+    const uniqueIds = Array.from(new Set(snapshotIds.filter(Boolean)));
+    uniqueIds.forEach((sid) => {
+      undoSnapshotCacheRef.current.delete(buildCloudSnapshotDocId(scheduleId, sid));
+    });
+    if (!authUser) return;
+    await Promise.all(
+      uniqueIds.map((sid) => {
+        const docId = buildCloudSnapshotDocId(scheduleId, sid);
+        const snapDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleEditSnapshots', docId);
+        return deleteDoc(snapDocRef).catch(() => {});
+      })
+    );
+  };
+
+  // 当月のクラウド変更履歴（目次）を Firestore からリアルタイム購読（全端末・全ブラウザ共通）
   useEffect(() => {
-    let cancelled = false;
     const emptyHistory = { past: [], future: [] };
     undoHistoryRef.current = emptyHistory;
     setUndoHistory(emptyHistory);
     setShowUndoHistoryModal(false);
 
-    if (appUser?.role !== 'admin') {
-      activeUndoHistoryKeyRef.current = null;
+    if (!authUser || appUser?.role !== 'admin') {
       return undefined;
     }
 
-    const historyKey = buildUndoHistoryKey({
-      appId,
-      year,
-      month,
-      adminScope: appUser.initialView || 'all',
-    });
-    activeUndoHistoryKeyRef.current = historyKey;
+    const scheduleId = `schedule_${year}_${month}`;
+    const histDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'scheduleEditHistory', scheduleId);
+    const unsub = onSnapshot(
+      histDocRef,
+      (snap) => {
+        const nextHistory = snap.exists()
+          ? sanitizeCloudHistoryDoc(snap.data())
+          : { past: [], future: [] };
+        undoHistoryRef.current = nextHistory;
+        setUndoHistory(nextHistory);
+      },
+      (err) => {
+        console.warn('クラウド変更履歴の購読に失敗:', err);
+      }
+    );
 
-    loadUndoHistory(historyKey).then((loaded) => {
-      if (cancelled || activeUndoHistoryKeyRef.current !== historyKey) return;
-      undoHistoryRef.current = loaded;
-      setUndoHistory(loaded);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [year, month, appUser?.role, appUser?.initialView]);
+    return () => unsub();
+  }, [authUser, year, month, appUser?.role]);
 
   const handleClearCurrentMonthHistory = async () => {
-    if (!appUser || appUser.role !== 'admin') return;
+    if (!isMasterAdmin) return;
     const total = (undoHistoryRef.current.past?.length || 0) + (undoHistoryRef.current.future?.length || 0);
     if (total === 0) return;
     const ok = window.confirm(
-      `${year}年${month}月の変更履歴（${total}件）をすべて消去しますか？\n※現在の勤務表データ自体は変更されません。`
+      `${year}年${month}月のクラウド変更履歴（${total}件）をすべての端末から消去しますか？\n※現在の勤務表データ自体は変更されません。`
     );
     if (!ok) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    const idsToDelete = collectHistorySnapshotIds(undoHistoryRef.current);
     const emptyHistory = { past: [], future: [] };
     undoHistoryRef.current = emptyHistory;
     setUndoHistory(emptyHistory);
-    const key = activeUndoHistoryKeyRef.current;
-    if (key) {
-      await deleteUndoHistory(key);
-    }
+    await enqueueCloudHistoryWrite(async () => {
+      await persistCloudHistoryIndex(scheduleId, emptyHistory);
+      await cleanupCloudHistorySnapshots(scheduleId, idsToDelete);
+    });
     showHeaderNotice(`${year}年${month}月の変更履歴をクリアしました`);
   };
 
@@ -13510,21 +13599,44 @@ ${messageText}`;
 
   const recordAdminUndoSnapshot = (customSnapshot = null, actionMeta = null) => {
     if (!appUser || appUser.role !== 'admin') return;
+    const scheduleId = `schedule_${year}_${month}`;
     const baseSnap = cloneScheduleSnapshot(customSnapshot || scheduleSnapshotRef.current);
     const now = new Date();
     const timeStr = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    const snapshotId = createHistorySnapshotId();
+    const actorScope = appUser.initialView || 'all';
+    const actorScopeLabel =
+      ADMIN_ROLE_META[actorScope]?.headerLabel ||
+      adminSettings[actorScope]?.label ||
+      '全体';
+    const actorName =
+      appUser.authSource === 'staff'
+        ? String(appUser.name || '')
+        : String(adminSettings[actorScope]?.label || ADMIN_ROLE_META[actorScope]?.label || '管理者');
     const meta = {
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: snapshotId,
       label: actionMeta?.label || 'シフト編集',
       detail: actionMeta?.detail || '',
       timeStr,
+      actorName,
+      actorScope,
+      actorScopeLabel,
       ...(Array.isArray(actionMeta?.touchedUserInputCells) && actionMeta.touchedUserInputCells.length > 0
         ? { touchedUserInputCells: actionMeta.touchedUserInputCells }
         : {}),
     };
-    const nextPast = [...undoHistoryRef.current.past, { snapshot: baseSnap, actionMeta: meta }].slice(-50);
-    const nextHistory = { past: nextPast, future: [] };
-    commitUndoHistory(nextHistory);
+    const { nextHistory, removedSnapshotIds } = computePushHistoryState(undoHistoryRef.current, {
+      snapshotId,
+      actionMeta: meta,
+    });
+    undoSnapshotCacheRef.current.set(buildCloudSnapshotDocId(scheduleId, snapshotId), baseSnap);
+    undoHistoryRef.current = nextHistory;
+    setUndoHistory(nextHistory);
+    enqueueCloudHistoryWrite(async () => {
+      await saveCloudHistorySnapshot(scheduleId, snapshotId, baseSnap);
+      await persistCloudHistoryIndex(scheduleId, nextHistory);
+      await cleanupCloudHistorySnapshots(scheduleId, removedSnapshotIds);
+    });
   };
 
   const applyScheduleSnapshotForHistory = async (snapshot, skipProtectionCells = []) => {
@@ -13565,88 +13677,102 @@ ${messageText}`;
     );
   };
 
-  const handleUndoSchedule = () => {
+  const handleUndoSchedule = async () => {
     if (!appUser || appUser.role !== 'admin') return;
-    if (isAutoFillRunningRef.current) return;
-    if (loadedScheduleIdRef.current !== `schedule_${year}_${month}`) return;
-    const { past, future } = undoHistoryRef.current;
-    if (past.length === 0) return;
+    if (isAutoFillRunningRef.current || isRestoringHistoryRef.current) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) return;
+    const currentSnapshotId = createHistorySnapshotId();
+    const plan = computeUndoHistoryState(undoHistoryRef.current, currentSnapshotId);
+    if (!plan) return;
 
-    const lastEntry = past[past.length - 1];
-    const targetSnapshot = lastEntry.snapshot || lastEntry;
-    const currentSnapshot = cloneScheduleSnapshot(scheduleSnapshotRef.current);
-    const nextHistory = {
-      past: past.slice(0, -1),
-      future: [{ snapshot: currentSnapshot, actionMeta: lastEntry.actionMeta || { label: 'シフト編集', detail: '', timeStr: '' } }, ...future].slice(0, 50),
-    };
-    commitUndoHistory(nextHistory);
-    const skipCells = Array.isArray(lastEntry.actionMeta?.touchedUserInputCells)
-      ? lastEntry.actionMeta.touchedUserInputCells
-      : [];
-    applyScheduleSnapshotForHistory(targetSnapshot, skipCells);
-  };
-
-  const handleRedoSchedule = () => {
-    if (!appUser || appUser.role !== 'admin') return;
-    if (isAutoFillRunningRef.current) return;
-    if (loadedScheduleIdRef.current !== `schedule_${year}_${month}`) return;
-    const { past, future } = undoHistoryRef.current;
-    if (future.length === 0) return;
-
-    const nextEntry = future[0];
-    const targetSnapshot = nextEntry.snapshot || nextEntry;
-    const currentSnapshot = cloneScheduleSnapshot(scheduleSnapshotRef.current);
-    const nextHistory = {
-      past: [...past, { snapshot: currentSnapshot, actionMeta: nextEntry.actionMeta || { label: 'シフト編集', detail: '', timeStr: '' } }].slice(-50),
-      future: future.slice(1),
-    };
-    commitUndoHistory(nextHistory);
-    const skipCells = Array.isArray(nextEntry.actionMeta?.touchedUserInputCells)
-      ? nextEntry.actionMeta.touchedUserInputCells
-      : [];
-    applyScheduleSnapshotForHistory(targetSnapshot, skipCells);
-  };
-
-  const handleJumpToHistoryStep = (targetStep) => {
-    if (!appUser || appUser.role !== 'admin') return;
-    if (isAutoFillRunningRef.current) return;
-    if (loadedScheduleIdRef.current !== `schedule_${year}_${month}`) return;
-    const { past, future } = undoHistoryRef.current;
-    const currentStep = past.length;
-    const totalActions = past.length + future.length;
-    if (targetStep === currentStep || targetStep < 0 || targetStep > totalActions) return;
-    const currentSnapshot = cloneScheduleSnapshot(scheduleSnapshotRef.current);
-    const allActions = [
-      ...past.map(p => p.actionMeta || { label: 'シフト編集', detail: '', timeStr: '' }),
-      ...future.map(f => f.actionMeta || { label: 'シフト編集', detail: '', timeStr: '' }),
-    ];
-    const allStates = [
-      ...past.map(p => p.snapshot || p),
-      currentSnapshot,
-      ...future.map(f => f.snapshot || f),
-    ];
-    const nextPast = Array.from({ length: targetStep }, (_, i) => ({
-      snapshot: allStates[i],
-      actionMeta: allActions[i],
-    }));
-    const nextFuture = Array.from({ length: totalActions - targetStep }, (_, idx) => {
-      const i = targetStep + idx;
-      return {
-        snapshot: allStates[i + 1],
-        actionMeta: allActions[i],
-      };
-    });
-    const nextHistory = { past: nextPast, future: nextFuture };
-    commitUndoHistory(nextHistory);
-    const fromIdx = Math.min(currentStep, targetStep);
-    const toIdx = Math.max(currentStep, targetStep);
-    const skipCells = [];
-    for (let i = fromIdx; i < toIdx; i++) {
-      if (Array.isArray(allActions[i]?.touchedUserInputCells)) {
-        skipCells.push(...allActions[i].touchedUserInputCells);
+    isRestoringHistoryRef.current = true;
+    setIsRestoringHistory(true);
+    try {
+      const targetSnapshot = await loadCloudHistorySnapshot(scheduleId, plan.targetSnapshotId);
+      if (!targetSnapshot) {
+        alert('この履歴の復元データが見つかりませんでした（他の操作で削除された可能性があります）。');
+        return;
       }
+      const currentSnapshot = cloneScheduleSnapshot(scheduleSnapshotRef.current);
+      undoSnapshotCacheRef.current.set(buildCloudSnapshotDocId(scheduleId, currentSnapshotId), currentSnapshot);
+      undoHistoryRef.current = plan.nextHistory;
+      setUndoHistory(plan.nextHistory);
+      enqueueCloudHistoryWrite(async () => {
+        await saveCloudHistorySnapshot(scheduleId, currentSnapshotId, currentSnapshot);
+        await persistCloudHistoryIndex(scheduleId, plan.nextHistory);
+        await cleanupCloudHistorySnapshots(scheduleId, plan.removedSnapshotIds);
+      });
+      await applyScheduleSnapshotForHistory(targetSnapshot, plan.skipCells);
+    } finally {
+      isRestoringHistoryRef.current = false;
+      setIsRestoringHistory(false);
     }
-    applyScheduleSnapshotForHistory(allStates[targetStep], skipCells);
+  };
+
+  const handleRedoSchedule = async () => {
+    if (!appUser || appUser.role !== 'admin') return;
+    if (isAutoFillRunningRef.current || isRestoringHistoryRef.current) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) return;
+    const currentSnapshotId = createHistorySnapshotId();
+    const plan = computeRedoHistoryState(undoHistoryRef.current, currentSnapshotId);
+    if (!plan) return;
+
+    isRestoringHistoryRef.current = true;
+    setIsRestoringHistory(true);
+    try {
+      const targetSnapshot = await loadCloudHistorySnapshot(scheduleId, plan.targetSnapshotId);
+      if (!targetSnapshot) {
+        alert('この履歴の復元データが見つかりませんでした（他の操作で削除された可能性があります）。');
+        return;
+      }
+      const currentSnapshot = cloneScheduleSnapshot(scheduleSnapshotRef.current);
+      undoSnapshotCacheRef.current.set(buildCloudSnapshotDocId(scheduleId, currentSnapshotId), currentSnapshot);
+      undoHistoryRef.current = plan.nextHistory;
+      setUndoHistory(plan.nextHistory);
+      enqueueCloudHistoryWrite(async () => {
+        await saveCloudHistorySnapshot(scheduleId, currentSnapshotId, currentSnapshot);
+        await persistCloudHistoryIndex(scheduleId, plan.nextHistory);
+        await cleanupCloudHistorySnapshots(scheduleId, plan.removedSnapshotIds);
+      });
+      await applyScheduleSnapshotForHistory(targetSnapshot, plan.skipCells);
+    } finally {
+      isRestoringHistoryRef.current = false;
+      setIsRestoringHistory(false);
+    }
+  };
+
+  const handleJumpToHistoryStep = async (targetStep) => {
+    if (!appUser || appUser.role !== 'admin') return;
+    if (isAutoFillRunningRef.current || isRestoringHistoryRef.current) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) return;
+    const currentSnapshotId = createHistorySnapshotId();
+    const plan = computeJumpHistoryState(undoHistoryRef.current, targetStep, currentSnapshotId);
+    if (!plan) return;
+
+    isRestoringHistoryRef.current = true;
+    setIsRestoringHistory(true);
+    try {
+      const targetSnapshot = await loadCloudHistorySnapshot(scheduleId, plan.targetSnapshotId);
+      if (!targetSnapshot) {
+        alert('この履歴の復元データが見つかりませんでした（他の操作で削除された可能性があります）。');
+        return;
+      }
+      const currentSnapshot = cloneScheduleSnapshot(scheduleSnapshotRef.current);
+      undoSnapshotCacheRef.current.set(buildCloudSnapshotDocId(scheduleId, currentSnapshotId), currentSnapshot);
+      undoHistoryRef.current = plan.nextHistory;
+      setUndoHistory(plan.nextHistory);
+      enqueueCloudHistoryWrite(async () => {
+        await saveCloudHistorySnapshot(scheduleId, currentSnapshotId, currentSnapshot);
+        await persistCloudHistoryIndex(scheduleId, plan.nextHistory);
+      });
+      await applyScheduleSnapshotForHistory(targetSnapshot, plan.skipCells);
+    } finally {
+      isRestoringHistoryRef.current = false;
+      setIsRestoringHistory(false);
+    }
   };
 
   const undoRedoActionsRef = useRef({ undo: () => {}, redo: () => {} });
@@ -14759,7 +14885,7 @@ ${messageText}`;
                <button
                  type="button"
                  onClick={() => { hideHeaderTooltip(); handleUndoSchedule(); }}
-                 disabled={undoHistory.past.length === 0}
+                 disabled={undoHistory.past.length === 0 || isRestoringHistory}
                  onMouseEnter={(e) => showHeaderTooltip(e, undoHistory.past.length > 0 ? `編集を1つ戻る（残り${undoHistory.past.length}件・Ctrl+Z）` : '戻せる編集がありません')}
                  onMouseLeave={hideHeaderTooltip}
                  onFocus={(e) => showHeaderTooltip(e, undoHistory.past.length > 0 ? `編集を1つ戻る（残り${undoHistory.past.length}件・Ctrl+Z）` : '戻せる編集がありません')}
@@ -14996,7 +15122,7 @@ ${messageText}`;
                  type="button"
                  onClick={() => {
                    hideHeaderTooltip();
-                   setLeaveLedgerLaunchOpts({ tab: 'list', staffId: '' });
+                   setLeaveLedgerLaunchOpts({ tab: null, staffId: '' });
                    setShowLeaveLedgerModal(true);
                  }}
                  onMouseEnter={(e) => showHeaderTooltip(e, `${activeFiscalYear}年度 年間休暇管理簿（年休付与・残数・A4印刷）`)}
@@ -18782,8 +18908,11 @@ ${messageText}`;
               return {
                 stepIdx: 0,
                 label: '作業開始時の状態（初期状態）',
-                detail: `${year}年${month}月を開いた時点、または履歴リセット時点の状態`,
+                detail: `${year}年${month}月の最初の編集前、または履歴リセット時点の状態`,
                 timeStr: '',
+                actorName: '',
+                actorScope: '',
+                actorScopeLabel: '',
                 isInitial: true,
               };
             }
@@ -18793,6 +18922,9 @@ ${messageText}`;
               label: meta.label || 'シフト編集',
               detail: meta.detail || '',
               timeStr: meta.timeStr || '',
+              actorName: meta.actorName || '',
+              actorScope: meta.actorScope || '',
+              actorScopeLabel: meta.actorScopeLabel || '',
               isInitial: false,
             };
           }).reverse();
@@ -18800,7 +18932,7 @@ ${messageText}`;
           const activeTab = isMasterAdmin ? historyModalTab : 'undo';
           return (
             <div className="absolute inset-0 bg-black/50 z-[115] flex items-center justify-center p-4" {...createSafeBackdropProps(() => setShowUndoHistoryModal(false))}>
-              <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[84vh] border border-gray-200" onClick={e => e.stopPropagation()}>
+              <div className="bg-white rounded-xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col max-h-[84vh] border border-gray-200" onClick={e => e.stopPropagation()}>
                 <div className={`px-4 py-3 text-white flex items-center justify-between shrink-0 ${
                   activeTab === 'backup'
                     ? 'bg-gradient-to-r from-emerald-600 to-teal-800'
@@ -18819,7 +18951,7 @@ ${messageText}`;
                       <p className="text-[11px] text-white/85">
                         {activeTab === 'backup'
                           ? '当月のシフト状態をクラウドに名前付き保存し、いつでも復元できます（最大15件）'
-                          : '誰の何日を変更したかを確認し、クリックでその時点の状態に移行できます'}
+                          : '全端末・ブラウザ共通の編集履歴を確認し、クリックでその時点の状態に移行できます'}
                       </p>
                     </div>
                   </div>
@@ -18968,14 +19100,22 @@ ${messageText}`;
                 ) : (
                   <>
                 <div className="px-4 py-2 bg-slate-50 border-b border-gray-200 flex items-center justify-between text-xs text-gray-600 shrink-0">
-                  <span>
-                    記録件数: <strong className="text-gray-900">{totalSteps}</strong> 件（最大50件保持）
+                  <span className="flex items-center gap-1.5">
+                    <span>
+                      記録件数: <strong className="text-gray-900">{totalSteps}</strong> 件（最大50件保持）
+                    </span>
+                    {isRestoringHistory && (
+                      <span className="inline-flex items-center gap-1 text-indigo-600 font-bold text-[11px]">
+                        <Loader2 size={12} className="animate-spin" />
+                        <span>復元中...</span>
+                      </span>
+                    )}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={handleUndoSchedule}
-                      disabled={pastList.length === 0}
+                      disabled={pastList.length === 0 || isRestoringHistory}
                       className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 disabled:opacity-40 font-bold text-[11px] text-gray-700 flex items-center gap-0.5"
                     >
                       <ChevronLeft size={13} /> 1つ戻る
@@ -18983,7 +19123,7 @@ ${messageText}`;
                     <button
                       type="button"
                       onClick={handleRedoSchedule}
-                      disabled={futureList.length === 0}
+                      disabled={futureList.length === 0 || isRestoringHistory}
                       className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 disabled:opacity-40 font-bold text-[11px] text-gray-700 flex items-center gap-0.5"
                     >
                       1つ進む <ChevronRight size={13} />
@@ -18994,18 +19134,25 @@ ${messageText}`;
                 <div className="p-3 overflow-y-auto flex-1 space-y-1.5">
                   {totalSteps === 0 ? (
                     <div className="py-10 text-center text-gray-400 text-xs">
-                      まだこの画面での変更履歴はありません。<br />
-                      シフト・タスクの変更やAI作成を行うとここに履歴が記録されます。
+                      まだ {year}年{month}月 の変更履歴はありません。<br />
+                      シフト・タスクの変更やAI作成を行うとクラウドに履歴が記録され、別端末からも確認できます。
                     </div>
                   ) : (
                     stepRows.map(row => {
                       const isCurrent = row.stepIdx === currentStep;
                       const isFuture = row.stepIdx > currentStep;
+                      const roleMeta = row.actorScope ? ADMIN_ROLE_META[row.actorScope] : null;
+                      const scopeLabel = row.actorScopeLabel || roleMeta?.headerLabel || '';
+                      const showActorName = Boolean(
+                        row.actorName &&
+                        row.actorName !== scopeLabel &&
+                        row.actorName !== roleMeta?.label
+                      );
                       return (
                         <div
                           key={`hist_step_${row.stepIdx}`}
                           onClick={() => {
-                            if (!isCurrent) {
+                            if (!isCurrent && !isRestoringHistory) {
                               handleJumpToHistoryStep(row.stepIdx);
                             }
                           }}
@@ -19015,7 +19162,7 @@ ${messageText}`;
                               : isFuture
                                 ? 'bg-amber-50/40 border-gray-200 hover:border-amber-300 hover:bg-amber-50/80 cursor-pointer'
                                 : 'bg-white border-gray-200 hover:border-indigo-300 hover:bg-slate-50 cursor-pointer'
-                          }`}
+                          } ${isRestoringHistory && !isCurrent ? 'opacity-60 pointer-events-none' : ''}`}
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -19033,6 +19180,17 @@ ${messageText}`;
                               <span className={`text-xs font-bold truncate ${isCurrent ? 'text-indigo-950' : 'text-gray-800'}`}>
                                 {row.label}
                               </span>
+                              {!row.isInitial && (scopeLabel || row.actorName) && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded border text-[10px] font-bold ${
+                                    roleMeta?.badgeClass || 'bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}
+                                  title={`操作者: ${row.actorName || scopeLabel}${scopeLabel ? `（${scopeLabel}）` : ''}`}
+                                >
+                                  {scopeLabel && <span>{scopeLabel}</span>}
+                                  {showActorName && <span className="font-semibold opacity-90">{row.actorName}</span>}
+                                </span>
+                              )}
                               {row.timeStr && (
                                 <span className="text-[10px] text-gray-400 font-mono ml-auto">
                                   {row.timeStr}
@@ -19053,11 +19211,12 @@ ${messageText}`;
                             ) : (
                               <button
                                 type="button"
+                                disabled={isRestoringHistory}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleJumpToHistoryStep(row.stepIdx);
                                 }}
-                                className={`px-2 py-1 rounded-md border text-[10px] font-bold transition ${
+                                className={`px-2 py-1 rounded-md border text-[10px] font-bold transition disabled:opacity-40 ${
                                   isFuture
                                     ? 'bg-white border-amber-300 text-amber-800 hover:bg-amber-100'
                                     : 'bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-100'
@@ -19075,19 +19234,21 @@ ${messageText}`;
 
                 <div className="px-4 py-2.5 bg-gray-50 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                   <span className="text-[11px] text-gray-500 leading-snug">
-                    ※履歴はこのブラウザに月ごと保存されます（状態移行時はクラウドにも自動保存）
+                    ※編集履歴はクラウドに月ごと保存され、別端末・別ブラウザからも同じ履歴を確認・復元できます
                   </span>
                   <div className="flex items-center gap-2 ml-auto">
-                    <button
-                      type="button"
-                      disabled={totalSteps === 0}
-                      onClick={handleClearCurrentMonthHistory}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-600 text-xs font-bold transition"
-                      title="この月の履歴のみブラウザから消去します（勤務表は変更されません）"
-                    >
-                      <Trash2 size={13} />
-                      <span>履歴をクリア</span>
-                    </button>
+                    {isMasterAdmin && (
+                      <button
+                        type="button"
+                        disabled={totalSteps === 0 || isRestoringHistory}
+                        onClick={handleClearCurrentMonthHistory}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-600 text-xs font-bold transition"
+                        title="この月のクラウド変更履歴を全端末から消去します（勤務表は変更されません）"
+                      >
+                        <Trash2 size={13} />
+                        <span>履歴をクリア</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setShowUndoHistoryModal(false)}
@@ -24520,7 +24681,10 @@ ${messageText}`;
     />
     <LeaveLedgerModal
       isOpen={showLeaveLedgerModal}
-      onClose={() => setShowLeaveLedgerModal(false)}
+      onClose={() => {
+        setShowLeaveLedgerModal(false);
+        setLeaveLedgerLaunchOpts({ tab: null, staffId: '' });
+      }}
       initialFiscalYear={activeFiscalYear}
       initialTab={leaveLedgerLaunchOpts.tab}
       initialStaffId={leaveLedgerLaunchOpts.staffId}

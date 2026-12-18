@@ -222,9 +222,28 @@ export default function StaffLeaveLedgerCard({
             const sundayEarn = st.monthlySundayFurikyuEarned?.[m] || 0;
             const holQuota = roundHalf((quotasByMonth[m]?.holidayQuota ?? 0) + sundayEarn);
 
-            const baseCellBg = isCurrentMonthRow ? 'bg-indigo-50/75' : 'bg-white';
+            const rowFrameMiddle = isCurrentMonthRow
+              ? 'border-t-2 border-b-2 border-t-indigo-600 border-b-indigo-600'
+              : '';
+            const rowFrameLeft = isCurrentMonthRow
+              ? 'border-t-2 border-b-2 border-l-2 border-t-indigo-600 border-b-indigo-600 border-l-indigo-600'
+              : '';
+            const rowFrameRight = isCurrentMonthRow
+              ? 'border-t-2 border-b-2 border-r-2 border-t-indigo-600 border-b-indigo-600 border-r-indigo-600'
+              : '';
 
-            const renderOffSlotCell = ({ key, cell, colIdx, quota, total, hasData, categoryTitle, extraNote = '' }) => {
+            const renderOffSlotCell = ({
+              key,
+              cell,
+              colIdx,
+              quota,
+              total,
+              hasData,
+              categoryTitle,
+              extraNote = '',
+              isRowLastCol = false,
+            }) => {
+              const slotFrameClass = isRowLastCol ? rowFrameRight : rowFrameMiddle;
               const isShort = hasData && total < quota;
               const isOver = hasData && total > quota;
               const summaryHint = hasData
@@ -243,9 +262,7 @@ export default function StaffLeaveLedgerCard({
                     <td
                       key={key}
                       title={summaryHint}
-                      className={`border border-gray-400 p-0 align-middle ${
-                        isCurrentMonthRow ? 'bg-indigo-100/35' : 'bg-gray-50/40'
-                      }`}
+                      className={`border border-gray-400 p-0 bg-gray-50/40 align-middle ${slotFrameClass}`}
                     >
                       <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
                         <svg
@@ -265,24 +282,12 @@ export default function StaffLeaveLedgerCard({
                   <td
                     key={key}
                     title={summaryHint}
-                    className={`border border-gray-400 ${
-                      isShort
-                        ? isCurrentMonthRow
-                          ? 'bg-amber-100/75'
-                          : 'bg-amber-50/80'
-                        : baseCellBg
-                    }`}
+                    className={`border border-gray-400 ${isShort ? 'bg-amber-50/80' : 'bg-white'} ${slotFrameClass}`}
                   />
                 );
               }
 
-              const highlightBg = isOver
-                ? 'bg-red-50/85'
-                : isShort
-                  ? isCurrentMonthRow
-                    ? 'bg-amber-100/65'
-                    : 'bg-amber-50/50'
-                  : baseCellBg;
+              const highlightBg = isOver ? 'bg-red-50/80' : isShort ? 'bg-amber-50/50' : 'bg-white';
               const highlightText = isOver ? 'text-red-700' : 'text-gray-900';
 
               if (cell.type === 'full') {
@@ -291,7 +296,7 @@ export default function StaffLeaveLedgerCard({
                     key={key}
                     onClick={canJumpDate ? () => triggerJump(rowYear, m, cell.day) : undefined}
                     title={`${m}/${cell.day}（${cell.shiftLabel}） / ${summaryHint}`}
-                    className={`border border-gray-500 text-center font-extrabold ${highlightBg} ${highlightText} ${
+                    className={`border border-gray-500 text-center font-extrabold ${highlightBg} ${highlightText} ${slotFrameClass} ${
                       isTriplePrint ? 'text-[8.5px]' : compactForPrint ? 'text-[10px]' : isCompactScreen ? 'text-[11px]' : 'text-xs'
                     } ${canJumpDate ? 'cursor-pointer hover:bg-blue-100/80 hover:text-blue-800 transition' : ''}`}
                   >
@@ -309,7 +314,7 @@ export default function StaffLeaveLedgerCard({
                       ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5)`
                       : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5)`
                   } / ${summaryHint}`}
-                  className={`border border-gray-500 p-0 ${highlightBg} align-middle`}
+                  className={`border border-gray-500 p-0 ${highlightBg} align-middle ${slotFrameClass}`}
                 >
                   <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
                     <svg
@@ -358,10 +363,7 @@ export default function StaffLeaveLedgerCard({
             };
 
             return (
-              <tr
-                key={m}
-                className={`${rowHeightClass} ${isCurrentMonthRow ? 'ring-2 ring-inset ring-indigo-500/70 relative z-[1]' : ''}`}
-              >
+              <tr key={m} className={rowHeightClass}>
                 {mIdx === 0 && (
                   <td
                     rowSpan={12}
@@ -398,7 +400,7 @@ export default function StaffLeaveLedgerCard({
                     isCurrentMonthRow
                       ? 'bg-indigo-600 text-white'
                       : 'bg-gray-50 text-gray-900'
-                  } ${
+                  } ${rowFrameLeft} ${
                     canJumpDate
                       ? isCurrentMonthRow
                         ? 'cursor-pointer hover:bg-indigo-700'
@@ -411,7 +413,7 @@ export default function StaffLeaveLedgerCard({
                 {dayColIndexes.map((colIdx) => {
                   const cell = cells[colIdx];
                   if (!cell) {
-                    return <td key={colIdx} className={`border border-gray-400 ${baseCellBg}`} />;
+                    return <td key={colIdx} className={`border border-gray-400 bg-white ${rowFrameMiddle}`} />;
                   }
                   if (cell.type === 'full') {
                     return (
@@ -419,7 +421,7 @@ export default function StaffLeaveLedgerCard({
                         key={colIdx}
                         onClick={canJumpDate ? () => triggerJump(rowYear, m, cell.day) : undefined}
                         title={`${m}/${cell.day}（${cell.shiftLabel}：1日）`}
-                        className={`border border-gray-500 text-center font-extrabold text-gray-900 ${baseCellBg} ${
+                        className={`border border-gray-500 text-center font-extrabold text-gray-900 bg-white ${rowFrameMiddle} ${
                           isTriplePrint ? 'text-[9px]' : compactForPrint ? 'text-[10.5px]' : isCompactScreen ? 'text-xs' : 'text-xs sm:text-sm'
                         } ${canJumpDate ? 'cursor-pointer hover:bg-blue-100 hover:text-blue-800 transition' : ''}`}
                       >
@@ -436,7 +438,7 @@ export default function StaffLeaveLedgerCard({
                           ? `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日) ・ ${m}/${cell.bottomDay}(${cell.bottomShiftLabel}:0.5日)`
                           : `${m}/${cell.topDay}(${cell.topShiftLabel}:0.5日)`
                       }
-                      className={`border border-gray-500 p-0 ${baseCellBg} align-middle`}
+                      className={`border border-gray-500 p-0 bg-white align-middle ${rowFrameMiddle}`}
                     >
                       <div className={`w-full relative overflow-hidden ${rowHeightClass}`}>
                         <svg
@@ -484,8 +486,8 @@ export default function StaffLeaveLedgerCard({
                   );
                 })}
                 <td
-                  className={`border border-gray-700 text-center font-extrabold ${
-                    isCurrentMonthRow ? 'bg-indigo-100 text-indigo-950' : 'bg-amber-50 text-gray-900'
+                  className={`border border-gray-700 text-center font-extrabold bg-amber-50 text-gray-900 ${
+                    isFulltimeSheet ? rowFrameMiddle : rowFrameRight
                   }`}
                 >
                   {mTotal > 0 ? formatLeaveDays(mTotal) : ''}
@@ -501,6 +503,7 @@ export default function StaffLeaveLedgerCard({
                         total: desTotal,
                         hasData: hasSched,
                         categoryTitle: '指定休',
+                        isRowLastCol: holidayColIndexes.length === 0 && colIdx === designatedColIndexes.length - 1,
                       })
                     )}
                     {holidayColIndexes.map((colIdx) =>
@@ -513,6 +516,7 @@ export default function StaffLeaveLedgerCard({
                         hasData: hasSched,
                         categoryTitle: '祝日・振休',
                         extraNote: sundayEarn > 0 ? `（うち日曜出勤振休+${formatLeaveDays(sundayEarn)}日）` : '',
+                        isRowLastCol: colIdx === holidayColIndexes.length - 1,
                       })
                     )}
                   </>

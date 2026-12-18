@@ -39,7 +39,7 @@ export default function LeaveLedgerModal({
   isOpen,
   onClose,
   initialFiscalYear,
-  initialTab = 'list',
+  initialTab = null,
   initialStaffId = '',
   highlightYear = null,
   highlightMonth = null,
@@ -93,11 +93,13 @@ export default function LeaveLedgerModal({
     setEditVersion((v) => v + 1);
   }, []);
 
-  // モーダルを開いたときに年度・タブ・選択職員を初期化
+  // モーダルを開いたときに年度・（明示指定がある場合のみ）タブ・選択職員を初期化
   useEffect(() => {
     if (!isOpen) return;
     setFiscalYear(initialFiscalYear);
-    setActiveTab(initialTab === 'sheet' ? 'sheet' : 'list');
+    if (initialTab === 'list' || initialTab === 'sheet') {
+      setActiveTab(initialTab);
+    }
     if (initialStaffId) {
       setSelectedStaffId(initialStaffId);
     }
