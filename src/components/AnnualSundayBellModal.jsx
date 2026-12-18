@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
 import { computePaperFitMetrics } from '../utils/printExport';
+import { createSafeBackdropProps } from '../utils/modalBackdrop';
 
 const MONTHS_1_TO_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
@@ -952,7 +953,7 @@ export default function AnnualSundayBellModal({
       {/* 画面表示用モーダル（印刷時は非表示） */}
       <div
         className="fixed inset-0 z-[120] print:hidden bg-black/50 flex items-center justify-center p-2 sm:p-4"
-        onClick={() => {
+        {...createSafeBackdropProps(() => {
           if (popupJustDraggedRef.current) {
             popupJustDraggedRef.current = false;
             return;
@@ -960,7 +961,7 @@ export default function AnnualSundayBellModal({
           setPickerCell(null);
           setSundayQuickPicker(null);
           onClose();
-        }}
+        })}
       >
         <div
           className="bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden border border-gray-200"

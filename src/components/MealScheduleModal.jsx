@@ -17,6 +17,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { createSafeBackdropProps } from '../utils/modalBackdrop';
 import {
   MEAL_MARK_KIMIZU,
   MEAL_MARK_KIKURI,
@@ -628,7 +629,7 @@ const MealScheduleModal = ({
   return (
     <div
       className="fixed inset-0 z-[130] bg-black/50 flex items-center justify-center p-2 sm:p-4"
-      onClick={onClose}
+      {...createSafeBackdropProps(onClose)}
     >
       <div
         className="bg-white rounded-xl shadow-2xl w-full max-w-6xl h-[92dvh] flex flex-col overflow-hidden border border-amber-200"

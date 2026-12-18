@@ -8,6 +8,7 @@ import {
   computePaperFitMetrics,
   exportElementToPng,
 } from './utils/printExport';
+import { createSafeBackdropProps } from './utils/modalBackdrop';
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
 import { validateShiftCode, migrateMasterDataShiftCode, migrateScheduleDocShiftCode } from './utils/shiftCodeMigration';
 import {
@@ -2627,7 +2628,7 @@ export default function WorkScheduleApp() {
   const [showUncreatedDaysInValidation, setShowUncreatedDaysInValidation] = useState(false);
   const [autoFillValidationSummary, setAutoFillValidationSummary] = useState(null);
   const [validationDismissedKeys, setValidationDismissedKeys] = useState({});
-  const [showDismissedValidations, setShowDismissedValidations] = useState(false);
+  const [hideDismissedValidations, setHideDismissedValidations] = useState(false);
   const [validationPanelPos, setValidationPanelPos] = useState(null);
   const validationPanelRef = useRef(null);
   const validationDragCleanupRef = useRef(null);
@@ -18652,7 +18653,7 @@ ${messageText}`;
 
           const activeTab = isMasterAdmin ? historyModalTab : 'undo';
           return (
-            <div className="absolute inset-0 bg-black/50 z-[115] flex items-center justify-center p-4" onClick={() => setShowUndoHistoryModal(false)}>
+            <div className="absolute inset-0 bg-black/50 z-[115] flex items-center justify-center p-4" {...createSafeBackdropProps(() => setShowUndoHistoryModal(false))}>
               <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[84vh] border border-gray-200" onClick={e => e.stopPropagation()}>
                 <div className={`px-4 py-3 text-white flex items-center justify-between shrink-0 ${
                   activeTab === 'backup'
@@ -18959,7 +18960,7 @@ ${messageText}`;
 
         {/* 統合設定モーダル */}
         {showSettingsModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={closeSettingsModal}>
+          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" {...createSafeBackdropProps(closeSettingsModal)}>
             <div className={`bg-white rounded-xl shadow-2xl w-full overflow-hidden flex flex-col h-[85vh] transition-[max-width] duration-200 ease-out ${activeSettingsTab === 'staff' ? 'max-w-[1480px]' : 'max-w-5xl'}`} onClick={e => e.stopPropagation()}>
               <div className="p-4 border-b flex justify-between items-center bg-gray-50">
                 <h3 className="font-bold text-gray-800 flex items-center gap-2"><Settings size={20}/> システム設定</h3>
@@ -20983,7 +20984,7 @@ ${messageText}`;
 
 {/* AI自動作成確認モーダル */}
         {showAutoFillModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={() => setShowAutoFillModal(false)}>
+          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" {...createSafeBackdropProps(() => setShowAutoFillModal(false))}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
               <div className="p-4 border-b flex justify-between items-center bg-gradient-to-r from-yellow-50 to-orange-50">
                 <h3 className="font-bold text-gray-800 flex items-center gap-2 text-orange-700"><Sparkles size={18}/> AI自動作成 (条件設定)</h3>
@@ -21183,7 +21184,7 @@ ${messageText}`;
 
         {/* AI アシスタントモーダル */}
         {showAiModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={() => setShowAiModal(false)}>
+          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" {...createSafeBackdropProps(() => setShowAiModal(false))}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl flex flex-col h-[85vh]" onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between p-4 border-b bg-gradient-to-r from-indigo-50 to-purple-50 gap-2">
                 <div className="min-w-0">
@@ -21535,7 +21536,7 @@ ${messageText}`;
 
         {/* スタッフ詳細（サブモーダル） (z-index 110) */}
         {showStaffModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[110] flex items-center justify-center p-4" onClick={closeStaffModal}>
+          <div className="absolute inset-0 bg-black/50 z-[110] flex items-center justify-center p-4" {...createSafeBackdropProps(closeStaffModal)}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden" onClick={e => e.stopPropagation()}>
               <div className="p-4 border-b flex justify-between items-center gap-2 bg-gray-50">
                 <h3 className="font-bold text-gray-800 flex items-center gap-2 min-w-0">
@@ -21980,7 +21981,7 @@ ${messageText}`;
 
         {/* パスワード変更モーダル（職員用含む） (z-index 120) */}
         {showPasswordChangeModal && (
-          <div className="absolute inset-0 bg-black/50 z-[120] flex items-center justify-center p-4" onClick={() => setShowPasswordChangeModal(false)}>
+          <div className="absolute inset-0 bg-black/50 z-[120] flex items-center justify-center p-4" {...createSafeBackdropProps(() => setShowPasswordChangeModal(false))}>
              <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden" onClick={e => e.stopPropagation()}>
                <div className="p-4 border-b flex justify-between items-center bg-gray-50">
                  <h3 className="font-bold text-gray-800 flex items-center gap-2"><Key size={18}/> パスワード変更</h3>
@@ -22026,7 +22027,7 @@ ${messageText}`;
 
         {/* 必要人数設定モーダル (z-index 100) */}
         {showTargetCountModal && isMasterAdmin && (
-          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" onClick={closeTargetCountModal}>
+          <div className="absolute inset-0 bg-black/50 z-[100] flex items-center justify-center p-4" {...createSafeBackdropProps(closeTargetCountModal)}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
                <div className="p-4 border-b flex justify-between items-center bg-gray-50">
                  <h3 className="font-bold text-gray-800 flex items-center gap-2"><Users size={18}/> 必要人数・目標スコア・必須スキル設定</h3>
@@ -22358,18 +22359,18 @@ ${messageText}`;
 
         {/* Step 6: 検算チェック結果フローティングパネル（移動可能・背面を直接操作可能・確認済チェック＆ジャンプ対応） */}
         {showValidationModal && isMasterAdmin && (() => {
-          const visibleStaffList = showDismissedValidations
-            ? filteredValidationView.allStaffViolations
-            : filteredValidationView.activeStaffViolations;
-          const visibleHeadcountList = showDismissedValidations
-            ? filteredValidationView.allHeadcountShortages
-            : filteredValidationView.activeHeadcountShortages;
-          const visibleSkillList = showDismissedValidations
-            ? filteredValidationView.allSkillShortages
-            : filteredValidationView.activeSkillShortages;
-          const visiblePowerList = showDismissedValidations
-            ? filteredValidationView.allPowerShortages
-            : filteredValidationView.activePowerShortages;
+          const visibleStaffList = hideDismissedValidations
+            ? filteredValidationView.activeStaffViolations
+            : filteredValidationView.allStaffViolations;
+          const visibleHeadcountList = hideDismissedValidations
+            ? filteredValidationView.activeHeadcountShortages
+            : filteredValidationView.allHeadcountShortages;
+          const visibleSkillList = hideDismissedValidations
+            ? filteredValidationView.activeSkillShortages
+            : filteredValidationView.allSkillShortages;
+          const visiblePowerList = hideDismissedValidations
+            ? filteredValidationView.activePowerShortages
+            : filteredValidationView.allPowerShortages;
           return (
             <div
               ref={validationPanelRef}
@@ -22504,11 +22505,11 @@ ${messageText}`;
                           <label className="flex items-center gap-1 cursor-pointer font-bold text-slate-600 ml-auto">
                             <input
                               type="checkbox"
-                              checked={showDismissedValidations}
-                              onChange={e => setShowDismissedValidations(e.target.checked)}
+                              checked={hideDismissedValidations}
+                              onChange={e => setHideDismissedValidations(e.target.checked)}
                               className="rounded border-gray-300 text-slate-600"
                             />
-                            <span>確認済（除外）{filteredValidationView.dismissedCount}件を表示</span>
+                            <span>確認済（除外）{filteredValidationView.dismissedCount}件を非表示</span>
                           </label>
                         )}
                       </div>
@@ -23040,7 +23041,7 @@ ${messageText}`;
         {showChangeRequestModal && appUser && (
           <div
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-2 sm:p-4"
-            onClick={() => setShowChangeRequestModal(false)}
+            {...createSafeBackdropProps(() => setShowChangeRequestModal(false))}
           >
             <div
               className="bg-white rounded-xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden"
@@ -23396,10 +23397,10 @@ ${messageText}`;
         {showAdminChangeRequestsModal && isMasterAdmin && (
           <div
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-2 sm:p-4"
-            onClick={() => {
+            {...createSafeBackdropProps(() => {
               setShowAdminChangeRequestsModal(false);
               setExpandedChangeReqId(null);
-            }}
+            })}
           >
             <div
               className="bg-white rounded-xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden"
@@ -23945,7 +23946,7 @@ ${messageText}`;
           return (
             <div
               className="fixed inset-0 bg-black/50 flex items-center justify-center z-[90] p-3 sm:p-4"
-              onClick={() => setShowPrintModal(false)}
+              {...createSafeBackdropProps(() => setShowPrintModal(false))}
             >
               <div
                 className="bg-white rounded-xl shadow-2xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden border border-gray-200"
@@ -24318,7 +24319,7 @@ ${messageText}`;
     {showPersonalNoteModal && (
       <div
         className="fixed inset-0 z-[9995] bg-black/50 flex items-center justify-center p-3 print:hidden"
-        onClick={() => !isSavingPersonalNote && setShowPersonalNoteModal(false)}
+        {...createSafeBackdropProps(() => !isSavingPersonalNote && setShowPersonalNoteModal(false))}
       >
         <div
           className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden border border-blue-200"
@@ -24379,7 +24380,7 @@ ${messageText}`;
     {viewingRequestNoteStaff && (
       <div
         className="fixed inset-0 z-[9996] bg-black/45 flex items-center justify-center p-3 print:hidden"
-        onClick={() => setViewingRequestNoteStaff(null)}
+        {...createSafeBackdropProps(() => setViewingRequestNoteStaff(null))}
       >
         <div
           className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden border border-indigo-200"
@@ -24472,7 +24473,7 @@ ${messageText}`;
     {excelImportPreview && excelImportPlan && (
       <div
         className="fixed inset-0 z-[9990] print:hidden bg-black/50 flex items-center justify-center p-3 sm:p-4"
-        onClick={() => { if (!isImportingExcel) setExcelImportPreview(null); }}
+        {...createSafeBackdropProps(() => { if (!isImportingExcel) setExcelImportPreview(null); })}
       >
         <div
           className="bg-white rounded-xl shadow-2xl border border-gray-200 w-full max-w-xl max-h-[88vh] flex flex-col overflow-hidden"
@@ -24810,7 +24811,7 @@ ${messageText}`;
           `}</style>
           <div
             className="fixed inset-0 z-[120] bg-black/55 flex items-center justify-center p-2 sm:p-4 print:hidden"
-            onClick={() => setShowPersonalPrintModal(false)}
+            {...createSafeBackdropProps(() => setShowPersonalPrintModal(false))}
           >
             <div
               className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[94vh] flex flex-col overflow-hidden border border-gray-200"
@@ -24986,7 +24987,7 @@ ${messageText}`;
           {/* 木クリ勤務表 印刷・高画質画像出力モーダル（印刷時は非表示） */}
           <div
             className="fixed inset-0 z-[120] bg-black/55 flex items-center justify-center p-2 sm:p-4 print:hidden"
-            onClick={() => setShowKikuriPrintModal(false)}
+            {...createSafeBackdropProps(() => setShowKikuriPrintModal(false))}
           >
             <div
               className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden border border-amber-200"

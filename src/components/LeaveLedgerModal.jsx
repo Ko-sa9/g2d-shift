@@ -30,6 +30,7 @@ import {
   resolveLeaveThemeByOffCategory,
 } from '../utils/leaveLedger';
 import { computePaperFitMetrics } from '../utils/printExport';
+import { createSafeBackdropProps } from '../utils/modalBackdrop';
 
 const FISCAL_MONTH_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
 
@@ -1174,7 +1175,7 @@ export default function LeaveLedgerModal({
       {/* モーダル本体（印刷時は非表示） */}
       <div
         className="fixed inset-0 bg-black/50 flex items-center justify-center z-[115] p-2 sm:p-4 print:hidden"
-        onClick={handleCloseModal}
+        {...createSafeBackdropProps(handleCloseModal)}
       >
         <div
           ref={modalContainerRef}
