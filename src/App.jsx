@@ -2510,6 +2510,10 @@ export default function WorkScheduleApp() {
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
   const printSheetMeasureRef = useRef(null);
   const [isExportingPrintImage, setIsExportingPrintImage] = useState(false);
+  const [showPersonalPrintModal, setShowPersonalPrintModal] = useState(false);
+  const personalPrintMeasureRef = useRef(null);
+  const [personalPrintMeasuredSize, setPersonalPrintMeasuredSize] = useState({ width: 560, height: 680 });
+  const [isExportingPersonalImage, setIsExportingPersonalImage] = useState(false);
   const [excelCopyDone, setExcelCopyDone] = useState(false);
   const [excelMenuAnchor, setExcelMenuAnchor] = useState(null);
   const [excelImportPreview, setExcelImportPreview] = useState(null);
@@ -2619,9 +2623,16 @@ export default function WorkScheduleApp() {
   const [selectedAutoFillWeeks, setSelectedAutoFillWeeks] = useState([]);
   const [validationScopeDays, setValidationScopeDays] = useState(null);
   const [validationScopeLabel, setValidationScopeLabel] = useState('');
-  const [showValidationModal, setShowValidationModal] = useState(false); // Step 6: 検算チェック結果モーダル
+  const [showValidationModal, setShowValidationModal] = useState(false); // Step 6: 検算チェック結果パネル（フローティング移動可）
   const [showUncreatedDaysInValidation, setShowUncreatedDaysInValidation] = useState(false);
   const [autoFillValidationSummary, setAutoFillValidationSummary] = useState(null);
+  const [validationDismissedKeys, setValidationDismissedKeys] = useState({});
+  const [showDismissedValidations, setShowDismissedValidations] = useState(false);
+  const [validationPanelPos, setValidationPanelPos] = useState(null);
+  const validationPanelRef = useRef(null);
+  const validationDragCleanupRef = useRef(null);
+  const [validationJumpHighlight, setValidationJumpHighlight] = useState(null); // { day, staffId }
+  const validationJumpTimerRef = useRef(null);
   
   const [autoFillConditions, setAutoFillConditions] = useState(() => {
     const saved = localStorage.getItem('savedAutoFillConditions');
@@ -2829,6 +2840,7 @@ export default function WorkScheduleApp() {
     setUserInputs({});
     setChangeRequests([]);
     setIsScheduleFinalized(false);
+    setValidationDismissedKeys({});
     setPrevMonthShiftData({});
     setActivePopup(null);
 
@@ -2857,6 +2869,11 @@ export default function WorkScheduleApp() {
         setUserInputs(data.userInputs || {}); // ★追加: 保護リストを読み込む
         setChangeRequests(Array.isArray(data.changeRequests) ? data.changeRequests : []);
         setIsScheduleFinalized(Boolean(data.isFinalized));
+        setValidationDismissedKeys(
+          data.validationDismissedKeys && typeof data.validationDismissedKeys === 'object'
+            ? data.validationDismissedKeys
+            : {}
+        );
       } else {
         setShiftData({});
         setTaskData({});
@@ -2867,6 +2884,7 @@ export default function WorkScheduleApp() {
         setUserInputs({});
         setChangeRequests([]);
         setIsScheduleFinalized(false);
+        setValidationDismissedKeys({});
       }
       updateLoadedScheduleId(scheduleId);
     };
@@ -3298,6 +3316,17 @@ export default function WorkScheduleApp() {
     }
     return false;
   }, [year, month, adminSettings.deadlineDay]);
+
+  // #7: 一般職員ログイン時、今月以降の「希望締切後かつシフト未確定（完OFF）」の月は作成中シフト・タスク・ベルを非表示＆他画面ロック
+  const isStaffDraftMaskActive = useMemo(() => {
+    if (!appUser || appUser.role !== 'staff') return false;
+    if (isScheduleFinalized) return false;
+    if (!isAfterDeadlineForCurrentMonth) return false;
+    const now = new Date();
+    const curYm = now.getFullYear() * 12 + (now.getMonth() + 1);
+    const targetYm = year * 12 + month;
+    return targetYm >= curYm;
+  }, [appUser, isScheduleFinalized, isAfterDeadlineForCurrentMonth, year, month]);
 
   // カテゴリ3(B案): スタッフ用の勤務変更・交換申請モーダルを開く初期化ヘルパー
   const openStaffChangeRequestModal = (initialDay = 1, defaultMode = 'swap') => {
@@ -11182,24 +11211,222 @@ ${messageText}`;
     validationScopeDays,
   ]);
 
+  const filteredValidationView = useMemo(() => {
+    const dismissed = validationDismissedKeys || {};
+    const withKeysStaff = liveValidationReport.staffViolations.map(v => {
+      const vKey = `staff::${v.staffId}::${v.type}::${v.label}`;
+      return { ...v, vKey, isDismissed: Boolean(dismissed[vKey]) };
+    });
+    const withKeysHeadcount = liveValidationReport.dailyHeadcountShortages.map(dItem => {
+      const vKey = `headcount::${dItem.day}`;
+      return { ...dItem, vKey, isDismissed: Boolean(dismissed[vKey]) };
+    });
+    const withKeysSkill = liveValidationReport.dailySkillShortages.map(dItem => {
+      const vKey = `skill::${dItem.day}`;
+      return { ...dItem, vKey, isDismissed: Boolean(dismissed[vKey]) };
+    });
+    const withKeysPower = liveValidationReport.dailyPowerShortages.map(pItem => {
+      const vKey = `power::${pItem.day}`;
+      return { ...pItem, vKey, isDismissed: Boolean(dismissed[vKey]) };
+    });
+
+    const activeStaffViolations = withKeysStaff.filter(v => !v.isDismissed);
+    const activeHeadcountShortages = withKeysHeadcount.filter(d => !d.isDismissed);
+    const activeSkillShortages = withKeysSkill.filter(d => !d.isDismissed);
+    const activePowerShortages = withKeysPower.filter(p => !p.isDismissed);
+
+    const activeHardStaffViolationCount = activeStaffViolations.filter(v => v.severity === 'error').length;
+    const activeHeadcountNonMeDays = activeHeadcountShortages.filter(d => (d.nonMeItems?.length || 0) > 0).length;
+    const activeTotalActionableCount =
+      activeStaffViolations.length + activeHeadcountNonMeDays + activeSkillShortages.length;
+
+    const dismissedCount =
+      withKeysStaff.filter(v => v.isDismissed).length +
+      withKeysHeadcount.filter(d => d.isDismissed).length +
+      withKeysSkill.filter(d => d.isDismissed).length +
+      withKeysPower.filter(p => p.isDismissed).length;
+
+    return {
+      allStaffViolations: withKeysStaff,
+      allHeadcountShortages: withKeysHeadcount,
+      allSkillShortages: withKeysSkill,
+      allPowerShortages: withKeysPower,
+      activeStaffViolations,
+      activeHeadcountShortages,
+      activeSkillShortages,
+      activePowerShortages,
+      activeHardStaffViolationCount,
+      activeTotalActionableCount,
+      dismissedCount,
+    };
+  }, [liveValidationReport, validationDismissedKeys]);
+
+  const handleToggleDismissValidationKey = (vKey) => {
+    if (!isMasterAdmin || !vKey) return;
+    const nextVal = !validationDismissedKeys[vKey];
+    setValidationDismissedKeys(prev => {
+      const next = { ...(prev || {}) };
+      if (nextVal) next[vKey] = true;
+      else delete next[vKey];
+      return next;
+    });
+    patchScheduleDocFields([
+      {
+        path: ['validationDismissedKeys', vKey],
+        value: nextVal ? true : DELETE_SCHEDULE_FIELD,
+      },
+    ]);
+  };
+
+  const handleValidationPanelDragStart = useCallback((e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target instanceof Element && e.target.closest('button')) return;
+    const panelEl = validationPanelRef.current;
+    if (!panelEl) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (validationDragCleanupRef.current) {
+      validationDragCleanupRef.current();
+    }
+
+    const handleEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      handleEl.setPointerCapture?.(pointerId);
+    } catch {
+      // ignore
+    }
+
+    const rect = panelEl.getBoundingClientRect();
+    const originLeft = rect.left;
+    const originTop = rect.top;
+    const pw = rect.width;
+    const ph = rect.height;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const minLeft = margin;
+    const maxLeft = Math.max(margin, vw - pw - margin);
+    const minTop = margin;
+    const maxTop = Math.max(margin, vh - ph - margin);
+    const startX = e.clientX;
+    const startY = e.clientY;
+
+    const onPointerMove = (moveEv) => {
+      if (moveEv.pointerId !== pointerId) return;
+      const nextLeft = Math.min(maxLeft, Math.max(minLeft, originLeft + (moveEv.clientX - startX)));
+      const nextTop = Math.min(maxTop, Math.max(minTop, originTop + (moveEv.clientY - startY)));
+      setValidationPanelPos({ left: Math.round(nextLeft), top: Math.round(nextTop) });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      try {
+        handleEl.releasePointerCapture?.(pointerId);
+      } catch {
+        // ignore
+      }
+      validationDragCleanupRef.current = null;
+    };
+
+    const onPointerEnd = (endEv) => {
+      if (endEv.pointerId !== pointerId) return;
+      cleanup();
+    };
+
+    validationDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (validationDragCleanupRef.current) validationDragCleanupRef.current();
+      if (validationJumpTimerRef.current) clearTimeout(validationJumpTimerRef.current);
+    };
+  }, []);
+
+  const handleJumpFromValidation = ({ day = null, staffId = null, detailText = '' }) => {
+    let targetDay = day ? Number(day) : null;
+    if (!targetDay && detailText) {
+      const mMatch = String(detailText).match(new RegExp(`(?:^|[^0-9])${month}/(\\d{1,2})(?:[^0-9]|$)`));
+      if (mMatch) targetDay = Number(mMatch[1]);
+    }
+
+    if (validationJumpTimerRef.current) {
+      clearTimeout(validationJumpTimerRef.current);
+    }
+    setValidationJumpHighlight({ day: targetDay, staffId: staffId || null });
+    validationJumpTimerRef.current = setTimeout(() => {
+      setValidationJumpHighlight(null);
+    }, 2600);
+
+    const isKikuriWeekly = currentView === 'kikuri' && kikuriSubViewMode === 'weekly';
+    if (overallSubViewMode === 'daily' && !isKikuriWeekly) {
+      if (targetDay) {
+        setSelectedDailyViewDay(Math.max(1, Math.min(daysInMonth, targetDay)));
+      }
+      if (staffId) {
+        setTimeout(() => {
+          const escId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(staffId)) : String(staffId);
+          const rowEl = document.querySelector(`[data-daily-staff-row="${escId}"]`);
+          rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
+      }
+      return;
+    }
+
+    if (isKikuriWeekly) {
+      if (targetDay) {
+        setSelectedDailyViewDay(Math.max(1, Math.min(daysInMonth, targetDay)));
+        setOverallSubViewMode('daily');
+        setKikuriSubViewMode('daily');
+      }
+      return;
+    }
+
+    // 月間全体表表示中：該当セル／列ヘッダー／職員行へスムーズスクロール
+    setTimeout(() => {
+      const escStaff = staffId && typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(staffId)) : String(staffId || '');
+      let el = null;
+      if (staffId && targetDay) {
+        el = document.querySelector(`[data-kbd-cell="monthly"][data-staff-id="${escStaff}"][data-day="${targetDay}"][data-cell-type="shift"]`);
+      }
+      if (!el && targetDay) {
+        el = document.querySelector(`[data-monthly-day-header="${targetDay}"]`);
+      }
+      if (!el && staffId) {
+        el = document.querySelector(`[data-monthly-staff-row="${escStaff}"]`);
+      }
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      }
+    }, 30);
+  };
+
   const handleOpenValidationModal = () => {
     setAutoFillValidationSummary(null);
-    setShowValidationModal(true);
+    setShowValidationModal(prev => !prev);
   };
 
   // 検算モーダルからワンタップでAIチャットへ違反・不足箇所を引き継いで調整案を相談
   const handleConsultValidationWithAi = () => {
     const lines = [];
-    liveValidationReport.staffViolations.slice(0, 10).forEach(v => {
+    filteredValidationView.activeStaffViolations.slice(0, 10).forEach(v => {
       lines.push(`・[個人ルール] ${v.staffName}: ${v.label}（${v.detail}）`);
     });
-    liveValidationReport.dailyHeadcountShortages.slice(0, 10).forEach(dItem => {
+    filteredValidationView.activeHeadcountShortages.slice(0, 10).forEach(dItem => {
       const nonMe = dItem.nonMeItems;
       if (nonMe.length > 0) {
         lines.push(`・[人数不足] ${month}/${dItem.day}(${dItem.dowLabel}): ${nonMe.map(it => `${it.label} ${it.actual}/${it.target}名`).join('、')}`);
       }
     });
-    liveValidationReport.dailySkillShortages.slice(0, 10).forEach(dItem => {
+    filteredValidationView.activeSkillShortages.slice(0, 10).forEach(dItem => {
       lines.push(
         `・[必須スキル不足] ${month}/${dItem.day}(${dItem.dowLabel}): ` +
         dItem.items.map(it => `${it.catLabel}(${it.skillLabel} ${it.actual}/${it.target}名)`).join('、')
@@ -12329,6 +12556,7 @@ ${messageText}`;
     setPrevMonthShiftData({});
     setChangeLogs([]);
     setChangeRequests([]);
+    setValidationDismissedKeys({});
     setMonth(nm);
     setYear(ny);
   };
@@ -12617,10 +12845,62 @@ ${messageText}`;
     setShowKikuriPrintModal(true);
   };
 
+  const PERSONAL_PRINT_MARGIN_MM = 8;
+  const personalPrintPaperMetrics = useMemo(() => {
+    return computePaperFitMetrics({
+      paperSize: 'A4',
+      orientation: 'portrait',
+      marginMm: PERSONAL_PRINT_MARGIN_MM,
+      contentWidth: personalPrintMeasuredSize.width,
+      contentHeight: personalPrintMeasuredSize.height,
+      fitMode: 'auto',
+      allowUpscale: true,
+      minScale: 0.25,
+      maxScale: 1.6,
+    });
+  }, [personalPrintMeasuredSize]);
+
+  useLayoutEffect(() => {
+    if (!showPersonalPrintModal || !personalPrintMeasureRef.current) return;
+    const el = personalPrintMeasureRef.current;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    if (w > 0 && h > 0) {
+      setPersonalPrintMeasuredSize(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    }
+  }, [showPersonalPrintModal, year, month, shiftData, taskData, bellData, userInputs, isScheduleFinalized, isStaffDraftMaskActive]);
+
+  const handleExportPersonalCalendarPng = async () => {
+    if (!personalPrintMeasureRef.current || isExportingPersonalImage || !appUser) return;
+    setIsExportingPersonalImage(true);
+    try {
+      const res = await exportElementToPng({
+        element: personalPrintMeasureRef.current,
+        filename: `個人勤務表_${year}年${month}月_${appUser.name || '個人'}.png`,
+        scale: 3,
+        paddingPx: 18,
+      });
+      showHeaderNotice(`個人カレンダーの高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+    } catch (e) {
+      console.error('個人カレンダーPNG出力エラー:', e);
+      alert('画像出力に失敗しました: ' + (e?.message || e));
+    } finally {
+      setIsExportingPersonalImage(false);
+    }
+  };
+
   const handleOpenPrintModal = () => {
     setActivePopup(null);
     if (appUser?.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly') {
       triggerKikuriPrint();
+      return;
+    }
+    if (appUser?.role === 'staff' && viewMode === 'personal') {
+      setShowPersonalPrintModal(true);
+      return;
+    }
+    if (isStaffDraftMaskActive) {
+      showHeaderNotice('シフト作成中のため、確定後に全体表を印刷・画像保存できます');
       return;
     }
     const initialTeam =
@@ -13293,10 +13573,10 @@ ${messageText}`;
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [appUser]);
 
-  // 管理者向けキーボード操作（月間全体表・施設別表示）：最新クロージャをref経由で安全に実行
+  // 管理者向けキーボード操作（月間全体表・施設別表示・木クリ）＋一般職員の施設別日移動：最新クロージャをref経由で安全に実行
   const adminKeyboardHandlerRef = useRef(() => {});
   useEffect(() => {
-    if (!appUser || appUser.role !== 'admin') return;
+    if (!appUser) return;
     const onAdminKeyDown = (e) => {
       adminKeyboardHandlerRef.current(e);
     };
@@ -13538,7 +13818,7 @@ ${messageText}`;
   adminKeyboardHandlerRef.current = (e) => {
     if (!appUser) return;
     const isStaffDailyOnly =
-      appUser.role === 'staff' && viewMode === 'all' && overallSubViewMode === 'daily' && !activePopup;
+      appUser.role === 'staff' && viewMode === 'all' && overallSubViewMode === 'daily' && !activePopup && !isStaffDraftMaskActive;
     if (appUser.role !== 'admin' && !isStaffDailyOnly) return;
     if (e.isComposing || e.keyCode === 229) return;
     if (isAutoFillRunningRef.current) return;
@@ -13555,6 +13835,7 @@ ${messageText}`;
       confirmModal?.isOpen ||
       showTargetCountModal ||
       showPrintModal ||
+      showPersonalPrintModal ||
       showKikuriPrintModal ||
       showAnnualBellModal ||
       showLeaveLedgerModal ||
@@ -13564,7 +13845,6 @@ ${messageText}`;
       showUndoHistoryModal ||
       showSettingsModal ||
       showAutoFillModal ||
-      showValidationModal ||
       excelImportPreview
     );
     if (isAnyModalOpen) return;
@@ -14041,8 +14321,8 @@ ${messageText}`;
             )}
           </div>
           <div className="text-[9px] text-gray-500 whitespace-nowrap">
-            背景色：リーダー（施設色）・ME室(灰)・HHD(黄)・緊急待機番(橙)
-            {printShowMarks ? ' ／ マーク：個人希望(桃)・班固定(緑)' : ''}
+            背景色：リーダー（施設色）・ME室(灰)・HHD(黄)・緊急待機番(橙) ／ マーク：班固定(緑)
+            {printShowMarks ? '・個人希望(桃)' : ''}
           </div>
         </div>
         <table className="border-collapse border border-gray-400 bg-white text-gray-800">
@@ -14121,14 +14401,12 @@ ${messageText}`;
                 <td className="px-1.5 py-0.5 border border-gray-400 bg-white text-left whitespace-nowrap">
                   <div className="text-[11px] font-bold leading-tight text-gray-900 flex items-center gap-1">
                     <span>{staff.name}</span>
-                    {printShowMarks && (
-                      <span className="inline-flex items-center gap-0.5">
-                        {staff.skills?.isLeader && <ShieldCheck size={9} className="text-blue-500" />}
-                        {staff.skills?.isVeteran && <Star size={9} className="text-yellow-500" />}
-                        {getStaffRestrictionSummaryText(staff) && <ListFilter size={9} className="text-amber-500" />}
-                        {staff.excludeFromAi && <Lock size={9} className="text-red-500" />}
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-0.5">
+                      {staff.skills?.isLeader && <ShieldCheck size={9} className="text-blue-500" />}
+                      {staff.skills?.isVeteran && <Star size={9} className="text-yellow-500" />}
+                      {getStaffRestrictionSummaryText(staff) && <ListFilter size={9} className="text-amber-500" />}
+                      {staff.excludeFromAi && <Lock size={9} className="text-red-500" />}
+                    </span>
                   </div>
                   {printShowJobTitle && staff.jobTitle && (
                     <div className="text-[8px] leading-tight text-gray-500">{staff.jobTitle}</div>
@@ -14147,7 +14425,7 @@ ${messageText}`;
                   const reqReason = printShowMarks ? getUserRequestedReason(staff.id, day) : null;
                   const reqTaskCode = printShowMarks ? getUserRequestedTask(staff.id, day) : null;
                   const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
-                  const teamShiftLock = printShowMarks ? getTeamLockedShiftSource(staff.id, day) : null;
+                  const teamShiftLock = getVisibleAdminLockSource(staff.id, day);
                   const printHalfEffect = shift
                     ? resolveCellLeaveEffect({
                         shiftDef: shift,
@@ -14169,7 +14447,7 @@ ${messageText}`;
                     <td key={day} className="p-0 border border-gray-400 text-center align-middle">
                       <div className="flex flex-col w-full">
                         <div className={`relative h-[17px] flex items-center justify-center border-b border-gray-200 ${shiftBg}`}>
-                          {printShowMarks && teamShiftLock && (
+                          {teamShiftLock && (
                             renderAdminLockBadge(teamShiftLock, {
                               size: 'xs',
                               className: 'absolute top-0.5 left-0.5 pointer-events-none',
@@ -14278,7 +14556,7 @@ ${messageText}`;
   return (
     <>
       <div
-        className={`flex flex-col h-[100dvh] overflow-hidden bg-gray-100 text-sm font-sans ${showPrintModal || showKikuriPrintModal || showAnnualBellModal || showLeaveLedgerModal ? 'print:hidden' : ''}`}
+        className={`flex flex-col h-[100dvh] overflow-hidden bg-gray-100 text-sm font-sans ${showPrintModal || showPersonalPrintModal || showKikuriPrintModal || showAnnualBellModal || showLeaveLedgerModal ? 'print:hidden' : ''}`}
         onClick={() => {
           if (popupJustDraggedRef.current) {
             popupJustDraggedRef.current = false;
@@ -14482,23 +14760,23 @@ ${messageText}`;
                  onBlur={hideHeaderTooltip}
                  aria-label="シフト検算チェック"
                  className={`relative flex items-center justify-center h-9 px-2.5 gap-1 rounded transition font-bold border shadow-sm shrink-0 ${
-                   liveValidationReport.hardStaffViolationCount > 0
+                   filteredValidationView.activeHardStaffViolationCount > 0
                      ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
-                     : liveValidationReport.filledOperatingDaysCount > 0 && liveValidationReport.totalActionableCount === 0
+                     : liveValidationReport.filledOperatingDaysCount > 0 && filteredValidationView.activeTotalActionableCount === 0
                        ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
                        : 'bg-teal-50 hover:bg-teal-100 text-teal-800 border-teal-200'
-                 }`}
+                 } ${showValidationModal ? 'ring-2 ring-teal-400' : ''}`}
                >
                  <Search size={17} />
-                 {liveValidationReport.hardStaffViolationCount > 0 ? (
+                 {filteredValidationView.activeHardStaffViolationCount > 0 ? (
                    <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] leading-tight">
-                     {liveValidationReport.hardStaffViolationCount}
+                     {filteredValidationView.activeHardStaffViolationCount}
                    </span>
-                 ) : liveValidationReport.filledOperatingDaysCount > 0 && liveValidationReport.totalActionableCount > 0 ? (
+                 ) : liveValidationReport.filledOperatingDaysCount > 0 && filteredValidationView.activeTotalActionableCount > 0 ? (
                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] leading-tight">
-                     {liveValidationReport.totalActionableCount}
+                     {filteredValidationView.activeTotalActionableCount}
                    </span>
-                 ) : liveValidationReport.isFullMonthCreated && liveValidationReport.totalActionableCount === 0 ? (
+                 ) : liveValidationReport.isFullMonthCreated && filteredValidationView.activeTotalActionableCount === 0 ? (
                    <Check size={13} className="text-emerald-600" />
                  ) : null}
                </button>
@@ -14628,9 +14906,13 @@ ${messageText}`;
               <button
                 type="button"
                 onClick={handleOpenPrintModal}
-                aria-label="全体表を印刷・画像出力"
+                aria-label={viewMode === 'personal' ? '個人カレンダーを印刷・画像保存' : '全体表を印刷・画像出力'}
                 className="flex items-center justify-center w-9 h-9 bg-slate-50 hover:bg-slate-200 text-slate-700 rounded transition font-bold border border-slate-300 shadow-sm shrink-0"
-                title="全体表を印刷・高画質画像保存（A4 / B4 / A3）"
+                title={
+                  viewMode === 'personal'
+                    ? '個人カレンダーを印刷・高画質画像（PNG）保存'
+                    : '全体表を印刷・高画質画像保存（A4 / B4 / A3）'
+                }
               >
                 <Printer size={17} />
               </button>
@@ -14791,10 +15073,17 @@ ${messageText}`;
               <div className="bg-white rounded-lg shadow max-w-lg mx-auto overflow-hidden border">
                 <div className="bg-gray-50 px-3 sm:px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-bold text-gray-700 flex items-center gap-1.5 text-sm sm:text-base"><User size={17}/> {appUser.name}さんの勤務表</h3>
-                  <div className="flex items-center gap-2 sm:gap-3 text-xs text-gray-500">
-                    <div>木クリ: <span className="font-bold text-yellow-700 text-sm">{staffKikuriStats[appUser.id] || 0}回</span></div>
-                    <div>残業合計: <span className="font-bold text-red-600 text-sm">{staffOvertimeStats[appUser.id] || 0}h</span></div>
-                  </div>
+                  {isStaffDraftMaskActive ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold">
+                      <Lock size={11} />
+                      シフト作成中
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-2 sm:gap-3 text-xs text-gray-500">
+                      <div>木クリ: <span className="font-bold text-yellow-700 text-sm">{staffKikuriStats[appUser.id] || 0}回</span></div>
+                      <div>残業合計: <span className="font-bold text-red-600 text-sm">{staffOvertimeStats[appUser.id] || 0}h</span></div>
+                    </div>
+                  )}
                 </div>
                 <div className="px-3 sm:px-4 py-1.5 bg-slate-50/70 border-b flex items-center justify-between gap-2">
                   <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5">
@@ -14871,10 +15160,11 @@ ${messageText}`;
                         </button>
                         <button
                           type="button"
+                          disabled={isStaffDraftMaskActive}
                           onClick={() => openStaffChangeRequestModal(defaultCrDay, 'swap')}
-                          title="勤務変更申請（交換・単独変更）"
+                          title={isStaffDraftMaskActive ? 'シフト作成中のため、確定後に変更申請できます' : '勤務変更申請（交換・単独変更）'}
                           aria-label="勤務変更申請"
-                          className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
+                          className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-45 disabled:cursor-not-allowed text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
                         >
                           <ArrowLeftRight size={13} />
                           <span>変更</span>
@@ -15009,6 +15299,17 @@ ${messageText}`;
                     </div>
                   );
                 })()}
+                {isStaffDraftMaskActive && (
+                  <div className="px-3 sm:px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-start gap-2 text-[11px] sm:text-xs text-amber-900">
+                    <Lock size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                    <div className="leading-snug">
+                      <strong>{year}年{month}月のシフトは現在作成中です（確定後に公開されます）。</strong>
+                      <span className="block text-[10px] sm:text-[11px] text-amber-800/90 mt-0.5">
+                        ご本人が提出した希望のみ表示しています（作成途中のシフト・タスクは確定まで非表示です）。
+                      </span>
+                    </div>
+                  </div>
+                )}
                 {!isScheduleFinalized && (
                   <div className="px-4 py-1.5 bg-white border-b flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-gray-500">
                     <span>※日付横の「休○」は現在の休み希望人数</span>
@@ -15028,17 +15329,19 @@ ${messageText}`;
                 <div className="grid grid-cols-7 auto-rows-fr bg-gray-200 gap-px border-b border-gray-200">
                   {calendarDays.map((cell, idx) => {
                     const day = cell.currentMonth ? cell.day : null;
-                    const shiftCode = day ? shiftData[appUser.id]?.[day] : null;
-                    const taskCode = day ? taskData[appUser.id]?.[day] : null;
-                    const hasBell = day ? Boolean(bellData[appUser.id]?.[day]) : false;
-                    const autoHighlight = day ? autoShiftHighlightMap[`${appUser.id}_${day}`] : null;
-                    const shift = shiftDefs[shiftCode];
-                    const task = shiftDefs[taskCode];
+                    const shiftCode = isStaffDraftMaskActive ? null : (day ? shiftData[appUser.id]?.[day] : null);
+                    const taskCode = isStaffDraftMaskActive ? null : (day ? taskData[appUser.id]?.[day] : null);
+                    const hasBell = !isStaffDraftMaskActive && Boolean(day && bellData[appUser.id]?.[day]);
+                    const autoHighlight = !isStaffDraftMaskActive && day ? autoShiftHighlightMap[`${appUser.id}_${day}`] : null;
+                    const shift = shiftCode ? shiftDefs[shiftCode] : null;
+                    const task = taskCode ? shiftDefs[taskCode] : null;
                     const reqShiftCode = day ? getUserRequestedShift(appUser.id, day) : null;
                     const reqShift = reqShiftCode ? shiftDefs[reqShiftCode] : null;
+                    const reqTaskCode = day ? getUserRequestedTask(appUser.id, day) : null;
+                    const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                     const reqReason = day ? getUserRequestedReason(appUser.id, day) : '';
                     const rawPersonalUserEntry = day ? userInputs[appUser.id]?.[day] : null;
-                    const isClearedOffHope = shouldHideClearedOffHopeOnPersonalCalendar({
+                    const isClearedOffHope = !isStaffDraftMaskActive && shouldHideClearedOffHopeOnPersonalCalendar({
                       hasUpperShift: Boolean(shift),
                       reqShiftCode,
                       reqShiftDef: reqShift,
@@ -15181,7 +15484,7 @@ ${messageText}`;
                                 <span className="text-[9px] sm:text-[10px] font-bold text-pink-500 leading-tight text-center">
                                   {`${reqShift?.label || reqShiftCode}(希)`}
                                 </span>
-                              ) : isScheduleFinalized ? null : (
+                              ) : isScheduleFinalized || isStaffDraftMaskActive ? null : (
                                 <span className="text-[8px] text-gray-300">{isSun ? '' : '選択'}</span>
                               )}
                             </div>
@@ -15192,11 +15495,15 @@ ${messageText}`;
                                 hasBell ? 'bg-orange-200' : 'bg-white'
                               }`}
                             >
-                              {task && (
+                              {task ? (
                                 <span className={`font-bold text-xs leading-tight truncate max-w-full ${task.text || 'text-gray-700'}`}>
                                   {task.label}
                                 </span>
-                              )}
+                              ) : isStaffDraftMaskActive && reqTask ? (
+                                <span className="text-[9px] font-bold text-pink-500 leading-tight truncate max-w-full">
+                                  {`${reqTask.label}(希)`}
+                                </span>
+                              ) : null}
                             </div>
                           </div>
                         )}
@@ -15364,10 +15671,11 @@ ${messageText}`;
                       return (
                         <button
                           type="button"
+                          disabled={isStaffDraftMaskActive}
                           onClick={() => openStaffChangeRequestModal(targetDayForBtn, 'swap')}
-                          title="勤務変更申請（交換・単独変更）"
+                          title={isStaffDraftMaskActive ? 'シフト作成中のため、確定後に変更申請できます' : '勤務変更申請（交換・単独変更）'}
                           aria-label="勤務変更申請"
-                          className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
+                          className="relative flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 disabled:opacity-45 disabled:cursor-not-allowed text-amber-800 border border-amber-300 shadow-2xs text-xs font-bold transition shrink-0"
                         >
                           <ArrowLeftRight size={13} />
                           <span>変更</span>
@@ -15382,7 +15690,33 @@ ${messageText}`;
                   </div>
                 </div>
 
-                {appUser.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly' ? (
+                {isStaffDraftMaskActive ? (
+                  <main className="flex-1 overflow-auto bg-gray-100 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-xl border border-amber-200 shadow-sm max-w-md w-full p-6 text-center space-y-3">
+                      <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                        <Lock size={24} />
+                      </div>
+                      <h3 className="font-bold text-gray-800 text-base">
+                        {year}年{month}月のシフトは作成中です
+                      </h3>
+                      <p className="text-xs text-gray-600 leading-relaxed">
+                        希望締切後〜管理者によるシフト確定（「完」）までの間、施設別・全体表の閲覧を制限しています。<br />
+                        確定後に公開されますのでしばらくお待ちください。<br />
+                        ※ご自身の提出済み希望は「個人カレンダー」から確認できます。
+                      </p>
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('personal')}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition"
+                        >
+                          <User size={14} />
+                          個人カレンダーへ戻る
+                        </button>
+                      </div>
+                    </div>
+                  </main>
+                ) : appUser.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly' ? (
                   <KikuriScheduleView
                     year={year}
                     month={month}
@@ -15589,11 +15923,14 @@ ${messageText}`;
                       return (
                         <div
                           key={staff.id}
+                          data-daily-staff-row={staff.id}
                           ref={isMeRow ? dailyMeRowRef : null}
                           className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border transition min-w-0 ${
-                            isMeRow
-                              ? 'border-blue-300 bg-blue-50/40'
-                              : 'border-gray-200 bg-white hover:border-indigo-300'
+                            validationJumpHighlight?.staffId === staff.id
+                              ? 'border-teal-500 bg-teal-50/70 ring-2 ring-teal-400'
+                              : isMeRow
+                                ? 'border-blue-300 bg-blue-50/40'
+                                : 'border-gray-200 bg-white hover:border-indigo-300'
                           }`}
                         >
                           <div className="min-w-0 flex-1">
@@ -15962,8 +16299,8 @@ ${messageText}`;
                               </div>
                             </div>
 
-                            {/* 1〜末日のクイック日付切替バー */}
-                            <div className="flex items-center gap-1 overflow-x-auto pt-2 pb-0.5 pr-1.5 max-w-full">
+                            {/* 1〜末日のクイック日付切替バー（右上＝赤:人数/役割/リーダー不足、曜日下＝黄:未割当） */}
+                            <div className="flex items-stretch gap-1 overflow-x-auto pt-2 pb-0.5 pr-1.5 max-w-full">
                               {daysArray.map(dayNum => {
                                 const dSun = isSunday(year, month, dayNum);
                                 const dHol = isHoliday(year, month, dayNum, clinicClosedDays);
@@ -15971,14 +16308,14 @@ ${messageText}`;
                                 const isSelected = dayNum === d;
                                 const isDayToday = year === todayY && month === todayM && dayNum === todayD;
                                 const badgeInfo = appUser.role === 'admin' ? dailyDateBadgeMap[dayNum] : null;
-                                const badgeCount = badgeInfo?.badgeCount || 0;
-                                const isCritical = badgeInfo?.severity === 'critical';
+                                const criticalCnt = badgeInfo?.criticalCount || 0;
+                                const unassignedCnt = badgeInfo?.unassignedCnt || 0;
                                 return (
                                   <button
                                     key={dayNum}
                                     type="button"
                                     onClick={() => setSelectedDailyViewDay(dayNum)}
-                                    className={`relative min-w-[32px] py-1 px-1 rounded-md border text-center transition shrink-0 ${
+                                    className={`relative min-w-[34px] py-1 px-1 rounded-md border text-center transition shrink-0 flex flex-col items-center justify-start ${
                                       isSelected
                                         ? 'bg-indigo-600 text-white border-indigo-700 font-bold shadow-xs'
                                         : isDayToday
@@ -15999,19 +16336,24 @@ ${messageText}`;
                                     <div className="text-[9px] opacity-80 leading-tight">
                                       {['日', '月', '火', '水', '木', '金', '土'][dDow]}
                                     </div>
-                                    {badgeCount > 0 && (
+                                    {appUser.role === 'admin' && unassignedCnt > 0 && (
                                       <span
-                                        className={`absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center ${
-                                          isCritical
-                                            ? isSelected
-                                              ? 'bg-red-500 text-white ring-1 ring-white'
-                                              : 'bg-red-500 text-white'
-                                            : isSelected
-                                              ? 'bg-amber-300 text-amber-950'
-                                              : 'bg-amber-500 text-white'
+                                        className={`mt-0.5 px-1 py-[0.5px] rounded text-[8px] font-extrabold leading-none whitespace-nowrap ${
+                                          isSelected
+                                            ? 'bg-amber-300 text-amber-950'
+                                            : 'bg-amber-100 text-amber-900 border border-amber-300'
                                         }`}
                                       >
-                                        {badgeCount}
+                                        未{unassignedCnt}
+                                      </span>
+                                    )}
+                                    {criticalCnt > 0 && (
+                                      <span
+                                        className={`absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center bg-red-500 text-white ${
+                                          isSelected ? 'ring-1 ring-white' : ''
+                                        }`}
+                                      >
+                                        {criticalCnt}
                                       </span>
                                     )}
                                   </button>
@@ -16415,8 +16757,6 @@ ${messageText}`;
                         const isHol = isHoliday(year, month, day, clinicClosedDays);
                         const closedRule = getClinicClosedRuleMatch(year, month, day, clinicClosedDays);
                         const badgeInfo = appUser.role === 'admin' ? dailyDateBadgeMap[day] : null;
-                        const badgeCount = badgeInfo?.badgeCount || 0;
-                        const isCritical = badgeInfo?.severity === 'critical';
                         let bgClass = getDayColor(year, month, day, clinicClosedDays); 
                         let headerBg = 'bg-gray-50';
                         if(isSun || isHol) headerBg = 'bg-red-50'; 
@@ -16424,6 +16764,7 @@ ${messageText}`;
                         return (
                           <th
                             key={day}
+                            data-monthly-day-header={day}
                             rowSpan={appUser.role === 'admin' && adminRightFlatShifts.length > 0 ? 3 : 1}
                             onClick={() => {
                               setSelectedDailyViewDay(day);
@@ -16435,20 +16776,30 @@ ${messageText}`;
                                 ? `${badgeInfo.tooltip}\n（クリックで${month}/${day}の「施設別」表示へ）`
                                 : `クリックで${month}/${day}の「施設別」表示を開く`)
                             }
-                            className={`border-t border-b border-r min-w-[36px] px-0.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-inset hover:ring-indigo-400 transition relative ${headerBg} ${bgClass}`}
+                            className={`border-t border-b border-r min-w-[36px] px-0.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-inset hover:ring-indigo-400 transition relative ${headerBg} ${bgClass} ${
+                              validationJumpHighlight?.day === day ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/80' : ''
+                            }`}
                           >
-                            {badgeCount > 0 && (
+                            {(badgeInfo?.criticalCount || 0) > 0 && (
                               <span
-                                className={`absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center ${
-                                  isCritical ? 'bg-red-500 text-white' : 'bg-amber-500 text-white'
-                                }`}
+                                className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center bg-red-500 text-white"
                                 title={badgeInfo?.tooltip || ''}
                               >
-                                {badgeCount}
+                                {badgeInfo.criticalCount}
                               </span>
                             )}
                             <div className="text-xs font-bold leading-tight">{day}</div>
                             <div className="text-[11px] font-normal opacity-80 leading-tight">{['日','月','火','水','木','金','土'][getDayOfWeek(year, month, day)]}</div>
+                            {appUser.role === 'admin' && (badgeInfo?.unassignedCnt || 0) > 0 && (
+                              <div className="mt-0.5 flex justify-center">
+                                <span
+                                  className="px-1 py-[0.5px] rounded bg-amber-100 text-amber-900 border border-amber-300 text-[8px] font-extrabold leading-none whitespace-nowrap"
+                                  title={badgeInfo?.tooltip || ''}
+                                >
+                                  未{badgeInfo.unassignedCnt}
+                                </span>
+                              </div>
+                            )}
                           </th>
                         );
                       })}
@@ -16563,8 +16914,11 @@ ${messageText}`;
                       const useAdminTallRow = appUser.role === 'admin';
                       return (
                         <tr 
-                          key={staff.id} 
-                          className="group hover:bg-gray-50"
+                          key={staff.id}
+                          data-monthly-staff-row={staff.id}
+                          className={`group hover:bg-gray-50 ${
+                            validationJumpHighlight?.staffId === staff.id ? 'bg-teal-50/70' : ''
+                          }`}
                           draggable={isMasterAdmin}
                           onDragStart={(e) => e.dataTransfer.setData('text/plain', staff.id)}
                           onDragOver={(e) => e.preventDefault()}
@@ -22002,40 +22356,64 @@ ${messageText}`;
           </div>
         )}
 
-        {/* Step 6: 検算チェック結果モーダル */}
-        {showValidationModal && isMasterAdmin && (
-          <div
-            className="absolute inset-0 bg-black/50 z-[115] flex items-center justify-center p-4"
-            onClick={() => {
-              setShowValidationModal(false);
-              setAutoFillValidationSummary(null);
-            }}
-          >
+        {/* Step 6: 検算チェック結果フローティングパネル（移動可能・背面を直接操作可能・確認済チェック＆ジャンプ対応） */}
+        {showValidationModal && isMasterAdmin && (() => {
+          const visibleStaffList = showDismissedValidations
+            ? filteredValidationView.allStaffViolations
+            : filteredValidationView.activeStaffViolations;
+          const visibleHeadcountList = showDismissedValidations
+            ? filteredValidationView.allHeadcountShortages
+            : filteredValidationView.activeHeadcountShortages;
+          const visibleSkillList = showDismissedValidations
+            ? filteredValidationView.allSkillShortages
+            : filteredValidationView.activeSkillShortages;
+          const visiblePowerList = showDismissedValidations
+            ? filteredValidationView.allPowerShortages
+            : filteredValidationView.activePowerShortages;
+          return (
             <div
-              className="bg-white rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[85vh]"
+              ref={validationPanelRef}
+              style={
+                validationPanelPos
+                  ? { left: `${validationPanelPos.left}px`, top: `${validationPanelPos.top}px` }
+                  : { right: '16px', top: '68px' }
+              }
+              className="fixed z-[75] bg-white rounded-xl shadow-2xl border-2 border-teal-300/90 w-[min(94vw,540px)] max-h-[82vh] flex flex-col overflow-hidden print:hidden"
               onClick={e => e.stopPropagation()}
             >
-              <div className="p-4 border-b flex justify-between items-center bg-gradient-to-r from-teal-50 to-emerald-50">
-                <div>
-                  <h3 className="font-bold text-gray-800 flex items-center gap-2 text-teal-900">
-                    <Search size={18} className="text-teal-600" />
-                    シフト検算チェック（{year}年{month}月）
-                  </h3>
-                  <p className="text-[11px] text-teal-700/80 mt-0.5">
-                    連勤上限・月またぎ引き継ぎ・3クール制限・必要人数・必須スキルを一括チェックします
-                  </p>
+              <div
+                onPointerDown={handleValidationPanelDragStart}
+                onDragStart={e => e.preventDefault()}
+                title="ドラッグして移動（後ろのシフト表をそのまま編集できます）"
+                className="px-3.5 py-2.5 border-b flex justify-between items-center bg-gradient-to-r from-teal-50 to-emerald-50 cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <GripVertical size={16} className="text-teal-500 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="font-bold flex items-center gap-1.5 text-teal-900 text-sm truncate">
+                      <Search size={16} className="text-teal-600 shrink-0" />
+                      <span>シフト検算チェック（{year}年{month}月）</span>
+                    </h3>
+                    <p className="text-[10px] text-teal-700/80 truncate">
+                      項目クリックで対象日へ移動・ドラッグ移動＆背面編集可・✓でカウント除外
+                    </p>
+                  </div>
                 </div>
                 <button
+                  type="button"
+                  onPointerDown={e => e.stopPropagation()}
                   onClick={() => {
                     setShowValidationModal(false);
                     setAutoFillValidationSummary(null);
                   }}
+                  className="p-1 rounded hover:bg-teal-100 text-gray-500 hover:text-gray-700 shrink-0"
+                  title="閉じる"
                 >
-                  <X size={20} className="text-gray-400 hover:text-gray-600" />
+                  <X size={18} />
                 </button>
               </div>
 
-              <div className="p-4 flex-1 overflow-y-auto space-y-4">
+              <div className="p-3 flex-1 overflow-y-auto space-y-3">
                 {validationScopeLabel && (
                   <div className="px-3 py-2 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-between gap-2 text-xs text-teal-900">
                     <span>
@@ -22054,7 +22432,7 @@ ${messageText}`;
                   </div>
                 )}
                 {autoFillValidationSummary && (
-                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-1 leading-relaxed">
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-1 leading-relaxed">
                     <div className="font-bold flex items-center gap-1.5 text-amber-800">
                       <Sparkles size={14} className="text-amber-600 shrink-0" />
                       <span>
@@ -22065,13 +22443,13 @@ ${messageText}`;
                       </span>
                     </div>
                     <p>
-                      個人希望・各班管理者ロック・連勤上限を優先したため、以下の <strong>{liveValidationReport.totalActionableCount}件</strong> が未解消で残っています。手動で微調整するか、下のボタンからAIチャットで調整案を作成できます。
+                      残り <strong>{filteredValidationView.activeTotalActionableCount}件</strong> を背面シフト表で直接微調整できます。
                     </p>
                   </div>
                 )}
 
                 {liveValidationReport.filledOperatingDaysCount === 0 && !showUncreatedDaysInValidation ? (
-                  <div className="p-6 text-center bg-gray-50 border border-dashed rounded-xl space-y-2">
+                  <div className="p-5 text-center bg-gray-50 border border-dashed rounded-xl space-y-2">
                     <p className="text-sm font-bold text-gray-700">まだ出勤シフトが入力されていません</p>
                     <p className="text-xs text-gray-500">
                       手動でシフトを入力するか「AI作成」を実行すると、連勤・3クール・必要人数・必須スキルを一括検算できます。
@@ -22086,84 +22464,116 @@ ${messageText}`;
                   </div>
                 ) : (
                   <>
-                    {/* サマリーカード群 */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div className={`p-2.5 rounded-lg border text-center ${liveValidationReport.staffViolations.length > 0 ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                    {/* サマリーカード群（確認済チェック除外後のアクティブ件数） */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      <div className={`p-2 rounded-lg border text-center ${filteredValidationView.activeStaffViolations.length > 0 ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
                         <div className="text-[10px] font-bold opacity-80">個人ルール違反</div>
-                        <div className="text-lg font-extrabold">{liveValidationReport.staffViolations.length}<span className="text-xs font-normal ml-0.5">件</span></div>
+                        <div className="text-base font-extrabold">{filteredValidationView.activeStaffViolations.length}<span className="text-[11px] font-normal ml-0.5">件</span></div>
                       </div>
-                      <div className={`p-2.5 rounded-lg border text-center ${liveValidationReport.dailyHeadcountShortages.length > 0 ? 'bg-red-50 border-red-200 text-red-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                      <div className={`p-2 rounded-lg border text-center ${filteredValidationView.activeHeadcountShortages.length > 0 ? 'bg-red-50 border-red-200 text-red-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
                         <div className="text-[10px] font-bold opacity-80">必要人数不足日</div>
-                        <div className="text-lg font-extrabold">{liveValidationReport.dailyHeadcountShortages.length}<span className="text-xs font-normal ml-0.5">日</span></div>
+                        <div className="text-base font-extrabold">{filteredValidationView.activeHeadcountShortages.length}<span className="text-[11px] font-normal ml-0.5">日</span></div>
                       </div>
-                      <div className={`p-2.5 rounded-lg border text-center ${liveValidationReport.dailySkillShortages.length > 0 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                      <div className={`p-2 rounded-lg border text-center ${filteredValidationView.activeSkillShortages.length > 0 ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
                         <div className="text-[10px] font-bold opacity-80">必須スキル不足日</div>
-                        <div className="text-lg font-extrabold">{liveValidationReport.dailySkillShortages.length}<span className="text-xs font-normal ml-0.5">日</span></div>
+                        <div className="text-base font-extrabold">{filteredValidationView.activeSkillShortages.length}<span className="text-[11px] font-normal ml-0.5">日</span></div>
                       </div>
-                      <div className={`p-2.5 rounded-lg border text-center ${liveValidationReport.dailyPowerShortages.length > 0 ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
-                        <div className="text-[10px] font-bold opacity-80">パワーバランス偏り日</div>
-                        <div className="text-lg font-extrabold">{liveValidationReport.dailyPowerShortages.length}<span className="text-xs font-normal ml-0.5">日</span></div>
+                      <div className={`p-2 rounded-lg border text-center ${filteredValidationView.activePowerShortages.length > 0 ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                        <div className="text-[10px] font-bold opacity-80">パワー偏り日</div>
+                        <div className="text-base font-extrabold">{filteredValidationView.activePowerShortages.length}<span className="text-[11px] font-normal ml-0.5">日</span></div>
                       </div>
                     </div>
 
-                    {/* 作成途中の月の場合の未入力日フィルタ切替 */}
-                    {liveValidationReport.emptyOperatingDaysCount > 0 && (
-                      <div className="flex items-center justify-between px-3 py-2 bg-gray-50 border rounded-lg text-xs text-gray-600">
-                        <span>
-                          シフト入力済み営業日: <strong>{liveValidationReport.filledOperatingDaysCount} / {liveValidationReport.operatingDaysCount}日</strong>
-                          {!showUncreatedDaysInValidation && liveValidationReport.omittedEmptyDaysCount > 0 && (
-                            <span className="text-gray-400 ml-1">（※未入力の{liveValidationReport.omittedEmptyDaysCount}日は省略中）</span>
+                    {/* フィルタバー（未入力日／確認済除外の表示切替） */}
+                    {(liveValidationReport.emptyOperatingDaysCount > 0 || filteredValidationView.dismissedCount > 0) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-50 border rounded-lg text-[11px] text-gray-600">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {liveValidationReport.emptyOperatingDaysCount > 0 && (
+                            <label className="flex items-center gap-1 cursor-pointer font-bold text-teal-700">
+                              <input
+                                type="checkbox"
+                                checked={showUncreatedDaysInValidation}
+                                onChange={e => setShowUncreatedDaysInValidation(e.target.checked)}
+                                className="rounded border-gray-300 text-teal-600 focus:ring-teal-500"
+                              />
+                              <span>未入力の日も表示（入力済 {liveValidationReport.filledOperatingDaysCount}/{liveValidationReport.operatingDaysCount}日）</span>
+                            </label>
                           )}
-                        </span>
-                        <label className="flex items-center gap-1.5 cursor-pointer font-bold text-teal-700">
-                          <input
-                            type="checkbox"
-                            checked={showUncreatedDaysInValidation}
-                            onChange={e => setShowUncreatedDaysInValidation(e.target.checked)}
-                            className="rounded border-gray-300 text-teal-600 focus:ring-teal-500"
-                          />
-                          <span>未入力の日も表示</span>
-                        </label>
+                        </div>
+                        {filteredValidationView.dismissedCount > 0 && (
+                          <label className="flex items-center gap-1 cursor-pointer font-bold text-slate-600 ml-auto">
+                            <input
+                              type="checkbox"
+                              checked={showDismissedValidations}
+                              onChange={e => setShowDismissedValidations(e.target.checked)}
+                              className="rounded border-gray-300 text-slate-600"
+                            />
+                            <span>確認済（除外）{filteredValidationView.dismissedCount}件を表示</span>
+                          </label>
+                        )}
                       </div>
                     )}
 
                     {/* 全クリア時メッセージ */}
-                    {liveValidationReport.totalActionableCount === 0 && (
-                      <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
-                          <Check size={18} />
+                    {filteredValidationView.activeTotalActionableCount === 0 && (
+                      <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+                          <Check size={16} />
                         </div>
-                        <div className="text-xs leading-relaxed">
-                          <div className="font-bold text-sm text-emerald-800">ルール違反・人数不足・必須スキル不足はありません！</div>
-                          <div>
-                            {liveValidationReport.isFullMonthCreated
-                              ? '月間すべての営業日で勤務ルール・必要人数・必須スキルを満たしています。'
-                              : '現在入力されている日程において、ルール違反や不足は見つかりませんでした。'}
-                          </div>
+                        <div className="text-xs leading-snug">
+                          <div className="font-bold text-emerald-800">未解消のルール違反・人数不足・必須スキル不足はありません！</div>
+                          {filteredValidationView.dismissedCount > 0 && (
+                            <div className="text-[11px] text-emerald-700/80">
+                              （※確認済として除外した項目: {filteredValidationView.dismissedCount}件）
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
 
                     {/* 1. 個人の勤務ルール違反 */}
-                    {liveValidationReport.staffViolations.length > 0 && (
+                    {visibleStaffList.length > 0 && (
                       <div className="border border-rose-200 rounded-lg overflow-hidden">
-                        <div className="px-3 py-2 bg-rose-50 border-b border-rose-200 text-xs font-bold text-rose-800 flex items-center justify-between">
+                        <div className="px-2.5 py-1.5 bg-rose-50 border-b border-rose-200 text-xs font-bold text-rose-800 flex items-center justify-between">
                           <span className="flex items-center gap-1.5">
-                            <AlertTriangle size={14} className="text-rose-600" />
-                            個人の勤務ルール確認（{liveValidationReport.staffViolations.length}件）
+                            <AlertTriangle size={13} className="text-rose-600" />
+                            個人の勤務ルール確認（{filteredValidationView.activeStaffViolations.length}件）
                           </span>
-                          <span className="text-[10px] font-normal text-rose-600">連勤・3クール連続・上限・出勤日数</span>
+                          <span className="text-[10px] font-normal text-rose-600">クリックで該当セルへ移動</span>
                         </div>
-                        <div className="divide-y divide-rose-100 bg-white">
-                          {liveValidationReport.staffViolations.map((v, idx) => (
-                            <div key={`${v.staffId}_${v.type}_${idx}`} className="px-3 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                              <div className="flex items-center gap-2">
-                                <span className="font-bold text-gray-800 shrink-0">{v.staffName}</span>
-                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${v.severity === 'warn' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700'}`}>
-                                  {v.label}
-                                </span>
-                              </div>
-                              <span className="text-gray-600 text-[11px]">{v.detail}</span>
+                        <div className="divide-y divide-rose-100 bg-white max-h-44 overflow-y-auto">
+                          {visibleStaffList.map((v, idx) => (
+                            <div
+                              key={`${v.vKey}_${idx}`}
+                              className={`px-2.5 py-1.5 text-xs flex items-center gap-2 transition ${
+                                v.isDismissed ? 'bg-gray-50 opacity-55' : 'hover:bg-rose-50/50'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDismissValidationKey(v.vKey)}
+                                title={v.isDismissed ? '確認済を解除してカウントに戻す' : '確認済にしてカウントから外す'}
+                                className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${
+                                  v.isDismissed
+                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                    : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                                }`}
+                              >
+                                <Check size={12} strokeWidth={3} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpFromValidation({ staffId: v.staffId, detailText: v.detail })}
+                                className="flex-1 min-w-0 text-left flex flex-col gap-0.5 cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className={`font-bold text-gray-800 shrink-0 ${v.isDismissed ? 'line-through' : ''}`}>{v.staffName}</span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${v.severity === 'warn' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700'}`}>
+                                    {v.label}
+                                  </span>
+                                </div>
+                                <span className="text-gray-600 text-[11px] truncate">{v.detail}</span>
+                              </button>
                             </div>
                           ))}
                         </div>
@@ -22171,35 +22581,58 @@ ${messageText}`;
                     )}
 
                     {/* 2. 日別の必要人数不足 */}
-                    {liveValidationReport.dailyHeadcountShortages.length > 0 && (
+                    {visibleHeadcountList.length > 0 && (
                       <div className="border border-red-200 rounded-lg overflow-hidden">
-                        <div className="px-3 py-2 bg-red-50 border-b border-red-200 text-xs font-bold text-red-800 flex items-center justify-between">
+                        <div className="px-2.5 py-1.5 bg-red-50 border-b border-red-200 text-xs font-bold text-red-800 flex items-center justify-between">
                           <span className="flex items-center gap-1.5">
-                            <Users size={14} className="text-red-600" />
-                            シフト必要人数の不足（{liveValidationReport.dailyHeadcountShortages.length}日）
+                            <Users size={13} className="text-red-600" />
+                            シフト必要人数の不足（{filteredValidationView.activeHeadcountShortages.length}日）
                           </span>
-                          <span className="text-[10px] font-normal text-red-600">※ME室はOPE班管轄</span>
+                          <span className="text-[10px] font-normal text-red-600">クリックで対象日へ移動</span>
                         </div>
                         <div className="divide-y divide-red-100 bg-white max-h-48 overflow-y-auto">
-                          {liveValidationReport.dailyHeadcountShortages.map(dItem => (
-                            <div key={dItem.day} className="px-3 py-2 text-xs flex flex-wrap items-center gap-1.5">
-                              <span className="font-bold text-gray-800 w-16 shrink-0">
-                                {month}/{dItem.day}({dItem.dowLabel})
-                              </span>
-                              <div className="flex flex-wrap gap-1 flex-1">
-                                {dItem.items.map(it => (
-                                  <span
-                                    key={it.code}
-                                    className={`px-1.5 py-0.5 rounded border text-[11px] font-bold ${
-                                      it.isMeRoom
-                                        ? 'bg-gray-100 text-gray-600 border-gray-300'
-                                        : 'bg-red-50 text-red-700 border-red-200'
-                                    }`}
-                                  >
-                                    {it.label}: {it.actual}/{it.target}名{it.isMeRoom ? ' (OPE班)' : ''}
-                                  </span>
-                                ))}
-                              </div>
+                          {visibleHeadcountList.map(dItem => (
+                            <div
+                              key={dItem.vKey}
+                              className={`px-2.5 py-1.5 text-xs flex items-center gap-2 transition ${
+                                dItem.isDismissed ? 'bg-gray-50 opacity-55' : 'hover:bg-red-50/40'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDismissValidationKey(dItem.vKey)}
+                                title={dItem.isDismissed ? '確認済を解除してカウントに戻す' : '解消不可のため確認済にしてカウントから外す'}
+                                className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${
+                                  dItem.isDismissed
+                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                    : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                                }`}
+                              >
+                                <Check size={12} strokeWidth={3} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpFromValidation({ day: dItem.day })}
+                                className="flex-1 min-w-0 text-left flex flex-wrap items-center gap-1.5 cursor-pointer"
+                              >
+                                <span className={`font-bold text-gray-800 w-14 shrink-0 ${dItem.isDismissed ? 'line-through' : ''}`}>
+                                  {month}/{dItem.day}({dItem.dowLabel})
+                                </span>
+                                <div className="flex flex-wrap gap-1 flex-1">
+                                  {dItem.items.map(it => (
+                                    <span
+                                      key={it.code}
+                                      className={`px-1.5 py-0.5 rounded border text-[11px] font-bold ${
+                                        it.isMeRoom
+                                          ? 'bg-gray-100 text-gray-600 border-gray-300'
+                                          : 'bg-red-50 text-red-700 border-red-200'
+                                      }`}
+                                    >
+                                      {it.label}: {it.actual}/{it.target}名{it.isMeRoom ? ' (OPE班)' : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              </button>
                             </div>
                           ))}
                         </div>
@@ -22207,36 +22640,59 @@ ${messageText}`;
                     )}
 
                     {/* 3. 施設別の必須スキル不足 */}
-                    {liveValidationReport.dailySkillShortages.length > 0 && (
+                    {visibleSkillList.length > 0 && (
                       <div className="border border-amber-300 rounded-lg overflow-hidden">
-                        <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 text-xs font-bold text-amber-900 flex items-center justify-between">
+                        <div className="px-2.5 py-1.5 bg-amber-50 border-b border-amber-200 text-xs font-bold text-amber-900 flex items-center justify-between">
                           <span className="flex items-center gap-1.5">
-                            <ShieldCheck size={14} className="text-amber-600" />
-                            施設別の必須スキル不足（{liveValidationReport.dailySkillShortages.length}日）
+                            <ShieldCheck size={13} className="text-amber-600" />
+                            施設別の必須スキル不足（{filteredValidationView.activeSkillShortages.length}日）
                           </span>
-                          <span className="text-[10px] font-normal text-amber-700">集計欄オレンジ⚠表示と連動</span>
+                          <span className="text-[10px] font-normal text-amber-700">クリックで対象日へ移動</span>
                         </div>
                         <div className="divide-y divide-amber-100 bg-white max-h-48 overflow-y-auto">
-                          {liveValidationReport.dailySkillShortages.map(dItem => (
-                            <div key={dItem.day} className="px-3 py-2 text-xs flex flex-wrap items-center gap-1.5">
-                              <span className="font-bold text-gray-800 w-16 shrink-0">
-                                {month}/{dItem.day}({dItem.dowLabel})
-                              </span>
-                              <div className="flex flex-wrap gap-1.5 flex-1">
-                                {dItem.items.map((it, iIdx) => (
-                                  <span
-                                    key={`${it.catId}_${it.skillKey}_${iIdx}`}
-                                    className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
-                                  >
-                                    <span>{it.catLabel}（{it.skillLabel} {it.actual}/{it.target}名）</span>
-                                    {it.hint && (
-                                      <span className="text-[10px] font-normal text-teal-700 bg-teal-50 px-1 rounded border border-teal-200">
-                                        💡{it.hint}
-                                      </span>
-                                    )}
-                                  </span>
-                                ))}
-                              </div>
+                          {visibleSkillList.map(dItem => (
+                            <div
+                              key={dItem.vKey}
+                              className={`px-2.5 py-1.5 text-xs flex items-center gap-2 transition ${
+                                dItem.isDismissed ? 'bg-gray-50 opacity-55' : 'hover:bg-amber-50/40'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDismissValidationKey(dItem.vKey)}
+                                title={dItem.isDismissed ? '確認済を解除してカウントに戻す' : '確認済にしてカウントから外す'}
+                                className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${
+                                  dItem.isDismissed
+                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                    : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                                }`}
+                              >
+                                <Check size={12} strokeWidth={3} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpFromValidation({ day: dItem.day })}
+                                className="flex-1 min-w-0 text-left flex flex-wrap items-center gap-1.5 cursor-pointer"
+                              >
+                                <span className={`font-bold text-gray-800 w-14 shrink-0 ${dItem.isDismissed ? 'line-through' : ''}`}>
+                                  {month}/{dItem.day}({dItem.dowLabel})
+                                </span>
+                                <div className="flex flex-wrap gap-1 flex-1">
+                                  {dItem.items.map((it, iIdx) => (
+                                    <span
+                                      key={`${it.catId}_${it.skillKey}_${iIdx}`}
+                                      className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <span>{it.catLabel}（{it.skillLabel} {it.actual}/{it.target}名）</span>
+                                      {it.hint && (
+                                        <span className="text-[10px] font-normal text-teal-700 bg-teal-50 px-1 rounded border border-teal-200">
+                                          💡{it.hint}
+                                        </span>
+                                      )}
+                                    </span>
+                                  ))}
+                                </div>
+                              </button>
                             </div>
                           ))}
                         </div>
@@ -22244,16 +22700,41 @@ ${messageText}`;
                     )}
 
                     {/* 4. 参考：施設間パワーバランス偏り日（折りたたみ） */}
-                    {liveValidationReport.dailyPowerShortages.length > 0 && (
+                    {visiblePowerList.length > 0 && (
                       <details className="border border-gray-200 rounded-lg bg-gray-50/60 overflow-hidden text-xs">
-                        <summary className="px-3 py-2 cursor-pointer font-bold text-gray-600 hover:bg-gray-100 select-none">
-                          参考：施設間のパワーバランス（1人あたり平均スコア）に偏りがある日（{liveValidationReport.dailyPowerShortages.length}日・クリックで展開）
+                        <summary className="px-2.5 py-1.5 cursor-pointer font-bold text-gray-600 hover:bg-gray-100 select-none">
+                          参考：パワーバランス偏り日（{filteredValidationView.activePowerShortages.length}日・クリックで展開）
                         </summary>
-                        <div className="divide-y divide-gray-100 bg-white max-h-40 overflow-y-auto border-t">
-                          {liveValidationReport.dailyPowerShortages.map(pItem => (
-                            <div key={pItem.day} className="px-3 py-1.5 flex flex-wrap items-center gap-2 text-[11px] text-gray-600">
-                              <span className="font-bold text-gray-700 w-16 shrink-0">{month}/{pItem.day}({pItem.dowLabel})</span>
-                              <span>{pItem.items.join(' ／ ')}</span>
+                        <div className="divide-y divide-gray-100 bg-white max-h-36 overflow-y-auto border-t">
+                          {visiblePowerList.map(pItem => (
+                            <div
+                              key={pItem.vKey}
+                              className={`px-2.5 py-1.5 flex items-center gap-2 text-[11px] text-gray-600 ${
+                                pItem.isDismissed ? 'bg-gray-50 opacity-55' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDismissValidationKey(pItem.vKey)}
+                                title={pItem.isDismissed ? '確認済を解除' : '確認済にしてカウントから外す'}
+                                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
+                                  pItem.isDismissed
+                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                    : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                                }`}
+                              >
+                                <Check size={10} strokeWidth={3} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleJumpFromValidation({ day: pItem.day })}
+                                className="flex-1 text-left flex flex-wrap items-center gap-1.5 cursor-pointer"
+                              >
+                                <span className={`font-bold text-gray-700 w-14 shrink-0 ${pItem.isDismissed ? 'line-through' : ''}`}>
+                                  {month}/{pItem.day}({pItem.dowLabel})
+                                </span>
+                                <span>{pItem.items.join(' ／ ')}</span>
+                              </button>
                             </div>
                           ))}
                         </div>
@@ -22263,15 +22744,15 @@ ${messageText}`;
                 )}
               </div>
 
-              <div className="p-3.5 border-t bg-gray-50 flex flex-wrap items-center justify-end gap-2">
-                {liveValidationReport.filledOperatingDaysCount > 0 && liveValidationReport.totalActionableCount > 0 && (
+              <div className="px-3 py-2 border-t bg-gray-50 flex flex-wrap items-center justify-end gap-2 shrink-0">
+                {liveValidationReport.filledOperatingDaysCount > 0 && filteredValidationView.activeTotalActionableCount > 0 && (
                   <button
                     type="button"
                     onClick={handleConsultValidationWithAi}
-                    className="px-3.5 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition"
+                    className="px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition"
                   >
-                    <Bot size={15} />
-                    AIチャットで調整案を作成する
+                    <Bot size={14} />
+                    AIチャットで調整案
                   </button>
                 )}
                 <button
@@ -22280,14 +22761,14 @@ ${messageText}`;
                     setShowValidationModal(false);
                     setAutoFillValidationSummary(null);
                   }}
-                  className="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg text-xs font-bold transition"
+                  className="px-3.5 py-1.5 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg text-xs font-bold transition"
                 >
-                  閉じて手動で調整する
+                  閉じる
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {isAiLoading && !showAiModal && (
           isMonitorMinimized ? (
@@ -22846,18 +23327,11 @@ ${messageText}`;
                 <div className="flex justify-end gap-2 pt-2 border-t border-gray-200">
                   <button
                     type="button"
-                    onClick={() => setShowChangeRequestModal(false)}
-                    className="px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs sm:text-sm transition"
-                  >
-                    閉じる
-                  </button>
-                  <button
-                    type="button"
                     onClick={handleSubmitChangeRequest}
-                    className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs sm:text-sm shadow transition flex items-center gap-1.5"
+                    className="px-6 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs sm:text-sm shadow transition flex items-center gap-1.5"
                   >
                     <Check size={16} />
-                    管理者に申請を送る
+                    申請
                   </button>
                 </div>
 
@@ -23598,7 +24072,7 @@ ${messageText}`;
                       onChange={e => setPrintShowMarks(e.target.checked)}
                       className="rounded text-blue-600"
                     />
-                    マークを表示（希望・班固定・スキル）
+                    希望マークを表示（班固定・スキルは常時表示）
                   </label>
 
                   <label className="inline-flex items-center gap-1 cursor-pointer text-gray-700">
@@ -23647,7 +24121,7 @@ ${messageText}`;
                       {printPaperMetrics.label} {printOrientation === 'landscape' ? '横' : '縦'}（{printPaperMetrics.widthMm}×{printPaperMetrics.heightMm}mm）
                     </span>
                     <span className="bg-white/90 px-2 py-0.5 rounded border border-gray-300">
-                      対象: 職員 {printStaffList.length}名分（マーク:{printShowMarks ? '表示' : '非表示'}{printOrientation === 'landscape' ? ` ／ 個人集計[${adminCountDisplayMode === 'slot' ? 'シフト表示別' : '施設別'}]を表示` : ''}）
+                      対象: 職員 {printStaffList.length}名分（希望マーク:{printShowMarks ? '表示' : '非表示'}{printOrientation === 'landscape' ? ` ／ 個人集計[${adminCountDisplayMode === 'slot' ? 'シフト表示別' : '施設別'}]を表示` : ''}）
                     </span>
                     {overflowsPaper && (
                       <span className="bg-rose-100 text-rose-700 border border-rose-300 px-2 py-0.5 rounded font-bold">
@@ -23760,7 +24234,7 @@ ${messageText}`;
             }
           }
         `}</style>
-        <div id="print-sheet-root" className={`hidden ${showAnnualBellModal || showLeaveLedgerModal || showKikuriPrintModal ? '' : 'print:block'} bg-white`}>
+        <div id="print-sheet-root" className={`hidden ${showAnnualBellModal || showLeaveLedgerModal || showKikuriPrintModal || showPersonalPrintModal ? '' : 'print:block'} bg-white`}>
           <div
             style={{
               width: `${Math.ceil(printMeasuredSize.width * printPaperMetrics.effectiveScale) + 2}px`,
@@ -23825,7 +24299,8 @@ ${messageText}`;
       initialMonth={month}
       currentYear={year}
       currentMonth={month}
-      currentShiftData={shiftData}
+      currentShiftData={isStaffDraftMaskActive ? {} : shiftData}
+      deadlineDay={adminSettings.deadlineDay}
       staffList={staffList}
       shiftDefs={shiftDefs}
       categoryDefs={categoryDefs}
@@ -24184,6 +24659,268 @@ ${messageText}`;
         </div>
       </div>
     )}
+    {showPersonalPrintModal && appUser?.role === 'staff' && (() => {
+      const previewPaperScale = Math.min(
+        460 / Math.max(1, personalPrintPaperMetrics.widthPx),
+        440 / Math.max(1, personalPrintPaperMetrics.heightPx)
+      );
+      const paperBoxW = Math.round(personalPrintPaperMetrics.widthPx * previewPaperScale);
+      const paperBoxH = Math.round(personalPrintPaperMetrics.heightPx * previewPaperScale);
+      const marginPx = Math.round(PERSONAL_PRINT_MARGIN_MM * PRINT_PX_PER_MM * previewPaperScale);
+      const previewContentScale = personalPrintPaperMetrics.effectiveScale * previewPaperScale;
+      const renderPersonalSheetNode = () => (
+        <div style={{ width: '560px' }} className="bg-white text-gray-900 rounded-lg border border-gray-300 overflow-hidden">
+          <div className="bg-slate-50 px-4 py-2.5 border-b border-gray-300 flex items-center justify-between gap-2">
+            <div className="font-bold text-gray-800 text-sm flex items-center gap-1.5">
+              <User size={16} className="text-blue-600" />
+              <span>{year}年{month}月 {appUser.name}さんの勤務表</span>
+            </div>
+            {isStaffDraftMaskActive ? (
+              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                シフト作成中（本人希望のみ表示）
+              </span>
+            ) : (
+              <div className="flex items-center gap-3 text-xs text-gray-600">
+                <span>木クリ: <strong className="text-yellow-700">{staffKikuriStats[appUser.id] || 0}回</strong></span>
+                <span>残業合計: <strong className="text-red-600">{staffOvertimeStats[appUser.id] || 0}h</strong></span>
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-7 border-b border-gray-300 bg-gray-100 text-center text-xs font-bold text-gray-600">
+            <div className="py-1.5 text-red-500">日</div>
+            <div className="py-1.5">月</div>
+            <div className="py-1.5">火</div>
+            <div className="py-1.5">水</div>
+            <div className="py-1.5">木</div>
+            <div className="py-1.5">金</div>
+            <div className="py-1.5 text-blue-500">土</div>
+          </div>
+          <div className="grid grid-cols-7 bg-gray-200 gap-px">
+            {calendarDays.map((cell, idx) => {
+              const day = cell.currentMonth ? cell.day : null;
+              const rawShiftCode = day ? shiftData[appUser.id]?.[day] : null;
+              const rawTaskCode = day ? taskData[appUser.id]?.[day] : null;
+              const hasBell = !isStaffDraftMaskActive && Boolean(day && bellData[appUser.id]?.[day]);
+              const autoHighlight = !isStaffDraftMaskActive && day ? autoShiftHighlightMap[`${appUser.id}_${day}`] : null;
+              const shiftCode = isStaffDraftMaskActive ? null : rawShiftCode;
+              const taskCode = isStaffDraftMaskActive ? null : rawTaskCode;
+              const shift = shiftCode ? shiftDefs[shiftCode] : null;
+              const task = taskCode ? shiftDefs[taskCode] : null;
+              const reqShiftCode = day ? getUserRequestedShift(appUser.id, day) : null;
+              const reqShift = reqShiftCode ? shiftDefs[reqShiftCode] : null;
+              const reqTaskCode = day ? getUserRequestedTask(appUser.id, day) : null;
+              const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
+              const rawPersonalUserEntry = day ? userInputs[appUser.id]?.[day] : null;
+              const isClearedOffHope = !isStaffDraftMaskActive && shouldHideClearedOffHopeOnPersonalCalendar({
+                hasUpperShift: Boolean(shift),
+                reqShiftCode,
+                reqShiftDef: reqShift,
+                rawUserEntry: rawPersonalUserEntry,
+                isScheduleFinalized,
+                isTrueOffFn: (def) => isTrueOffShiftDef(def, categoryDefs),
+                isReqCatFn: (catId) => isReqCategoryId(catId, categoryDefs),
+              });
+              const cellYear = cell.date.getFullYear();
+              const cellMonth = cell.date.getMonth() + 1;
+              const cellDay = cell.date.getDate();
+              const isSun = cell.date.getDay() === 0;
+              const isSat = cell.date.getDay() === 6;
+              const isHol = isHoliday(cellYear, cellMonth, cellDay, clinicClosedDays);
+              const bg = !cell.currentMonth
+                ? 'bg-gray-50'
+                : isSun
+                  ? 'bg-red-50'
+                  : isSat
+                    ? 'bg-blue-50'
+                    : 'bg-white';
+              return (
+                <div key={idx} className={`${bg} min-h-[76px] p-1 flex flex-col`}>
+                  <div className={`flex items-center justify-between -mx-1 -mt-1 px-1.5 pt-1 pb-0.5 mb-1 border-b ${
+                    !isSun && isHol && cell.currentMonth ? 'bg-red-50 border-red-100' : 'border-transparent'
+                  }`}>
+                    <span className={`text-[11px] font-bold leading-none ${
+                      !cell.currentMonth ? 'opacity-30' : ''
+                    } ${isSun || isHol ? 'text-red-500' : isSat ? 'text-blue-600' : 'text-gray-700'}`}>
+                      {cellDay}
+                    </span>
+                  </div>
+                  {cell.currentMonth && (
+                    <div className="flex-1 flex flex-col rounded border border-gray-200 overflow-hidden bg-white">
+                      <div className={`h-1/2 flex-1 border-b border-gray-100 flex flex-col items-center justify-center px-0.5 ${
+                        shift ? (autoHighlight?.bgClass || 'bg-white') : !isScheduleFinalized && reqShiftCode && !isClearedOffHope ? 'bg-pink-50/70' : 'bg-white'
+                      }`}>
+                        {shift ? (
+                          shift.hideLabelOnGrid ? null : (
+                            <span className={`font-bold text-xs leading-none ${shift.text}`}>{shift.label}</span>
+                          )
+                        ) : isClearedOffHope ? null : !isScheduleFinalized && reqShiftCode ? (
+                          <span className="text-[10px] font-bold text-pink-600 leading-none">
+                            {`${reqShift?.label || reqShiftCode}(希)`}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className={`h-1/2 flex-1 flex items-center justify-center px-0.5 ${hasBell ? 'bg-orange-200' : 'bg-white'}`}>
+                        {task ? (
+                          <span className={`font-bold text-[11px] leading-none truncate max-w-full ${task.text || 'text-gray-700'}`}>
+                            {task.label}
+                          </span>
+                        ) : isStaffDraftMaskActive && reqTask ? (
+                          <span className="text-[9px] font-bold text-pink-600 leading-none truncate max-w-full">
+                            {`${reqTask.label}(希)`}
+                          </span>
+                        ) : hasBell ? (
+                          <Bell size={12} className="text-orange-700" />
+                        ) : null}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="px-3 py-1.5 bg-gray-50 border-t border-gray-200 text-[10px] text-gray-500 flex items-center justify-between">
+            <span>上段: シフト / 下段: タスク（橙背景は緊急待機番）</span>
+            <span>{year}年{month}月</span>
+          </div>
+        </div>
+      );
+      return (
+        <>
+          <style>{`
+            @media print {
+              @page {
+                size: A4 portrait;
+                margin: ${PERSONAL_PRINT_MARGIN_MM}mm;
+              }
+              html, body {
+                margin: 0 !important;
+                padding: 0 !important;
+                width: auto !important;
+                height: auto !important;
+                overflow: visible !important;
+                background: #ffffff !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
+              #personal-print-sheet-root * {
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
+            }
+          `}</style>
+          <div
+            className="fixed inset-0 z-[120] bg-black/55 flex items-center justify-center p-2 sm:p-4 print:hidden"
+            onClick={() => setShowPersonalPrintModal(false)}
+          >
+            <div
+              className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[94vh] flex flex-col overflow-hidden border border-gray-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b bg-slate-50 flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <Printer size={18} className="text-blue-600" />
+                  <h3 className="font-bold text-gray-800 text-sm sm:text-base">
+                    個人カレンダー 印刷・高画質画像保存（{year}年{month}月）
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPersonalPrintModal(false)}
+                  className="p-1 text-gray-400 hover:text-gray-600 rounded"
+                  title="閉じる"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="flex-1 overflow-auto bg-gray-200/80 p-4 flex flex-col items-center justify-center min-h-[260px]">
+                <div
+                  className="bg-white shadow-lg border border-gray-300"
+                  style={{
+                    width: `${paperBoxW}px`,
+                    height: `${paperBoxH}px`,
+                    padding: `${marginPx}px`,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.ceil(personalPrintMeasuredSize.width * previewContentScale) + 2}px`,
+                      height: `${Math.ceil(personalPrintMeasuredSize.height * previewContentScale) + 2}px`,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      ref={personalPrintMeasureRef}
+                      className="inline-block"
+                      style={{
+                        width: '560px',
+                        transform: `scale(${previewContentScale})`,
+                        transformOrigin: 'top left',
+                      }}
+                    >
+                      {renderPersonalSheetNode()}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="px-4 py-3 border-t bg-gray-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+                <p className="text-[11px] text-gray-500">
+                  ※ スマホ保存や共有には右の「画像保存（高画質PNG）」が便利です。印刷はA4縦1枚に自動フィットします。
+                </p>
+                <div className="flex items-center justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowPersonalPrintModal(false)}
+                    className="px-3 py-1.5 rounded border border-gray-300 bg-white hover:bg-gray-100 text-gray-700 text-xs font-bold"
+                  >
+                    閉じる
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportPersonalCalendarPng}
+                    disabled={isExportingPersonalImage}
+                    title="個人カレンダーを高画質画像（PNG・3倍解像度）として保存"
+                    aria-label="個人カレンダー画像保存"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 text-white text-xs font-bold shadow-sm transition"
+                  >
+                    {isExportingPersonalImage ? <Loader2 size={15} className="animate-spin" /> : <ImageDown size={15} />}
+                    <span>画像保存</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    title="A4縦で印刷する"
+                    aria-label="A4縦で印刷する"
+                    className="flex items-center justify-center w-9 h-8 rounded bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition"
+                  >
+                    <Printer size={16} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="personal-print-sheet-root" className="hidden print:block bg-white">
+            <div
+              style={{
+                width: `${Math.ceil(personalPrintMeasuredSize.width * personalPrintPaperMetrics.effectiveScale) + 2}px`,
+                height: `${Math.ceil(personalPrintMeasuredSize.height * personalPrintPaperMetrics.effectiveScale) + 2}px`,
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: '560px',
+                  transform: `scale(${personalPrintPaperMetrics.effectiveScale})`,
+                  transformOrigin: 'top left',
+                }}
+              >
+                {renderPersonalSheetNode()}
+              </div>
+            </div>
+          </div>
+        </>
+      );
+    })()}
     {showKikuriPrintModal && (() => {
       const printWeeks = buildMondayFirstWeeks(year, month);
       const printMembersByDay = {};
