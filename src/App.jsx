@@ -3206,9 +3206,9 @@ export default function WorkScheduleApp() {
       }
     }
     const labelMap = {
-      visible: '表示（未確定）',
-      hidden: '非表示（作成中）',
-      finalized: '確定（完）',
+      visible: '表示',
+      hidden: '非表示',
+      finalized: '確定',
     };
     showHeaderNotice(`${year}年${month}月を「${labelMap[nextState] || nextState}」に切り替えました`);
   };
@@ -14841,19 +14841,19 @@ ${messageText}`;
                  onMouseEnter={(e) => showHeaderTooltip(
                    e,
                    schedulePublishState === 'finalized'
-                     ? `${year}年${month}月：確定（完）— クリックで表示 / 非表示 / 確定を切替`
+                     ? `${year}年${month}月：確定 — クリックで表示 / 非表示 / 確定を切替`
                      : schedulePublishState === 'hidden'
-                       ? `${year}年${month}月：非表示（作成中）— 一般職員は本人の希望のみ閲覧可（クリックで切替）`
-                       : `${year}年${month}月：表示（未確定）— クリックで表示 / 非表示 / 確定を切替`
+                       ? `${year}年${month}月：非表示 — 一般職員は本人の希望のみ閲覧可（クリックで切替）`
+                       : `${year}年${month}月：表示 — クリックで表示 / 非表示 / 確定を切替`
                  )}
                  onMouseLeave={hideHeaderTooltip}
                  onFocus={(e) => showHeaderTooltip(
                    e,
                    schedulePublishState === 'finalized'
-                     ? `${year}年${month}月：確定（完）— クリックで表示 / 非表示 / 確定を切替`
+                     ? `${year}年${month}月：確定 — クリックで表示 / 非表示 / 確定を切替`
                      : schedulePublishState === 'hidden'
-                       ? `${year}年${month}月：非表示（作成中）— 一般職員は本人の希望のみ閲覧可（クリックで切替）`
-                       : `${year}年${month}月：表示（未確定）— クリックで表示 / 非表示 / 確定を切替`
+                       ? `${year}年${month}月：非表示 — 一般職員は本人の希望のみ閲覧可（クリックで切替）`
+                       : `${year}年${month}月：表示 — クリックで表示 / 非表示 / 確定を切替`
                  )}
                  onBlur={hideHeaderTooltip}
                  aria-label="公開状態・シフト確定の切替"
@@ -24532,7 +24532,7 @@ ${messageText}`;
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-1">
               <span className={`text-xs font-bold ${schedulePublishState === 'visible' ? 'text-blue-800' : 'text-gray-800'}`}>
-                表示（未確定）
+                表示
               </span>
               {schedulePublishState === 'visible' && <Check size={14} className="text-blue-600 shrink-0" />}
             </div>
@@ -24552,7 +24552,7 @@ ${messageText}`;
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-1">
               <span className={`text-xs font-bold ${schedulePublishState === 'hidden' ? 'text-amber-900' : 'text-gray-800'}`}>
-                非表示（作成中）
+                非表示
               </span>
               {schedulePublishState === 'hidden' && <Check size={14} className="text-amber-600 shrink-0" />}
             </div>
@@ -24572,7 +24572,7 @@ ${messageText}`;
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-1">
               <span className={`text-xs font-bold ${schedulePublishState === 'finalized' ? 'text-emerald-800' : 'text-gray-800'}`}>
-                確定（完）
+                確定
               </span>
               {schedulePublishState === 'finalized' && <Check size={14} className="text-emerald-600 shrink-0" />}
             </div>
