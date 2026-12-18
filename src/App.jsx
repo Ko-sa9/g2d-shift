@@ -3366,6 +3366,18 @@ export default function WorkScheduleApp() {
     return Boolean(isDraftHidden);
   }, [appUser, isScheduleFinalized, isDraftHidden]);
 
+  // 希望締切日を過ぎた今月以降の「表示（未確定）」月に、個人カレンダーへ自動で「シフト作成中」案内を表示
+  const isStaffDraftNoticeActive = useMemo(() => {
+    if (!appUser || appUser.role !== 'staff') return false;
+    if (isScheduleFinalized) return false;
+    if (isStaffDraftMaskActive) return false;
+    if (!isAfterDeadlineForCurrentMonth) return false;
+    const now = new Date();
+    const curYm = now.getFullYear() * 12 + (now.getMonth() + 1);
+    const targetYm = year * 12 + month;
+    return targetYm >= curYm;
+  }, [appUser, isScheduleFinalized, isStaffDraftMaskActive, isAfterDeadlineForCurrentMonth, year, month]);
+
   // カテゴリ3(B案): スタッフ用の勤務変更・交換申請モーダルを開く初期化ヘルパー
   const openStaffChangeRequestModal = (initialDay = 1, defaultMode = 'swap') => {
     if (!appUser || appUser.role !== 'staff') return;
@@ -15126,7 +15138,14 @@ ${messageText}`;
           <div className="w-full max-w-full p-2 sm:p-4">
               <div className="bg-white rounded-lg shadow max-w-lg mx-auto overflow-hidden border">
                 <div className="bg-gray-50 px-3 sm:px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-bold text-gray-700 flex items-center gap-1.5 text-sm sm:text-base"><User size={17}/> {appUser.name}さんの勤務表</h3>
+                  <h3 className="font-bold text-gray-700 flex items-center gap-1.5 text-sm sm:text-base">
+                    <User size={17}/> {appUser.name}さんの勤務表
+                    {isStaffDraftNoticeActive && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold whitespace-nowrap">
+                        シフト作成中
+                      </span>
+                    )}
+                  </h3>
                   {isStaffDraftMaskActive ? (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold">
                       <Lock size={11} />
@@ -15353,7 +15372,7 @@ ${messageText}`;
                     </div>
                   );
                 })()}
-                {isStaffDraftMaskActive && (
+                {isStaffDraftMaskActive ? (
                   <div className="px-3 sm:px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-start gap-2 text-[11px] sm:text-xs text-amber-900">
                     <Lock size={14} className="text-amber-600 shrink-0 mt-0.5" />
                     <div className="leading-snug">
@@ -15363,7 +15382,17 @@ ${messageText}`;
                       </span>
                     </div>
                   </div>
-                )}
+                ) : isStaffDraftNoticeActive ? (
+                  <div className="px-3 sm:px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-start gap-2 text-[11px] sm:text-xs text-amber-900">
+                    <Clock size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                    <div className="leading-snug">
+                      <strong>{year}年{month}月のシフトは現在作成中です。</strong>
+                      <span className="block text-[10px] sm:text-[11px] text-amber-800/90 mt-0.5">
+                        確定前のため、内容は変更される場合があります。
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
                 {!isScheduleFinalized && (
                   <div className="px-4 py-1.5 bg-white border-b flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-gray-500">
                     <span>※日付横の「休○」は現在の休み希望人数</span>
