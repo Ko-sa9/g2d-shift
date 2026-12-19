@@ -683,23 +683,37 @@ export default function KikuriScheduleView({
                           {/* 役割（タスク）チェック帯 */}
                           {(roleItems.length > 0 || skillShortages.length > 0) && (
                             <div className="px-1.5 py-1 bg-gray-50 border-b border-gray-100 flex flex-wrap items-center gap-1">
-                              {roleItems.map((rt) => (
-                                <span
-                                  key={rt.code}
-                                  title={`役割「${rt.label}」: ${rt.actual}/${rt.target}名`}
-                                  className={`inline-flex items-center gap-0.5 px-1 py-[1px] rounded text-[9.5px] font-bold border leading-tight ${
-                                    rt.isMet
-                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                      : 'bg-red-100 text-red-700 border-red-300'
-                                  }`}
-                                >
-                                  <span>
-                                    {rt.label}
-                                    {rt.isMet ? (rt.target > 1 ? `${rt.actual}/${rt.target}` : '') : `:${rt.actual}/${rt.target}`}
+                              {roleItems.map((rt) => {
+                                const isOver = Boolean(rt.isOver);
+                                const isExactMet = rt.isMet && !isOver;
+                                return (
+                                  <span
+                                    key={rt.code}
+                                    title={`役割「${rt.label}」: ${rt.actual}/${rt.target}名（${
+                                      isOver
+                                        ? `${rt.actual - rt.target}名超過`
+                                        : rt.isMet
+                                          ? '必要数充足'
+                                          : `あと${rt.target - rt.actual}名必要`
+                                    }）`}
+                                    className={`inline-flex items-center gap-0.5 px-1 py-[1px] rounded text-[9.5px] font-bold border leading-tight ${
+                                      isOver
+                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                        : isExactMet
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                          : 'bg-red-100 text-red-700 border-red-300'
+                                    }`}
+                                  >
+                                    <span>
+                                      {rt.label}
+                                      {isExactMet
+                                        ? (rt.target > 1 ? `${rt.actual}/${rt.target}` : '')
+                                        : `:${rt.actual}/${rt.target}`}
+                                    </span>
+                                    {isExactMet && <Check size={9} className="text-emerald-600 shrink-0" />}
                                   </span>
-                                  {rt.isMet && <Check size={9} className="text-emerald-600 shrink-0" />}
-                                </span>
-                              ))}
+                                );
+                              })}
                               {skillShortages.map((sh) => (
                                 <span
                                   key={sh.skillKey}

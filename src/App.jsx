@@ -21,6 +21,7 @@ import {
   resolveShiftLeaveConfig,
   resolveCellLeaveEffect,
   computeFiscalYearLeaveSummary,
+  resolveMonthlyOffQuotas,
   resolveLeaveThemeByOffCategory,
   isDesignatedOffShiftDef,
   isHolidayOffShiftDef,
@@ -1269,6 +1270,9 @@ const evaluateScheduleValidation = ({
   userInputs = {},
   prevMonthCarryOver = { hasStraddlingWeek: false, cool3ShiftCodes: [], byStaff: {} },
   shiftsMap = {},
+  halfDayModes = {},
+  fiscalYearLedgerDoc = null,
+  includeMonthlyOffChecks = false,
   lockedBaselineShifts = null,
   includeEmptyDays = false,
   scopeDaysSet = null,
@@ -1735,6 +1739,122 @@ const evaluateScheduleValidation = ({
       }
     }
   });
+
+  // 当月の指定休・振休（未達成／超過）チェック（作成途中でも常に検算表示・AI自動手直しには含めない）
+  if (includeMonthlyOffChecks && !hasScope && (filledOperatingDaysCount > 0 || includeEmptyDays)) {
+    const leaveHelpersForVal = {
+      getEffectiveShiftType,
+      getCategoryKindById,
+      isKoushutsuShiftDef,
+      isNonWorkOrKoushutsuShiftDef,
+      isWorkRequestShiftDef,
+      getDaysInMonth,
+      isSunday,
+      isHoliday,
+    };
+    const valFY = getFiscalYear(year, month);
+    const valOffQuotas = resolveMonthlyOffQuotas(valFY, fiscalYearLedgerDoc, closedRules, leaveHelpersForVal);
+    const designatedQuota = valOffQuotas?.[month]?.designatedQuota ?? 4;
+
+    staffList.forEach(s => {
+      if (s.jobTitle === 'パート' || s.jobTitle === '顧問') return;
+
+      const desUsedDays = [];
+      const workedHolidayEntries = [];
+      const usedFurikyuEntries = [];
+      let furiEarned = 0;
+      let furiUsed = 0;
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const isSun = isSunday(year, month, d);
+        const code = shiftsMap?.[s.id]?.[d];
+        const def = code ? shiftDefs[code] : null;
+        if (!def) continue;
+        if (!isSun && isDesignatedOffShiftDef(def, categoryDefs, leaveHelpersForVal)) {
+          desUsedDays.push(`${month}/${d}`);
+        }
+        if (getEffectiveShiftType(def, categoryDefs) === 'shift') {
+          const isHolOrClosed = isHoliday(year, month, d, closedRules);
+          const eff = resolveCellLeaveEffect({
+            shiftDef: def,
+            categoryDefs,
+            isHolidayOrClosed: isHolOrClosed,
+            isSunday: isSun,
+            halfDayMode: halfDayModes?.[s.id]?.[d] || null,
+            helpers: leaveHelpersForVal,
+          });
+          if (eff.furikyuEarned > 0) {
+            furiEarned = roundHalf(furiEarned + eff.furikyuEarned);
+            workedHolidayEntries.push(
+              isSun
+                ? `${month}/${d}(日${eff.furikyuEarned === 0.5 ? '0.5' : ''})`
+                : eff.furikyuEarned === 0.5
+                  ? `${month}/${d}(0.5)`
+                  : `${month}/${d}`
+            );
+          }
+          if (eff.furikyuUsed > 0) {
+            furiUsed = roundHalf(furiUsed + eff.furikyuUsed);
+            usedFurikyuEntries.push(
+              eff.furikyuUsed === 0.5 ? `${month}/${d}(0.5)` : `${month}/${d}`
+            );
+          }
+        }
+      }
+
+      const desUsed = desUsedDays.length;
+      const desRem = Math.max(0, designatedQuota - desUsed);
+      const desOver = desUsed > designatedQuota;
+      const desUsedStr = desUsedDays.join(', ');
+      if (desOver) {
+        staffViolations.push({
+          type: 'designated_over',
+          severity: 'warn',
+          staffId: s.id,
+          staffName: s.name,
+          isAiFixable: false,
+          label: `指定休超過（${desUsed}/${designatedQuota}日・+${desUsed - designatedQuota}）`,
+          detail: `${month}月の指定休: 取得 ${desUsed}日${desUsedStr ? `（${desUsedStr}）` : ''} / 月間枠 ${designatedQuota}日`,
+        });
+      } else if (desRem > 0) {
+        staffViolations.push({
+          type: 'designated_short',
+          severity: 'warn',
+          staffId: s.id,
+          staffName: s.name,
+          isAiFixable: false,
+          label: `指定休未達（残${desRem}/${designatedQuota}日）`,
+          detail: `${month}月の指定休: 取得 ${desUsed}日${desUsedStr ? `（${desUsedStr}）` : ''} / 月間枠 ${designatedQuota}日`,
+        });
+      }
+
+      const furiRem = roundHalf(Math.max(0, furiEarned - furiUsed));
+      const furiOver = furiUsed > furiEarned;
+      const workedStr = workedHolidayEntries.join(', ');
+      const usedStr = usedFurikyuEntries.join(', ');
+      if (furiOver) {
+        staffViolations.push({
+          type: 'furikyu_over',
+          severity: 'warn',
+          staffId: s.id,
+          staffName: s.name,
+          isAiFixable: false,
+          label: `振休超過（${formatLeaveDays(furiUsed)}/${formatLeaveDays(furiEarned)}日・+${formatLeaveDays(roundHalf(furiUsed - furiEarned))}）`,
+          detail: `振休発生: ${formatLeaveDays(furiEarned)}日${workedStr ? `（${workedStr}）` : ''} / 消化: ${formatLeaveDays(furiUsed)}日${usedStr ? `（${usedStr}）` : ''}`,
+        });
+      } else if (furiRem > 0) {
+        staffViolations.push({
+          type: 'furikyu_short',
+          severity: 'warn',
+          staffId: s.id,
+          staffName: s.name,
+          isAiFixable: false,
+          label: `振休未消化（残${formatLeaveDays(furiRem)}/${formatLeaveDays(furiEarned)}日）`,
+          detail: `振休発生: ${formatLeaveDays(furiEarned)}日${workedStr ? `（${workedStr}）` : ''} / 消化: ${formatLeaveDays(furiUsed)}日${usedStr ? `（${usedStr}）` : ''}`,
+        });
+      }
+    });
+  }
 
   // 週休（空欄公休）と最大連勤・月間出勤上限（契約出勤日数含む）を守ったまま、指定日に追加出勤できる余力があるか判定
   const canSafelyFillBlankOnDay = (staff, dayNum) => {
@@ -11284,6 +11404,9 @@ ${messageText}`;
       userInputs,
       prevMonthCarryOver,
       shiftsMap: shiftData,
+      halfDayModes,
+      fiscalYearLedgerDoc,
+      includeMonthlyOffChecks: true,
       lockedBaselineShifts: shiftData,
       includeEmptyDays: activeScopeSet ? true : showUncreatedDaysInValidation,
       scopeDaysSet: activeScopeSet,
@@ -11299,6 +11422,8 @@ ${messageText}`;
     userInputs,
     prevMonthCarryOver,
     shiftData,
+    halfDayModes,
+    fiscalYearLedgerDoc,
     showUncreatedDaysInValidation,
     validationScopeDays,
   ]);
@@ -12111,6 +12236,7 @@ ${messageText}`;
               actual,
               target,
               isMet: actual >= target,
+              isOver: actual > target,
             });
           }
         });
@@ -12133,6 +12259,7 @@ ${messageText}`;
               actual,
               target,
               isMet: actual >= target,
+              isOver: actual > target,
             });
           }
         });
@@ -12141,6 +12268,7 @@ ${messageText}`;
           totalTarget,
           facilityDetails,
           shortFacilities: facilityDetails.filter(f => !f.isMet),
+          overFacilities: facilityDetails.filter(f => f.isOver),
         };
       });
 
@@ -16921,25 +17049,39 @@ ${messageText}`;
                                   {appUser.role === 'admin' && group.kind === 'facility' ? (
                                     <>
                                       {facilityRoleItems.length > 0 ? (
-                                        facilityRoleItems.map(rt => (
-                                          <span
-                                            key={rt.code}
-                                            title={`役割「${rt.label}」: ${rt.actual}/${rt.target}名（${rt.isMet ? '必要数充足' : `あと${rt.target - rt.actual}名必要`}）`}
-                                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                              rt.isMet
-                                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                                : !isSun
-                                                  ? 'bg-red-100 text-red-700 border-red-300'
-                                                  : 'bg-white text-gray-600 border-gray-200'
-                                            }`}
-                                          >
-                                            <span>
-                                              {rt.label}
-                                              {rt.isMet ? (rt.target > 1 ? ` ${rt.actual}/${rt.target}` : '') : `:${rt.actual}/${rt.target}`}
+                                        facilityRoleItems.map(rt => {
+                                          const isOver = !isSun && Boolean(rt.isOver);
+                                          const isExactMet = rt.isMet && !isOver;
+                                          return (
+                                            <span
+                                              key={rt.code}
+                                              title={`役割「${rt.label}」: ${rt.actual}/${rt.target}名（${
+                                                isOver
+                                                  ? `${rt.actual - rt.target}名超過`
+                                                  : rt.isMet
+                                                    ? '必要数充足'
+                                                    : `あと${rt.target - rt.actual}名必要`
+                                              }）`}
+                                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                                isOver
+                                                  ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                                  : isExactMet
+                                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                    : !isSun
+                                                      ? 'bg-red-100 text-red-700 border-red-300'
+                                                      : 'bg-white text-gray-600 border-gray-200'
+                                              }`}
+                                            >
+                                              <span>
+                                                {rt.label}
+                                                {isExactMet
+                                                  ? (rt.target > 1 ? ` ${rt.actual}/${rt.target}` : '')
+                                                  : `:${rt.actual}/${rt.target}`}
+                                              </span>
+                                              {isExactMet && <Check size={11} className="text-emerald-600 shrink-0" />}
                                             </span>
-                                            {rt.isMet && <Check size={11} className="text-emerald-600 shrink-0" />}
-                                          </span>
-                                        ))
+                                          );
+                                        })
                                       ) : (
                                         skillShortages.length === 0 && (
                                           <span className="text-[10px] text-gray-400">役割設定なし</span>
@@ -17354,8 +17496,18 @@ ${messageText}`;
                                 {(() => {
                                   const cool3Badge = appUser.role === 'admin' ? getCool3BadgeInfo(staff) : null;
                                   const partRangeBadge = appUser.role === 'admin' ? getPartTimeWeeklyContractRange(staff) : null;
+                                  const designatedStat = appUser.role === 'admin' ? staffDesignatedStats[staff.id] : null;
+                                  const furikyuStat = appUser.role === 'admin' ? staffFurikyuStats[staff.id] : null;
+                                  const isMonthlyOffTarget = staff.jobTitle !== 'パート' && staff.jobTitle !== '顧問';
+                                  const showDesignatedAlert = Boolean(
+                                    isMonthlyOffTarget && designatedStat?.isTarget && (designatedStat.rem > 0 || designatedStat.isOver)
+                                  );
+                                  const showFurikyuAlert = Boolean(
+                                    isMonthlyOffTarget && furikyuStat && (furikyuStat.rem > 0 || furikyuStat.isOver)
+                                  );
+                                  const hasOffAlertBadges = showDesignatedAlert || showFurikyuAlert;
                                   const hasRow3 = Boolean(showCarryBadges && (carry.trailingWorkStreak > 0 || carry.prevLastDayWasCool3));
-                                  if (!cool3Badge && !partRangeBadge && !hasRow3) return null;
+                                  if (!cool3Badge && !partRangeBadge && !hasOffAlertBadges && !hasRow3) return null;
                                   const partRangeStr = partRangeBadge
                                     ? (partRangeBadge.min === partRangeBadge.max ? `${partRangeBadge.min}` : `${partRangeBadge.min}〜${partRangeBadge.max}`)
                                     : '';
@@ -17372,15 +17524,45 @@ ${messageText}`;
                                           </span>
                                         </div>
                                       )}
-                                      {/* 2段目: パート契約日数 */}
-                                      {partRangeBadge && (
-                                        <div className="flex items-center gap-1">
-                                          <span
-                                            className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none whitespace-nowrap"
-                                            title={`パート契約出勤日数: 週${partRangeStr}日`}
-                                          >
-                                            契約:週{partRangeStr}日
-                                          </span>
+                                      {/* 2段目: パート契約日数 / 正職員の当月指定休・振休（未達成・超過のみ） */}
+                                      {(partRangeBadge || hasOffAlertBadges) && (
+                                        <div className="flex items-center gap-1 flex-wrap">
+                                          {partRangeBadge && (
+                                            <span
+                                              className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none whitespace-nowrap"
+                                              title={`パート契約出勤日数: 週${partRangeStr}日`}
+                                            >
+                                              契約:週{partRangeStr}日
+                                            </span>
+                                          )}
+                                          {showDesignatedAlert && (
+                                            <span
+                                              className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                                designatedStat.isOver
+                                                  ? 'bg-red-100 text-red-700 border-red-300'
+                                                  : 'bg-rose-50 text-rose-800 border-rose-200'
+                                              }`}
+                                              title={designatedStat.tooltip}
+                                            >
+                                              {designatedStat.isOver
+                                                ? `指定+${designatedStat.used - designatedStat.quota}`
+                                                : `指定残${designatedStat.rem}`}
+                                            </span>
+                                          )}
+                                          {showFurikyuAlert && (
+                                            <span
+                                              className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                                furikyuStat.isOver
+                                                  ? 'bg-red-100 text-red-700 border-red-300'
+                                                  : 'bg-amber-50 text-amber-800 border-amber-300'
+                                              }`}
+                                              title={furikyuStat.tooltip}
+                                            >
+                                              {furikyuStat.isOver
+                                                ? `振休+${formatLeaveDays(roundHalf(furikyuStat.used - furikyuStat.earned))}`
+                                                : `振休残${formatLeaveDays(furikyuStat.rem)}`}
+                                            </span>
+                                          )}
                                         </div>
                                       )}
                                       {/* 3段目: 前月連勤・前末3クール */}
@@ -17871,12 +18053,15 @@ ${messageText}`;
                                     const isTotalShort = !isSun && dayTarget > 0 && count < dayTarget;
                                     const hasFacilityShort =
                                       !isSun && dayTarget > 0 && (taskDayInfo?.shortFacilities?.length || 0) > 0;
+                                    const isTotalOver = !isSun && dayTarget > 0 && count > dayTarget;
+                                    const hasFacilityOver =
+                                      !isSun && dayTarget > 0 && (taskDayInfo?.overFacilities?.length || 0) > 0;
                                     const detailLines = (taskDayInfo?.facilityDetails || []).map(
-                                      f => `${f.catLabel}: ${f.actual}/${f.target}名`
+                                      f => `${f.catLabel}: ${f.actual}/${f.target}名${f.isOver ? `（+${f.actual - f.target}超過）` : !f.isMet ? `（不足）` : ''}`
                                     );
                                     const cellTitle =
                                       dayTarget > 0
-                                        ? [`【${taskDef.label}】全施設合計 ${count}/${dayTarget}名`, ...detailLines].join('\n')
+                                        ? [`【${taskDef.label}】全施設合計 ${count}/${dayTarget}名${isTotalOver ? `（+${count - dayTarget}超過）` : ''}`, ...detailLines].join('\n')
                                         : count > 0
                                           ? `【${taskDef.label}】合計 ${count}名`
                                           : undefined;
@@ -17889,9 +18074,11 @@ ${messageText}`;
                                             ? 'bg-red-100 text-red-600 font-bold'
                                             : hasFacilityShort
                                               ? 'bg-amber-100 text-amber-800 font-bold'
-                                              : count > 0
-                                                ? 'text-gray-700 font-bold'
-                                                : 'text-gray-400'
+                                              : isTotalOver || hasFacilityOver
+                                                ? 'bg-orange-100 text-orange-700 font-bold'
+                                                : count > 0
+                                                  ? 'text-gray-700 font-bold'
+                                                  : 'text-gray-400'
                                         }`}
                                       >
                                         {count > 0 ? count : '-'}
