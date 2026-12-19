@@ -2660,7 +2660,7 @@ export default function WorkScheduleApp() {
   const [validationPanelPos, setValidationPanelPos] = useState(null);
   const validationPanelRef = useRef(null);
   const validationDragCleanupRef = useRef(null);
-  const [validationJumpHighlight, setValidationJumpHighlight] = useState(null); // { day, staffId }
+  const [validationJumpHighlight, setValidationJumpHighlight] = useState(null); // { day, staffId, source: 'validation' | 'ledger' }
   const validationJumpTimerRef = useRef(null);
   
   const [autoFillConditions, setAutoFillConditions] = useState(() => {
@@ -11505,7 +11505,7 @@ ${messageText}`;
     };
   }, []);
 
-  const handleJumpFromValidation = ({ day = null, staffId = null, detailText = '' }) => {
+  const handleJumpFromValidation = ({ day = null, staffId = null, detailText = '', source = 'validation' }) => {
     let targetDay = day ? Number(day) : null;
     if (!targetDay && detailText) {
       const mMatch = String(detailText).match(new RegExp(`(?:^|[^0-9])${month}/(\\d{1,2})(?:[^0-9]|$)`));
@@ -11515,7 +11515,7 @@ ${messageText}`;
     if (validationJumpTimerRef.current) {
       clearTimeout(validationJumpTimerRef.current);
     }
-    setValidationJumpHighlight({ day: targetDay, staffId: staffId || null });
+    setValidationJumpHighlight({ day: targetDay, staffId: staffId || null, source });
     validationJumpTimerRef.current = setTimeout(() => {
       setValidationJumpHighlight(null);
     }, 2600);
@@ -11579,6 +11579,7 @@ ${messageText}`;
       handleJumpFromValidationRef.current({
         day: pending.day,
         staffId: pending.staffId,
+        source: pending.source || 'ledger',
       });
     });
     return () => cancelAnimationFrame(rafId);
@@ -11592,13 +11593,14 @@ ${messageText}`;
     if (showSettingsModal) closeSettingsModal();
     setActivePopup(null);
     if (targetY === year && targetM === month && loadedScheduleId === `schedule_${year}_${month}`) {
-      handleJumpFromValidation({ day: resolvedDay, staffId: staffId || null });
+      handleJumpFromValidation({ day: resolvedDay, staffId: staffId || null, source: 'ledger' });
     } else {
       pendingLeaveCellJumpRef.current = {
         year: targetY,
         month: targetM,
         day: resolvedDay,
         staffId: staffId || null,
+        source: 'ledger',
       };
       navigateToYearMonth(targetY, targetM, resolvedDay);
     }
@@ -16283,7 +16285,9 @@ ${messageText}`;
                           ref={isMeRow ? dailyMeRowRef : null}
                           className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border transition min-w-0 ${
                             validationJumpHighlight?.staffId === staff.id
-                              ? 'border-teal-500 bg-teal-50/70 ring-2 ring-teal-400'
+                              ? validationJumpHighlight?.source === 'ledger'
+                                ? 'border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-500'
+                                : 'border-teal-500 bg-teal-50/70 ring-2 ring-teal-400'
                               : isMeRow
                                 ? 'border-blue-300 bg-blue-50/40'
                                 : 'border-gray-200 bg-white hover:border-indigo-300'
@@ -16501,13 +16505,17 @@ ${messageText}`;
                                 isShiftEditable ? 'クリックしてシフトを変更' : '',
                               ].filter(Boolean).join(' / ') || undefined}
                               className={`relative min-w-[42px] sm:min-w-[48px] h-7 px-1.5 sm:px-2 rounded-md border text-xs font-extrabold flex items-center justify-center gap-0.5 transition ${
-                                isShiftPopupActive
-                                  ? 'ring-2 ring-blue-500 bg-blue-50 border-blue-400'
-                                  : autoShiftHighlight?.bgClass
-                                    ? `${autoShiftHighlight.bgClass} border-black/15`
-                                    : sDef
-                                      ? 'bg-slate-50 border-gray-300'
-                                      : 'bg-gray-50 border-dashed border-gray-300 text-gray-400'
+                                validationJumpHighlight?.source === 'ledger' &&
+                                validationJumpHighlight?.staffId === staff.id &&
+                                validationJumpHighlight?.day === d
+                                  ? 'ring-2 ring-indigo-600 bg-indigo-50 border-indigo-600 z-10'
+                                  : isShiftPopupActive
+                                    ? 'ring-2 ring-blue-500 bg-blue-50 border-blue-400'
+                                    : autoShiftHighlight?.bgClass
+                                      ? `${autoShiftHighlight.bgClass} border-black/15`
+                                      : sDef
+                                        ? 'bg-slate-50 border-gray-300'
+                                        : 'bg-gray-50 border-dashed border-gray-300 text-gray-400'
                               } ${isShiftEditable ? 'hover:border-blue-400 cursor-pointer' : 'cursor-default'}`}
                             >
                               {teamShiftLock && (
@@ -17133,7 +17141,7 @@ ${messageText}`;
                                 : `クリックで${month}/${day}の「施設別」表示を開く`)
                             }
                             className={`border-t border-b border-r min-w-[36px] px-0.5 py-1 text-center cursor-pointer hover:ring-2 hover:ring-inset hover:ring-indigo-400 transition relative ${headerBg} ${bgClass} ${
-                              validationJumpHighlight?.day === day ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/80' : ''
+                              validationJumpHighlight?.source !== 'ledger' && validationJumpHighlight?.day === day ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/80' : ''
                             }`}
                           >
                             {(badgeInfo?.criticalCount || 0) > 0 && (
@@ -17273,7 +17281,7 @@ ${messageText}`;
                           key={staff.id}
                           data-monthly-staff-row={staff.id}
                           className={`group hover:bg-gray-50 ${
-                            validationJumpHighlight?.staffId === staff.id ? 'bg-teal-50/70' : ''
+                            validationJumpHighlight?.source !== 'ledger' && validationJumpHighlight?.staffId === staff.id ? 'bg-teal-50/70' : ''
                           }`}
                           draggable={isMasterAdmin}
                           onDragStart={(e) => e.dataTransfer.setData('text/plain', staff.id)}
@@ -17531,6 +17539,10 @@ ${messageText}`;
                             const isJumpTargetCell =
                               validationJumpHighlight?.staffId === staff.id &&
                               validationJumpHighlight?.day === day;
+                            const isLedgerJumpShiftCell =
+                              isJumpTargetCell && validationJumpHighlight?.source === 'ledger';
+                            const isValidationJumpCell =
+                              isJumpTargetCell && validationJumpHighlight?.source !== 'ledger';
 
                             return (
                               <td
@@ -17538,7 +17550,7 @@ ${messageText}`;
                                 data-monthly-cell-staff={staff.id}
                                 data-monthly-cell-day={day}
                                 className={`border-b border-r text-center p-0 ${useAdminTallRow ? 'h-[58px]' : 'h-11'} relative ${cellBg} ${
-                                  isJumpTargetCell ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/75 z-20' : ''
+                                  isValidationJumpCell ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/75 z-20' : ''
                                 }`}
                               >
                                 <div className="w-full h-full flex flex-col">
@@ -17549,10 +17561,11 @@ ${messageText}`;
                                     data-day={isShiftEditable ? day : undefined}
                                     data-cell-type={isShiftEditable ? 'shift' : undefined}
                                     className={`${useAdminTallRow ? 'flex-1 min-h-[36px]' : 'h-1/2'} relative flex items-center justify-center border-b border-gray-100 transition 
-                                      ${hasLog ? 'bg-yellow-100 ring-2 ring-inset ring-orange-400 z-10 hover:bg-yellow-100' : ''} 
-                                      ${!hasLog && hasPendingReq ? 'bg-amber-50 ring-2 ring-inset ring-amber-400 z-10 hover:bg-amber-100' : ''}
-                                      ${!hasLog && !hasPendingReq && activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10' : ''}
-                                      ${!hasLog && !hasPendingReq && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') && autoShiftHighlight ? `${autoShiftHighlight.bgClass} hover:brightness-95` : !hasLog && !hasPendingReq && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') ? 'hover:bg-black/5' : ''}
+                                      ${isLedgerJumpShiftCell ? 'ring-2 ring-inset ring-indigo-600 bg-indigo-50/70 z-20' : ''}
+                                      ${!isLedgerJumpShiftCell && hasLog ? 'bg-yellow-100 ring-2 ring-inset ring-orange-400 z-10 hover:bg-yellow-100' : ''} 
+                                      ${!isLedgerJumpShiftCell && !hasLog && hasPendingReq ? 'bg-amber-50 ring-2 ring-inset ring-amber-400 z-10 hover:bg-amber-100' : ''}
+                                      ${!isLedgerJumpShiftCell && !hasLog && !hasPendingReq && activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10' : ''}
+                                      ${!isLedgerJumpShiftCell && !hasLog && !hasPendingReq && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') && autoShiftHighlight ? `${autoShiftHighlight.bgClass} hover:brightness-95` : !isLedgerJumpShiftCell && !hasLog && !hasPendingReq && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') ? 'hover:bg-black/5' : ''}
                                     `}
                                     title={tooltipText} 
                                     onClick={(e) => { if(isShiftEditable) { e.stopPropagation(); handleCellClick(e, staff.id, day, 'shift'); } }}
