@@ -14779,7 +14779,7 @@ ${messageText}`;
                           {printTeamShiftLock && (
                             renderAdminLockBadge(printTeamShiftLock, {
                               size: 'print',
-                              className: 'absolute top-[0.5px] left-[0.5px] pointer-events-none',
+                              className: 'absolute top-1/2 -translate-y-1/2 left-[1.5px] pointer-events-none',
                             })
                           )}
                           {printShowMarks && reqShiftCode && (
@@ -14794,13 +14794,7 @@ ${messageText}`;
                             )
                           )}
                           {shift && !shift.hideLabelOnGrid ? (
-                            <span
-                              className={`font-bold text-[10px] leading-none ${shift.text} ${
-                                printTeamShiftLock ? 'pl-[6px]' : ''
-                              }`}
-                            >
-                              {shift.label}
-                            </span>
+                            <span className={`font-bold text-[10px] leading-none ${shift.text}`}>{shift.label}</span>
                           ) : null}
                           {showPrintHalfFuri && (
                             <span className="absolute bottom-0 right-0 px-[1.5px] rounded-tl bg-amber-100 text-amber-800 border-l border-t border-amber-300 text-[6.5px] font-extrabold leading-none">
