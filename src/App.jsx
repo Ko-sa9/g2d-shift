@@ -12778,10 +12778,15 @@ ${messageText}`;
       if (isSunday(year, month, day)) {
         map[day] = {
           criticalCount: 0,
+          shortageCount: 0,
+          roleOverCount: 0,
+          isOnlyRoleOver: false,
           unassignedCnt: 0,
           badgeCount: 0,
           severity: 'none',
           criticalMessages: [],
+          roleOverMessages: [],
+          dismissedMessages: [],
           tooltip: '',
         };
         return;
@@ -12790,8 +12795,10 @@ ${messageText}`;
       const dow = getDayOfWeek(year, month, day);
       const isHol = isHoliday(year, month, day, closedRules);
       const criticalMessages = [];
+      const roleOverMessages = [];
       const dismissedMessages = [];
-      let criticalCount = 0;
+      let shortageCount = 0;
+      let roleOverCount = 0;
 
       // 1. 各施設・ME室のシフト別 必要人数不足（不足人数分を個別カウント・検算確認済は除外）
       targetGroups.forEach(group => {
@@ -12811,22 +12818,26 @@ ${messageText}`;
             if (isHeadcountItemDismissed(validationDismissedKeys, day, code)) {
               dismissedMessages.push(msg);
             } else {
-              criticalCount += diff;
+              shortageCount += diff;
               criticalMessages.push(msg);
             }
           }
         });
       });
 
-      // 2. 各施設の役割（タスク）必要人数不足（不足人数分を個別カウント）
+      // 2. 各施設の役割（タスク）必要人数不足および超過（不足・超過人数分を個別カウント）
       targetGroups.forEach(group => {
         if (group.kind !== 'facility') return;
         const roleItems = dailyFacilityTaskSummary[day]?.itemsByCat?.[group.id] || [];
         roleItems.forEach(rt => {
           if (!rt.isMet && rt.target > rt.actual) {
             const diff = rt.target - rt.actual;
-            criticalCount += diff;
+            shortageCount += diff;
             criticalMessages.push(`${group.name} 役割「${rt.label}」不足 (${rt.actual}/${rt.target}名 / +${diff})`);
+          } else if (rt.isOver && rt.actual > rt.target) {
+            const diff = rt.actual - rt.target;
+            roleOverCount += diff;
+            roleOverMessages.push(`${group.name} 役割「${rt.label}」超過 (${rt.actual}/${rt.target}名 / +${diff})`);
           }
         });
       });
@@ -12839,20 +12850,27 @@ ${messageText}`;
         if (isSkillItemDismissed(validationDismissedKeys, day, sk)) {
           dismissedMessages.push(msg);
         } else {
-          criticalCount += diff;
+          shortageCount += diff;
           criticalMessages.push(msg);
         }
       });
 
-      const severity = criticalCount > 0 ? 'critical' : unassignedCnt > 0 ? 'warn' : 'none';
+      const criticalCount = shortageCount + roleOverCount;
+      const isOnlyRoleOver = shortageCount === 0 && roleOverCount > 0;
+      const severity = shortageCount > 0 ? 'critical' : roleOverCount > 0 || unassignedCnt > 0 ? 'warn' : 'none';
       const badgeCount = criticalCount + unassignedCnt;
 
       const tooltipParts = [];
       if (criticalCount > 0 && unassignedCnt > 0) {
-        tooltipParts.push(`合計 ${badgeCount}件（重要 ${criticalCount}件 ＋ 未割当 ${unassignedCnt}名）`);
+        tooltipParts.push(
+          `合計 ${badgeCount}件（${isOnlyRoleOver ? `役割超過 ${roleOverCount}件` : `重要 ${criticalCount}件`} ＋ 未割当 ${unassignedCnt}名）`
+        );
       }
-      if (criticalCount > 0) {
-        tooltipParts.push(`【重要】人数・役割・リーダー等不足 (${criticalCount}件):\n・${criticalMessages.join('\n・')}`);
+      if (shortageCount > 0) {
+        tooltipParts.push(`【重要】人数・役割・リーダー等不足 (${shortageCount}件):\n・${criticalMessages.join('\n・')}`);
+      }
+      if (roleOverCount > 0) {
+        tooltipParts.push(`【超過】役割(タスク)超過 (${roleOverCount}件):\n・${roleOverMessages.join('\n・')}`);
       }
       if (unassignedCnt > 0) {
         tooltipParts.push(`【未割当】施設未割当の出勤希望(委・日勤・3以外等): ${unassignedCnt}名`);
@@ -12863,10 +12881,14 @@ ${messageText}`;
 
       map[day] = {
         criticalCount,
+        shortageCount,
+        roleOverCount,
+        isOnlyRoleOver,
         unassignedCnt,
         badgeCount,
         severity,
         criticalMessages,
+        roleOverMessages,
         dismissedMessages,
         tooltip: tooltipParts.join('\n'),
       };
@@ -16776,10 +16798,16 @@ ${messageText}`;
                                 )}
                                 {appUser.role === 'admin' && (dailyDateBadgeMap[d]?.criticalCount || 0) > 0 && (
                                   <span
-                                    className="px-2 py-0.5 rounded-full font-bold border bg-red-100 text-red-700 border-red-300"
+                                    className={`px-2 py-0.5 rounded-full font-bold border ${
+                                      dailyDateBadgeMap[d]?.isOnlyRoleOver
+                                        ? 'bg-orange-100 text-orange-800 border-orange-300'
+                                        : 'bg-red-100 text-red-700 border-red-300'
+                                    }`}
                                     title={dailyDateBadgeMap[d]?.tooltip || ''}
                                   >
-                                    重要警告(人数/役割/リーダー不足): {dailyDateBadgeMap[d].criticalCount}件
+                                    {dailyDateBadgeMap[d]?.isOnlyRoleOver
+                                      ? `役割超過: ${dailyDateBadgeMap[d].roleOverCount}件`
+                                      : `重要警告(人数/役割/リーダー等): ${dailyDateBadgeMap[d].criticalCount}件`}
                                   </span>
                                 )}
                                 {appUser.role === 'admin' && (
@@ -16846,7 +16874,9 @@ ${messageText}`;
                                     )}
                                     {criticalCnt > 0 && (
                                       <span
-                                        className={`absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center bg-red-500 text-white ${
+                                        className={`absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center text-white ${
+                                          badgeInfo?.isOnlyRoleOver ? 'bg-orange-500' : 'bg-red-500'
+                                        } ${
                                           isSelected ? 'ring-1 ring-white' : ''
                                         }`}
                                       >
@@ -17293,7 +17323,9 @@ ${messageText}`;
                           >
                             {(badgeInfo?.criticalCount || 0) > 0 && (
                               <span
-                                className="absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center bg-red-500 text-white"
+                                className={`absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-extrabold leading-none flex items-center justify-center text-white ${
+                                  badgeInfo?.isOnlyRoleOver ? 'bg-orange-500' : 'bg-red-500'
+                                }`}
                                 title={badgeInfo?.tooltip || ''}
                               >
                                 {badgeInfo.criticalCount}
@@ -17513,56 +17545,60 @@ ${messageText}`;
                                     : '';
                                   return (
                                     <div className="flex flex-col items-start justify-center gap-0.5 shrink-0">
-                                      {/* 1段目: 3クール回数 */}
-                                      {cool3Badge && (
+                                      {/* 1段目: 3クール回数 ＋ その横に指定休・振休（1つなら1段、2つともある場合は2段表示） */}
+                                      {(cool3Badge || hasOffAlertBadges) && (
                                         <div className="flex items-center gap-1">
-                                          <span
-                                            className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold leading-none whitespace-nowrap"
-                                            title={cool3Badge.title}
-                                          >
-                                            {cool3Badge.label}
-                                          </span>
+                                          {cool3Badge && (
+                                            <span
+                                              className="px-1 py-[1px] rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold leading-none whitespace-nowrap"
+                                              title={cool3Badge.title}
+                                            >
+                                              {cool3Badge.label}
+                                            </span>
+                                          )}
+                                          {hasOffAlertBadges && (
+                                            <div className="flex flex-col items-start justify-center gap-0.5">
+                                              {showDesignatedAlert && (
+                                                <span
+                                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                                    designatedStat.isOver
+                                                      ? 'bg-red-100 text-red-700 border-red-300'
+                                                      : 'bg-rose-50 text-rose-800 border-rose-200'
+                                                  }`}
+                                                  title={designatedStat.tooltip}
+                                                >
+                                                  {designatedStat.isOver
+                                                    ? `指定+${designatedStat.used - designatedStat.quota}`
+                                                    : `指定残${designatedStat.rem}`}
+                                                </span>
+                                              )}
+                                              {showFurikyuAlert && (
+                                                <span
+                                                  className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
+                                                    furikyuStat.isOver
+                                                      ? 'bg-red-100 text-red-700 border-red-300'
+                                                      : 'bg-amber-50 text-amber-800 border-amber-300'
+                                                  }`}
+                                                  title={furikyuStat.tooltip}
+                                                >
+                                                  {furikyuStat.isOver
+                                                    ? `振休+${formatLeaveDays(roundHalf(furikyuStat.used - furikyuStat.earned))}`
+                                                    : `振休残${formatLeaveDays(furikyuStat.rem)}`}
+                                                </span>
+                                              )}
+                                            </div>
+                                          )}
                                         </div>
                                       )}
-                                      {/* 2段目: パート契約日数 / 正職員の当月指定休・振休（未達成・超過のみ） */}
-                                      {(partRangeBadge || hasOffAlertBadges) && (
-                                        <div className="flex items-center gap-1 flex-wrap">
-                                          {partRangeBadge && (
-                                            <span
-                                              className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none whitespace-nowrap"
-                                              title={`パート契約出勤日数: 週${partRangeStr}日`}
-                                            >
-                                              契約:週{partRangeStr}日
-                                            </span>
-                                          )}
-                                          {showDesignatedAlert && (
-                                            <span
-                                              className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
-                                                designatedStat.isOver
-                                                  ? 'bg-red-100 text-red-700 border-red-300'
-                                                  : 'bg-rose-50 text-rose-800 border-rose-200'
-                                              }`}
-                                              title={designatedStat.tooltip}
-                                            >
-                                              {designatedStat.isOver
-                                                ? `指定+${designatedStat.used - designatedStat.quota}`
-                                                : `指定残${designatedStat.rem}`}
-                                            </span>
-                                          )}
-                                          {showFurikyuAlert && (
-                                            <span
-                                              className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
-                                                furikyuStat.isOver
-                                                  ? 'bg-red-100 text-red-700 border-red-300'
-                                                  : 'bg-amber-50 text-amber-800 border-amber-300'
-                                              }`}
-                                              title={furikyuStat.tooltip}
-                                            >
-                                              {furikyuStat.isOver
-                                                ? `振休+${formatLeaveDays(roundHalf(furikyuStat.used - furikyuStat.earned))}`
-                                                : `振休残${formatLeaveDays(furikyuStat.rem)}`}
-                                            </span>
-                                          )}
+                                      {/* 2段目: パート契約日数 */}
+                                      {partRangeBadge && (
+                                        <div className="flex items-center gap-1">
+                                          <span
+                                            className="px-1 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold leading-none whitespace-nowrap"
+                                            title={`パート契約出勤日数: 週${partRangeStr}日`}
+                                          >
+                                            契約:週{partRangeStr}日
+                                          </span>
                                         </div>
                                       )}
                                       {/* 3段目: 前月連勤・前末3クール */}
