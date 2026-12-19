@@ -100,6 +100,20 @@ export default function StaffLeaveLedgerCard({
   const refreshList = st.specialEvents.refresh || [];
   const travelList = st.specialEvents.travel || [];
 
+  const annualDesignatedTotal = roundHalf(
+    FISCAL_MONTH_ORDER.reduce((sum, m) => sum + (st.monthlyDesignatedTotals?.[m] || 0), 0)
+  );
+  const annualHolidayTotal = roundHalf(
+    FISCAL_MONTH_ORDER.reduce((sum, m) => sum + (st.monthlyHolidayOffTotals?.[m] || 0), 0)
+  );
+  const totalRowHeightClass = isTriplePrint
+    ? 'h-[17px]'
+    : compactForPrint
+      ? 'h-[22px]'
+      : isCompactScreen
+        ? 'h-[28px]'
+        : 'h-[32px]';
+
   const canJumpDate = !compactForPrint && Boolean(onJumpToDate);
   const triggerJump = (targetYear, targetMonth, targetDay) => {
     if (!canJumpDate) return;
@@ -524,6 +538,48 @@ export default function StaffLeaveLedgerCard({
               </tr>
             );
           })}
+          {/* 年間合計行（月計の下に有給年間合計、正職員は指定休・祝日振休の年間合計も表示） */}
+          <tr className={totalRowHeightClass}>
+            <td
+              colSpan={2 + maxMonthCells}
+              className="border border-gray-700 bg-gray-100 text-right pr-2 font-extrabold text-gray-800"
+            >
+              年間合計
+              {entry.initialUsedAdjustment > 0 && (
+                <span className="ml-1 font-bold text-gray-500 text-[9px]">
+                  （シフト計 / 期初調整+{formatLeaveDays(entry.initialUsedAdjustment)}＝計{formatLeaveDays(st.paidUsedTotal)}）
+                </span>
+              )}
+            </td>
+            <td
+              className="border border-gray-700 text-center font-extrabold bg-amber-100 text-gray-900"
+              title={
+                entry.initialUsedAdjustment > 0
+                  ? `シフト取得計 ${formatLeaveDays(st.paidUsedFromSchedules)}日（期初調整込み年度計 ${formatLeaveDays(st.paidUsedTotal)}日）`
+                  : `年次有給休暇 年間取得計 ${formatLeaveDays(st.paidUsedFromSchedules)}日`
+              }
+            >
+              {formatLeaveDays(st.paidUsedFromSchedules)}
+            </td>
+            {isFulltimeSheet && (
+              <>
+                <td
+                  colSpan={maxDesignatedCols}
+                  className="border border-gray-700 text-center font-extrabold bg-sky-50/80 text-sky-900"
+                  title={`指定休 年間取得計 ${formatLeaveDays(annualDesignatedTotal)}日`}
+                >
+                  {annualDesignatedTotal > 0 ? `計 ${formatLeaveDays(annualDesignatedTotal)}日` : '0日'}
+                </td>
+                <td
+                  colSpan={maxHolidayCols}
+                  className="border border-gray-700 text-center font-extrabold bg-rose-50/80 text-rose-900"
+                  title={`祝日・振休 年間取得計 ${formatLeaveDays(annualHolidayTotal)}日`}
+                >
+                  {annualHolidayTotal > 0 ? `計 ${formatLeaveDays(annualHolidayTotal)}日` : '0日'}
+                </td>
+              </>
+            )}
+          </tr>
         </tbody>
       </table>
 

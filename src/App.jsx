@@ -15943,18 +15943,6 @@ ${messageText}`;
                           <>
                             <button
                               type="button"
-                              onClick={() => setKikuriSubViewMode('weekly')}
-                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
-                                kikuriSubViewMode === 'weekly'
-                                  ? 'bg-amber-600 text-white shadow-xs'
-                                  : 'text-gray-600 hover:text-gray-800'
-                              }`}
-                            >
-                              <CalendarIcon size={13} />
-                              <span>木クリ勤務表</span>
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => {
                                 setKikuriSubViewMode('monthly');
                                 setOverallSubViewMode('monthly');
@@ -15982,6 +15970,18 @@ ${messageText}`;
                             >
                               <Users size={13} />
                               <span>施設別</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setKikuriSubViewMode('weekly')}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition flex items-center gap-1 ${
+                                kikuriSubViewMode === 'weekly'
+                                  ? 'bg-amber-600 text-white shadow-xs'
+                                  : 'text-gray-600 hover:text-gray-800'
+                              }`}
+                            >
+                              <CalendarIcon size={13} />
+                              <span>木クリ勤務表</span>
                             </button>
                           </>
                         ) : (
