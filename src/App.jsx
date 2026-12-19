@@ -49,6 +49,16 @@ import {
   computeRedoHistoryState,
   computeJumpHistoryState,
 } from './utils/cloudEditHistory';
+import {
+  buildHeadcountDayLegacyKey,
+  buildHeadcountItemKey,
+  buildSkillDayLegacyKey,
+  buildSkillItemKey,
+  isHeadcountItemDismissed,
+  isSkillItemDismissed,
+  computeToggleDismissItem,
+  computeToggleDismissDayGroup,
+} from './utils/validationDismiss';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
@@ -11297,12 +11307,56 @@ ${messageText}`;
       return { ...v, vKey, isDismissed: Boolean(dismissed[vKey]) };
     });
     const withKeysHeadcount = liveValidationReport.dailyHeadcountShortages.map(dItem => {
-      const vKey = `headcount::${dItem.day}`;
-      return { ...dItem, vKey, isDismissed: Boolean(dismissed[vKey]) };
+      const legacyDayKey = buildHeadcountDayLegacyKey(dItem.day);
+      const itemsWithKeys = (dItem.items || []).map(it => {
+        const itemKey = buildHeadcountItemKey(dItem.day, it.code);
+        return {
+          ...it,
+          vKey: itemKey,
+          isDismissed: isHeadcountItemDismissed(dismissed, dItem.day, it.code),
+        };
+      });
+      const activeItems = itemsWithKeys.filter(it => !it.isDismissed);
+      const dismissedItems = itemsWithKeys.filter(it => it.isDismissed);
+      const allDismissed = itemsWithKeys.length > 0 && activeItems.length === 0;
+      const someDismissed = dismissedItems.length > 0;
+      return {
+        ...dItem,
+        vKey: legacyDayKey,
+        legacyDayKey,
+        items: itemsWithKeys,
+        activeItems,
+        dismissedItems,
+        allDismissed,
+        someDismissed,
+        isDismissed: allDismissed,
+      };
     });
     const withKeysSkill = liveValidationReport.dailySkillShortages.map(dItem => {
-      const vKey = `skill::${dItem.day}`;
-      return { ...dItem, vKey, isDismissed: Boolean(dismissed[vKey]) };
+      const legacyDayKey = buildSkillDayLegacyKey(dItem.day);
+      const itemsWithKeys = (dItem.items || []).map(it => {
+        const itemKey = buildSkillItemKey(dItem.day, it);
+        return {
+          ...it,
+          vKey: itemKey,
+          isDismissed: isSkillItemDismissed(dismissed, dItem.day, it),
+        };
+      });
+      const activeItems = itemsWithKeys.filter(it => !it.isDismissed);
+      const dismissedItems = itemsWithKeys.filter(it => it.isDismissed);
+      const allDismissed = itemsWithKeys.length > 0 && activeItems.length === 0;
+      const someDismissed = dismissedItems.length > 0;
+      return {
+        ...dItem,
+        vKey: legacyDayKey,
+        legacyDayKey,
+        items: itemsWithKeys,
+        activeItems,
+        dismissedItems,
+        allDismissed,
+        someDismissed,
+        isDismissed: allDismissed,
+      };
     });
     const withKeysPower = liveValidationReport.dailyPowerShortages.map(pItem => {
       const vKey = `power::${pItem.day}`;
@@ -11310,19 +11364,21 @@ ${messageText}`;
     });
 
     const activeStaffViolations = withKeysStaff.filter(v => !v.isDismissed);
-    const activeHeadcountShortages = withKeysHeadcount.filter(d => !d.isDismissed);
-    const activeSkillShortages = withKeysSkill.filter(d => !d.isDismissed);
+    const activeHeadcountShortages = withKeysHeadcount.filter(d => !d.allDismissed);
+    const activeSkillShortages = withKeysSkill.filter(d => !d.allDismissed);
     const activePowerShortages = withKeysPower.filter(p => !p.isDismissed);
 
     const activeHardStaffViolationCount = activeStaffViolations.filter(v => v.severity === 'error').length;
-    const activeHeadcountNonMeDays = activeHeadcountShortages.filter(d => (d.nonMeItems?.length || 0) > 0).length;
+    const activeHeadcountNonMeDays = activeHeadcountShortages.filter(d =>
+      d.activeItems.some(it => !it.isMeRoom)
+    ).length;
     const activeTotalActionableCount =
       activeStaffViolations.length + activeHeadcountNonMeDays + activeSkillShortages.length;
 
     const dismissedCount =
       withKeysStaff.filter(v => v.isDismissed).length +
-      withKeysHeadcount.filter(d => d.isDismissed).length +
-      withKeysSkill.filter(d => d.isDismissed).length +
+      withKeysHeadcount.reduce((sum, d) => sum + d.dismissedItems.length, 0) +
+      withKeysSkill.reduce((sum, d) => sum + d.dismissedItems.length, 0) +
       withKeysPower.filter(p => p.isDismissed).length;
 
     return {
@@ -11340,21 +11396,40 @@ ${messageText}`;
     };
   }, [liveValidationReport, validationDismissedKeys]);
 
+  const applyValidationDismissChanges = (nextMap, changes) => {
+    setValidationDismissedKeys(nextMap);
+    if (!Array.isArray(changes) || changes.length === 0) return;
+    patchScheduleDocFields(
+      changes.map(({ key, value }) => ({
+        path: ['validationDismissedKeys', key],
+        value: value ? true : DELETE_SCHEDULE_FIELD,
+      }))
+    );
+  };
+
   const handleToggleDismissValidationKey = (vKey) => {
     if (!isMasterAdmin || !vKey) return;
-    const nextVal = !validationDismissedKeys[vKey];
-    setValidationDismissedKeys(prev => {
-      const next = { ...(prev || {}) };
-      if (nextVal) next[vKey] = true;
-      else delete next[vKey];
-      return next;
+    const { nextMap, changes } = computeToggleDismissItem(validationDismissedKeys, { itemKey: vKey });
+    applyValidationDismissChanges(nextMap, changes);
+  };
+
+  const handleToggleDismissValidationItem = (itemKey, legacyDayKey, siblingItemKeys) => {
+    if (!isMasterAdmin || !itemKey) return;
+    const { nextMap, changes } = computeToggleDismissItem(validationDismissedKeys, {
+      itemKey,
+      legacyDayKey,
+      siblingItemKeys,
     });
-    patchScheduleDocFields([
-      {
-        path: ['validationDismissedKeys', vKey],
-        value: nextVal ? true : DELETE_SCHEDULE_FIELD,
-      },
-    ]);
+    applyValidationDismissChanges(nextMap, changes);
+  };
+
+  const handleToggleDismissValidationDayGroup = (legacyDayKey, itemKeys) => {
+    if (!isMasterAdmin) return;
+    const { nextMap, changes } = computeToggleDismissDayGroup(validationDismissedKeys, {
+      legacyDayKey,
+      itemKeys,
+    });
+    applyValidationDismissChanges(nextMap, changes);
   };
 
   const handleValidationPanelDragStart = useCallback((e) => {
@@ -11544,16 +11619,19 @@ ${messageText}`;
       lines.push(`・[個人ルール] ${v.staffName}: ${v.label}（${v.detail}）`);
     });
     filteredValidationView.activeHeadcountShortages.slice(0, 10).forEach(dItem => {
-      const nonMe = dItem.nonMeItems;
+      const nonMe = (dItem.activeItems || []).filter(it => !it.isMeRoom);
       if (nonMe.length > 0) {
         lines.push(`・[人数不足] ${month}/${dItem.day}(${dItem.dowLabel}): ${nonMe.map(it => `${it.label} ${it.actual}/${it.target}名`).join('、')}`);
       }
     });
     filteredValidationView.activeSkillShortages.slice(0, 10).forEach(dItem => {
-      lines.push(
-        `・[必須スキル不足] ${month}/${dItem.day}(${dItem.dowLabel}): ` +
-        dItem.items.map(it => `${it.catLabel}(${it.skillLabel} ${it.actual}/${it.target}名)`).join('、')
-      );
+      const activeSk = dItem.activeItems || [];
+      if (activeSk.length > 0) {
+        lines.push(
+          `・[必須スキル不足] ${month}/${dItem.day}(${dItem.dowLabel}): ` +
+          activeSk.map(it => `${it.catLabel}(${it.skillLabel} ${it.actual}/${it.target}名)`).join('、')
+        );
+      }
     });
 
     const summaryPrompt = lines.length > 0
@@ -12579,9 +12657,10 @@ ${messageText}`;
       const dow = getDayOfWeek(year, month, day);
       const isHol = isHoliday(year, month, day, closedRules);
       const criticalMessages = [];
+      const dismissedMessages = [];
       let criticalCount = 0;
 
-      // 1. 各施設・ME室のシフト別 必要人数不足（不足人数分を個別カウント）
+      // 1. 各施設・ME室のシフト別 必要人数不足（不足人数分を個別カウント・検算確認済は除外）
       targetGroups.forEach(group => {
         group.items.forEach(code => {
           const sDef = shiftDefs[code];
@@ -12595,8 +12674,13 @@ ${messageText}`;
           const actual = dailyStats[day]?.[code] || 0;
           if (actual < target) {
             const diff = target - actual;
-            criticalCount += diff;
-            criticalMessages.push(`${group.name}「${sDef.label}」人数不足 (${actual}/${target}名 / +${diff})`);
+            const msg = `${group.name}「${sDef.label}」人数不足 (${actual}/${target}名 / +${diff})`;
+            if (isHeadcountItemDismissed(validationDismissedKeys, day, code)) {
+              dismissedMessages.push(msg);
+            } else {
+              criticalCount += diff;
+              criticalMessages.push(msg);
+            }
           }
         });
       });
@@ -12614,12 +12698,17 @@ ${messageText}`;
         });
       });
 
-      // 3. 3クール内リーダー不在・木クリリーダー不在・その他必須スキル不足（不足人数分を個別カウント）
+      // 3. 3クール内リーダー不在・木クリリーダー不在・その他必須スキル不足（不足人数分を個別カウント・検算確認済は除外）
       const skillShortages = dailyFacilitySkillSummary[day]?.allShortages || [];
       skillShortages.forEach(sk => {
         const diff = Math.max(1, (sk.target || 1) - (sk.actual || 0));
-        criticalCount += diff;
-        criticalMessages.push(`${sk.catLabel} ${sk.skillLabel}不足 (${sk.actual}/${sk.target}名 / +${diff})`);
+        const msg = `${sk.catLabel} ${sk.skillLabel}不足 (${sk.actual}/${sk.target}名 / +${diff})`;
+        if (isSkillItemDismissed(validationDismissedKeys, day, sk)) {
+          dismissedMessages.push(msg);
+        } else {
+          criticalCount += diff;
+          criticalMessages.push(msg);
+        }
       });
 
       const severity = criticalCount > 0 ? 'critical' : unassignedCnt > 0 ? 'warn' : 'none';
@@ -12635,6 +12724,9 @@ ${messageText}`;
       if (unassignedCnt > 0) {
         tooltipParts.push(`【未割当】施設未割当の出勤希望(委・日勤・3以外等): ${unassignedCnt}名`);
       }
+      if (dismissedMessages.length > 0) {
+        tooltipParts.push(`【検算で確認済（除外）】(${dismissedMessages.length}項目):\n・${dismissedMessages.join('\n・')}`);
+      }
 
       map[day] = {
         criticalCount,
@@ -12642,6 +12734,7 @@ ${messageText}`;
         badgeCount,
         severity,
         criticalMessages,
+        dismissedMessages,
         tooltip: tooltipParts.join('\n'),
       };
     });
@@ -12660,6 +12753,7 @@ ${messageText}`;
     dailyFacilityTaskSummary,
     dailyFacilitySkillSummary,
     dailyUnassignedWorkReqCountMap,
+    validationDismissedKeys,
   ]);
 
   const navigateToYearMonth = (ny, nm, targetDay = null) => {
@@ -22993,58 +23087,83 @@ ${messageText}`;
                     {/* 2. 日別の必要人数不足 */}
                     {visibleHeadcountList.length > 0 && (
                       <div className="border border-red-200 rounded-lg overflow-hidden">
-                        <div className="px-2.5 py-1.5 bg-red-50 border-b border-red-200 text-xs font-bold text-red-800 flex items-center justify-between">
+                        <div className="px-2.5 py-1.5 bg-red-50 border-b border-red-200 text-xs font-bold text-red-800 flex items-center justify-between gap-2">
                           <span className="flex items-center gap-1.5">
                             <Users size={13} className="text-red-600" />
                             シフト必要人数の不足（{filteredValidationView.activeHeadcountShortages.length}日）
                           </span>
-                          <span className="text-[10px] font-normal text-red-600">クリックで対象日へ移動</span>
+                          <span className="text-[10px] font-normal text-red-600">日付で移動・枠クリックで個別除外</span>
                         </div>
                         <div className="divide-y divide-red-100 bg-white max-h-48 overflow-y-auto">
-                          {visibleHeadcountList.map(dItem => (
-                            <div
-                              key={dItem.vKey}
-                              className={`px-2.5 py-1.5 text-xs flex items-center gap-2 transition ${
-                                dItem.isDismissed ? 'bg-gray-50 opacity-55' : 'hover:bg-red-50/40'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleToggleDismissValidationKey(dItem.vKey)}
-                                title={dItem.isDismissed ? '確認済を解除してカウントに戻す' : '解消不可のため確認済にしてカウントから外す'}
-                                className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${
-                                  dItem.isDismissed
-                                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                                    : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                          {visibleHeadcountList.map(dItem => {
+                            const siblingItemKeys = dItem.items.map(it => it.vKey);
+                            const displayItems = hideDismissedValidations ? dItem.activeItems : dItem.items;
+                            return (
+                              <div
+                                key={dItem.vKey}
+                                className={`px-2.5 py-1.5 text-xs flex items-center gap-2 transition ${
+                                  dItem.allDismissed ? 'bg-gray-50 opacity-65' : 'hover:bg-red-50/30'
                                 }`}
                               >
-                                <Check size={12} strokeWidth={3} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleJumpFromValidation({ day: dItem.day })}
-                                className="flex-1 min-w-0 text-left flex flex-wrap items-center gap-1.5 cursor-pointer"
-                              >
-                                <span className={`font-bold text-gray-800 w-14 shrink-0 ${dItem.isDismissed ? 'line-through' : ''}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleDismissValidationDayGroup(dItem.legacyDayKey, siblingItemKeys)}
+                                  title={
+                                    dItem.allDismissed
+                                      ? 'この日の確認済をすべて解除してカウント・日付バッジに戻す'
+                                      : 'この日の不足項目をまとめて確認済にしてカウント・日付バッジから外す'
+                                  }
+                                  className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${
+                                    dItem.allDismissed
+                                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                                      : dItem.someDismissed
+                                        ? 'bg-emerald-50 border-emerald-400 text-emerald-600 hover:bg-emerald-100'
+                                        : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                                  }`}
+                                >
+                                  <Check size={12} strokeWidth={3} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleJumpFromValidation({ day: dItem.day })}
+                                  title={`${month}/${dItem.day}(${dItem.dowLabel}) のシフト表へ移動`}
+                                  className={`font-bold text-gray-800 w-16 shrink-0 text-left px-1 py-0.5 -mx-1 rounded hover:bg-red-100/70 hover:text-red-800 transition cursor-pointer ${
+                                    dItem.allDismissed ? 'line-through text-gray-400' : ''
+                                  }`}
+                                >
                                   {month}/{dItem.day}({dItem.dowLabel})
-                                </span>
-                                <div className="flex flex-wrap gap-1 flex-1">
-                                  {dItem.items.map(it => (
-                                    <span
+                                </button>
+                                <div className="flex flex-wrap gap-1 flex-1 min-w-0">
+                                  {displayItems.map(it => (
+                                    <button
+                                      type="button"
                                       key={it.code}
-                                      className={`px-1.5 py-0.5 rounded border text-[11px] font-bold ${
-                                        it.isMeRoom
-                                          ? 'bg-gray-100 text-gray-600 border-gray-300'
-                                          : 'bg-red-50 text-red-700 border-red-200'
+                                      onClick={() =>
+                                        handleToggleDismissValidationItem(it.vKey, dItem.legacyDayKey, siblingItemKeys)
+                                      }
+                                      title={
+                                        it.isDismissed
+                                          ? 'クリックで確認済を解除（カウント・日付赤バッジに戻す）'
+                                          : 'クリックで確認済にする（カウント・日付赤バッジから除外）'
+                                      }
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-bold transition cursor-pointer ${
+                                        it.isDismissed
+                                          ? 'bg-gray-100 text-gray-400 border-gray-200 line-through opacity-75 hover:opacity-100'
+                                          : it.isMeRoom
+                                            ? 'bg-gray-100 text-gray-700 border-gray-300 hover:bg-gray-200/70'
+                                            : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100/80'
                                       }`}
                                     >
-                                      {it.label}: {it.actual}/{it.target}名{it.isMeRoom ? ' (OPE班)' : ''}
-                                    </span>
+                                      {it.isDismissed && <Check size={10} strokeWidth={3} className="text-emerald-600 shrink-0" />}
+                                      <span>
+                                        {it.label}: {it.actual}/{it.target}名{it.isMeRoom ? ' (OPE班)' : ''}
+                                      </span>
+                                    </button>
                                   ))}
                                 </div>
-                              </button>
-                            </div>
-                          ))}
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -23052,59 +23171,84 @@ ${messageText}`;
                     {/* 3. 施設別の必須スキル不足 */}
                     {visibleSkillList.length > 0 && (
                       <div className="border border-amber-300 rounded-lg overflow-hidden">
-                        <div className="px-2.5 py-1.5 bg-amber-50 border-b border-amber-200 text-xs font-bold text-amber-900 flex items-center justify-between">
+                        <div className="px-2.5 py-1.5 bg-amber-50 border-b border-amber-200 text-xs font-bold text-amber-900 flex items-center justify-between gap-2">
                           <span className="flex items-center gap-1.5">
                             <ShieldCheck size={13} className="text-amber-600" />
                             施設別の必須スキル不足（{filteredValidationView.activeSkillShortages.length}日）
                           </span>
-                          <span className="text-[10px] font-normal text-amber-700">クリックで対象日へ移動</span>
+                          <span className="text-[10px] font-normal text-amber-700">日付で移動・枠クリックで個別除外</span>
                         </div>
                         <div className="divide-y divide-amber-100 bg-white max-h-48 overflow-y-auto">
-                          {visibleSkillList.map(dItem => (
-                            <div
-                              key={dItem.vKey}
-                              className={`px-2.5 py-1.5 text-xs flex items-center gap-2 transition ${
-                                dItem.isDismissed ? 'bg-gray-50 opacity-55' : 'hover:bg-amber-50/40'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleToggleDismissValidationKey(dItem.vKey)}
-                                title={dItem.isDismissed ? '確認済を解除してカウントに戻す' : '確認済にしてカウントから外す'}
-                                className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${
-                                  dItem.isDismissed
-                                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                                    : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                          {visibleSkillList.map(dItem => {
+                            const siblingItemKeys = dItem.items.map(it => it.vKey);
+                            const displayItems = hideDismissedValidations ? dItem.activeItems : dItem.items;
+                            return (
+                              <div
+                                key={dItem.vKey}
+                                className={`px-2.5 py-1.5 text-xs flex items-center gap-2 transition ${
+                                  dItem.allDismissed ? 'bg-gray-50 opacity-65' : 'hover:bg-amber-50/30'
                                 }`}
                               >
-                                <Check size={12} strokeWidth={3} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleJumpFromValidation({ day: dItem.day })}
-                                className="flex-1 min-w-0 text-left flex flex-wrap items-center gap-1.5 cursor-pointer"
-                              >
-                                <span className={`font-bold text-gray-800 w-14 shrink-0 ${dItem.isDismissed ? 'line-through' : ''}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleDismissValidationDayGroup(dItem.legacyDayKey, siblingItemKeys)}
+                                  title={
+                                    dItem.allDismissed
+                                      ? 'この日の確認済をすべて解除してカウント・日付バッジに戻す'
+                                      : 'この日のスキル不足をまとめて確認済にしてカウント・日付バッジから外す'
+                                  }
+                                  className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition ${
+                                    dItem.allDismissed
+                                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                                      : dItem.someDismissed
+                                        ? 'bg-emerald-50 border-emerald-400 text-emerald-600 hover:bg-emerald-100'
+                                        : 'bg-white border-gray-300 text-gray-300 hover:border-emerald-500 hover:text-emerald-600'
+                                  }`}
+                                >
+                                  <Check size={12} strokeWidth={3} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleJumpFromValidation({ day: dItem.day })}
+                                  title={`${month}/${dItem.day}(${dItem.dowLabel}) のシフト表へ移動`}
+                                  className={`font-bold text-gray-800 w-16 shrink-0 text-left px-1 py-0.5 -mx-1 rounded hover:bg-amber-100/80 hover:text-amber-900 transition cursor-pointer ${
+                                    dItem.allDismissed ? 'line-through text-gray-400' : ''
+                                  }`}
+                                >
                                   {month}/{dItem.day}({dItem.dowLabel})
-                                </span>
-                                <div className="flex flex-wrap gap-1 flex-1">
-                                  {dItem.items.map((it, iIdx) => (
-                                    <span
-                                      key={`${it.catId}_${it.skillKey}_${iIdx}`}
-                                      className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                                </button>
+                                <div className="flex flex-wrap gap-1 flex-1 min-w-0">
+                                  {displayItems.map((it, iIdx) => (
+                                    <button
+                                      type="button"
+                                      key={`${it.vKey}_${iIdx}`}
+                                      onClick={() =>
+                                        handleToggleDismissValidationItem(it.vKey, dItem.legacyDayKey, siblingItemKeys)
+                                      }
+                                      title={
+                                        it.isDismissed
+                                          ? 'クリックで確認済を解除（カウント・日付赤バッジに戻す）'
+                                          : 'クリックで確認済にする（カウント・日付赤バッジから除外）'
+                                      }
+                                      className={`px-1.5 py-0.5 rounded border text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer ${
+                                        it.isDismissed
+                                          ? 'bg-gray-100 text-gray-400 border-gray-200 line-through opacity-75 hover:opacity-100'
+                                          : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100/80'
+                                      }`}
                                     >
+                                      {it.isDismissed && <Check size={10} strokeWidth={3} className="text-emerald-600 shrink-0" />}
                                       <span>{it.catLabel}（{it.skillLabel} {it.actual}/{it.target}名）</span>
-                                      {it.hint && (
+                                      {!it.isDismissed && it.hint && (
                                         <span className="text-[10px] font-normal text-teal-700 bg-teal-50 px-1 rounded border border-teal-200">
                                           💡{it.hint}
                                         </span>
                                       )}
-                                    </span>
+                                    </button>
                                   ))}
                                 </div>
-                              </button>
-                            </div>
-                          ))}
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
