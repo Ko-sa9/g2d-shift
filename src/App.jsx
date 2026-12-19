@@ -4518,12 +4518,55 @@ export default function WorkScheduleApp() {
     const letter = letterMap[sourceKey];
     const resolvedTitle = title ?? (TEAM_ADMIN_LABELS[sourceKey] ? `${TEAM_ADMIN_LABELS[sourceKey]}入力` : '管理者固定');
     if (letter) {
+      if (size === 'print') {
+        // 印刷・PNG出力ではフォントのベースライン差による文字ズレを完全に防ぐため、SVGベクターで○と中央文字を描画
+        return (
+          <svg
+            width="9"
+            height="9"
+            viewBox="0 0 12 12"
+            className={`w-[9px] h-[9px] inline-block shrink-0 select-none ${className}`}
+            aria-label={resolvedTitle}
+          >
+            <circle cx="6" cy="6" r="5.2" fill="#f0fdfa" stroke="#0d9488" strokeWidth="1.2" />
+            {letter === 'E' && (
+              <path
+                d="M 7.8 3.5 H 4.2 V 8.5 H 7.8 M 4.2 6 H 7.3"
+                fill="none"
+                stroke="#0f766e"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+            {letter === 'O' && (
+              <ellipse
+                cx="6"
+                cy="6"
+                rx="2.1"
+                ry="2.65"
+                fill="none"
+                stroke="#0f766e"
+                strokeWidth="1.3"
+              />
+            )}
+            {letter === 'H' && (
+              <path
+                d="M 4.1 3.4 V 8.6 M 7.9 3.4 V 8.6 M 4.1 6 H 7.9"
+                fill="none"
+                stroke="#0f766e"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+          </svg>
+        );
+      }
       const sizeCls =
-        size === 'print'
-          ? 'w-[9px] h-[9px] text-[6px]'
-          : size === 'xs'
-            ? 'w-[11px] h-[11px] text-[7px]'
-            : 'w-[12px] h-[12px] text-[7.5px]';
+        size === 'xs'
+          ? 'w-[11px] h-[11px] text-[7px]'
+          : 'w-[12px] h-[12px] text-[7.5px]';
       return (
         <span
           className={`${sizeCls} rounded-full bg-teal-50 border border-teal-600 text-teal-700 font-extrabold leading-none inline-flex items-center justify-center select-none ${className}`}
@@ -14929,7 +14972,7 @@ ${messageText}`;
                           {printTeamShiftLock && (
                             renderAdminLockBadge(printTeamShiftLock, {
                               size: 'print',
-                              className: 'absolute top-1/2 -translate-y-1/2 left-[1.5px] pointer-events-none',
+                              className: 'absolute top-[1.5px] left-[1.5px] pointer-events-none',
                             })
                           )}
                           {printShowMarks && reqShiftCode && (
@@ -17562,28 +17605,24 @@ ${messageText}`;
                                                 <span
                                                   className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
                                                     designatedStat.isOver
-                                                      ? 'bg-red-100 text-red-700 border-red-300'
+                                                      ? 'bg-red-50 text-red-700 border-red-300'
                                                       : 'bg-rose-50 text-rose-800 border-rose-200'
                                                   }`}
                                                   title={designatedStat.tooltip}
                                                 >
-                                                  {designatedStat.isOver
-                                                    ? `指定+${designatedStat.used - designatedStat.quota}`
-                                                    : `指定残${designatedStat.rem}`}
+                                                  {`指定:${designatedStat.rem}/${designatedStat.quota}`}
                                                 </span>
                                               )}
                                               {showFurikyuAlert && (
                                                 <span
                                                   className={`px-1 py-[1px] rounded border text-[9px] font-bold leading-none whitespace-nowrap ${
                                                     furikyuStat.isOver
-                                                      ? 'bg-red-100 text-red-700 border-red-300'
+                                                      ? 'bg-red-50 text-red-700 border-red-300'
                                                       : 'bg-amber-50 text-amber-800 border-amber-300'
                                                   }`}
                                                   title={furikyuStat.tooltip}
                                                 >
-                                                  {furikyuStat.isOver
-                                                    ? `振休+${formatLeaveDays(roundHalf(furikyuStat.used - furikyuStat.earned))}`
-                                                    : `振休残${formatLeaveDays(furikyuStat.rem)}`}
+                                                  {`振休:${formatLeaveDays(furikyuStat.rem)}/${formatLeaveDays(furikyuStat.earned)}`}
                                                 </span>
                                               )}
                                             </div>
