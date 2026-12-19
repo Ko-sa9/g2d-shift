@@ -4398,9 +4398,12 @@ export default function WorkScheduleApp() {
     const letter = letterMap[sourceKey];
     const resolvedTitle = title ?? (TEAM_ADMIN_LABELS[sourceKey] ? `${TEAM_ADMIN_LABELS[sourceKey]}入力` : '管理者固定');
     if (letter) {
-      const sizeCls = size === 'xs'
-        ? 'w-[11px] h-[11px] text-[7px]'
-        : 'w-[12px] h-[12px] text-[7.5px]';
+      const sizeCls =
+        size === 'print'
+          ? 'w-[9px] h-[9px] text-[6px]'
+          : size === 'xs'
+            ? 'w-[11px] h-[11px] text-[7px]'
+            : 'w-[12px] h-[12px] text-[7.5px]';
       return (
         <span
           className={`${sizeCls} rounded-full bg-teal-50 border border-teal-600 text-teal-700 font-extrabold leading-none inline-flex items-center justify-center select-none ${className}`}
@@ -14750,6 +14753,8 @@ ${messageText}`;
                   const reqTaskCode = printShowMarks ? getUserRequestedTask(staff.id, day) : null;
                   const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                   const teamShiftLock = getVisibleAdminLockSource(staff.id, day);
+                  // 印刷時は全体管理者（all）のバッジは表示せず、各班管理者（E / O / H）のバッジのみ表示
+                  const printTeamShiftLock = teamShiftLock && teamShiftLock !== 'all' ? teamShiftLock : null;
                   const printHalfEffect = shift
                     ? resolveCellLeaveEffect({
                         shiftDef: shift,
@@ -14771,10 +14776,10 @@ ${messageText}`;
                     <td key={day} className="p-0 border border-gray-400 text-center align-middle">
                       <div className="flex flex-col w-full">
                         <div className={`relative h-[17px] flex items-center justify-center border-b border-gray-200 ${shiftBg}`}>
-                          {teamShiftLock && (
-                            renderAdminLockBadge(teamShiftLock, {
-                              size: 'xs',
-                              className: 'absolute top-0.5 left-0.5 pointer-events-none',
+                          {printTeamShiftLock && (
+                            renderAdminLockBadge(printTeamShiftLock, {
+                              size: 'print',
+                              className: 'absolute top-[0.5px] left-[0.5px] pointer-events-none',
                             })
                           )}
                           {printShowMarks && reqShiftCode && (
@@ -14789,7 +14794,13 @@ ${messageText}`;
                             )
                           )}
                           {shift && !shift.hideLabelOnGrid ? (
-                            <span className={`font-bold text-[10px] leading-none ${shift.text}`}>{shift.label}</span>
+                            <span
+                              className={`font-bold text-[10px] leading-none ${shift.text} ${
+                                printTeamShiftLock ? 'pl-[6px]' : ''
+                              }`}
+                            >
+                              {shift.label}
+                            </span>
                           ) : null}
                           {showPrintHalfFuri && (
                             <span className="absolute bottom-0 right-0 px-[1.5px] rounded-tl bg-amber-100 text-amber-800 border-l border-t border-amber-300 text-[6.5px] font-extrabold leading-none">
