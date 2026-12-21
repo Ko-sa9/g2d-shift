@@ -60,6 +60,13 @@ import {
   computeToggleDismissItem,
   computeToggleDismissDayGroup,
 } from './utils/validationDismiss';
+import {
+  SOFT_WEEKLY_COOL3_MAX,
+  buildDayToWeekIndexMap,
+  countStaffWeekCool3,
+  hasRoomForCool3UnderWeeklyCap,
+  smoothExcessWeeklyCool3,
+} from './utils/weeklyCool3Balance';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
@@ -1610,7 +1617,35 @@ const evaluateScheduleValidation = ({
     ) {
       const minReq = Number(s.minCool3);
       const shortBy = minReq - cool3Days.length;
-      const isAiFixable = !s.excludeFromAi;
+      const canTakeCool3InVal = (stObj, dayNum, c3Code) => {
+        if (!isShiftAllowed(stObj, c3Code)) return false;
+        const stCarry = prevMonthCarryOver?.byStaff?.[stObj.id];
+        if (dayNum === 1 && stCarry?.prevLastDayWasCool3) return false;
+        if (dayNum > 1 && !isSunday(year, month, dayNum - 1) && cool3Set.has(shiftsMap?.[stObj.id]?.[dayNum - 1])) return false;
+        if (dayNum < daysInMonth && !isSunday(year, month, dayNum + 1) && cool3Set.has(shiftsMap?.[stObj.id]?.[dayNum + 1])) return false;
+        return true;
+      };
+      // 「週2回以下」を守ったまま増やせる余地がある場合のみ自動手直し対象にし、週3回にしないと届かない場合は検算表示のみにする
+      const hasRoomUnderWeeklyTwo = hasRoomForCool3UnderWeeklyCap({
+        staff: s,
+        operatingWeeks,
+        shiftsMap,
+        cool3Codes: dynamicCool3Codes,
+        cool3Set,
+        prevMonthCarryOver,
+        isCellEditableFn: (stObj, dayNum) => isCellAiEditable(stObj, dayNum),
+        isWorkCodeFn: (codeStr) => {
+          const df = codeStr ? shiftDefs[codeStr] : null;
+          return Boolean(
+            df &&
+            getEffectiveShiftType(df, categoryDefs) === 'shift' &&
+            !isNonWorkOrKoushutsuShiftDef(df, categoryDefs)
+          );
+        },
+        canTakeCool3OnDayFn: canTakeCool3InVal,
+        softWeeklyMax: SOFT_WEEKLY_COOL3_MAX,
+      });
+      const isAiFixable = !s.excludeFromAi && hasRoomUnderWeeklyTwo;
       staffViolations.push({
         type: 'cool3_under_limit',
         severity: 'warning',
@@ -1625,10 +1660,48 @@ const evaluateScheduleValidation = ({
       });
       if (isAiFixable) {
         aiRepairableItems.push(
-          `[3クール下限未達] ${s.name}(ID:${s.id}): 3クールが計${cool3Days.length}回（下限${minReq}回）で ${shortBy}回 不足しています。連続3クール禁止・配置制限を守りつつ、他の3クール上限に余裕がある職員と入れ替えて3クールをあと${shortBy}回増やしてください。`
+          `[3クール下限未達] ${s.name}(ID:${s.id}): 3クールが計${cool3Days.length}回（下限${minReq}回）で ${shortBy}回 不足しています。連続3クール禁止・週2回以下・配置制限を守りつつ、他の3クール上限に余裕がある職員と入れ替えて3クールをあと${shortBy}回増やしてください。`
         );
       }
     }
+
+    // 1週間（月〜土・前月末またぎ週含む）に3クールが3回以上入っている場合の注意表示（確認済チェック除外可・AI自動手直しは対象外）
+    operatingWeeks.forEach((wDays, wIdx) => {
+      if (hasScope && !wDays.some(wd => isDayInScope(wd))) return;
+      const weekC3Days = wDays.filter(wd => cool3Set.has(shiftsMap?.[s.id]?.[wd]));
+      if (weekC3Days.length === 0) return;
+      const totalWeekC3 = countStaffWeekCool3({
+        staffId: s.id,
+        weekIndex: wIdx,
+        operatingWeeks,
+        shiftsMap,
+        cool3Set,
+        prevMonthCarryOver,
+      });
+      if (totalWeekC3 > SOFT_WEEKLY_COOL3_MAX) {
+        const prevCnt =
+          wIdx === 0 && prevMonthCarryOver?.hasStraddlingWeek
+            ? Number(carry.prevWeekCool3Count || 0)
+            : 0;
+        const curDetailStr = weekC3Days
+          .map(d => `${month}/${d}(${shiftDefs[shiftsMap[s.id][d]]?.label || shiftsMap[s.id][d]})`)
+          .join('・');
+        const prevEntries = Array.isArray(carry.prevWeekCool3Entries) ? carry.prevWeekCool3Entries : [];
+        const detailText =
+          prevCnt > 0 && prevEntries.length > 0
+            ? `前月末同週(${prevEntries.join('・')}) ＋ 当月: ${curDetailStr}`
+            : `該当: ${curDetailStr}`;
+        staffViolations.push({
+          type: 'weekly_cool3_concentration',
+          severity: 'warn',
+          staffId: s.id,
+          staffName: s.name,
+          isAiFixable: false,
+          label: `週${totalWeekC3}回の3クール（第${wIdx + 1}週）`,
+          detail: detailText,
+        });
+      }
+    });
 
     const excessSameWeekRegOffDays = operatingWeeks.reduce((acc, wDays) => {
       const cnt = wDays.filter(wd => regOffDaySet.has(wd)).length;
@@ -6544,6 +6617,8 @@ const handleResetSchedule = () => {
       let prevWeekRegOffCount = 0;
       let prevWeekPaidOffCount = 0;
       let prevWeekWorkCount = 0;
+      let prevWeekCool3Count = 0;
+      const prevWeekCool3Entries = [];
       const breakdownParts = [];
 
       // 前月末からの継続連勤数を逆算（前月末の日曜に公出以外の実出勤シフトが入っている場合も日曜をまたいで連勤継続）
@@ -6581,6 +6656,10 @@ const handleResetSchedule = () => {
               breakdownParts.push(`${prevMonth}/${pd}(${dowLbl}${holSuffix}):休[${def.label}]`);
             } else {
               prevWeekWorkCount++;
+              if (cool3Set.has(c)) {
+                prevWeekCool3Count++;
+                prevWeekCool3Entries.push(`${prevMonth}/${pd}(${def.label})`);
+              }
               breakdownParts.push(`${prevMonth}/${pd}(${dowLbl}${holSuffix}):${def.label}`);
             }
           } else {
@@ -6678,6 +6757,8 @@ const handleResetSchedule = () => {
         prevWeekRegOffCount,
         prevWeekPaidOffCount,
         prevWeekWorkCount,
+        prevWeekCool3Count,
+        prevWeekCool3Entries,
         prevLastDayCode: lastPrevCode,
         prevLastDayLabel,
         prevLastDayCategory,
@@ -7813,6 +7894,17 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       return days;
     };
 
+    const dayToWeekIdx = buildDayToWeekIndexMap(operatingWeeks);
+    const getStaffWeekCool3Count = (staffId, dayNum) =>
+      countStaffWeekCool3({
+        staffId,
+        weekIndex: dayToWeekIdx[dayNum],
+        operatingWeeks,
+        shiftsMap: ns,
+        cool3Set,
+        prevMonthCarryOver,
+      });
+
     const canTakeCool3OnDay = (staff, d, cool3Code) => {
       if (!staff || !cool3Code || !cool3Set.has(cool3Code)) return false;
       if (!isShiftAllowedForStaff(staff, cool3Code)) return false;
@@ -8109,7 +8201,8 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         const cool3Days = getStaffCool3Days(staff.id);
         const minC3 = Number(staff.minCool3 || 0);
         const maxC3 = staff.maxCool3 !== undefined && staff.maxCool3 !== null ? Number(staff.maxCool3) : 99;
-        const needsCool3 = cool3Days.length < minC3 && cool3Days.length < maxC3;
+        const underWeeklySoftCap = getStaffWeekCool3Count(staff.id, d) < SOFT_WEEKLY_COOL3_MAX;
+        const needsCool3 = cool3Days.length < minC3 && cool3Days.length < maxC3 && underWeeklySoftCap;
 
         if (needsCool3) {
           const adjFacs = getAdjacentFacilitySet(staff.id, d);
@@ -8129,7 +8222,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         const nonCool3 = pickAllowedNonCool3ShiftForDay(staff, d, null);
         if (nonCool3) return nonCool3;
 
-        if (cool3Days.length < maxC3) {
+        if (cool3Days.length < maxC3 && underWeeklySoftCap) {
           const anyCool3 = cool3Codes.filter(c => canTakeCool3OnDay(staff, d, c));
           if (anyCool3.length > 0) return anyCool3[0];
         }
@@ -8326,12 +8419,19 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             const bL = b.skills?.isLeader ? 1 : 0;
             if (aL !== bL) return bL - aL;
           }
+          // 今週まだ2回未満（0〜1回）の相手を優先して週3回発生を防ぐ
+          const aWk = getStaffWeekCool3Count(a.id, d);
+          const bWk = getStaffWeekCool3Count(b.id, d);
+          const aUnder = aWk < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+          const bUnder = bWk < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+          if (aUnder !== bUnder) return bUnder - aUnder;
           const aSameFac = shiftDefs[ns[a.id][d]]?.category === facId ? 1 : 0;
           const bSameFac = shiftDefs[ns[b.id][d]]?.category === facId ? 1 : 0;
           if (aSameFac !== bSameFac) return bSameFac - aSameFac;
           const aNeed = Math.max(0, Number(a.minCool3 || 0) - getStaffCool3Days(a.id).length);
           const bNeed = Math.max(0, Number(b.minCool3 || 0) - getStaffCool3Days(b.id).length);
           if (aNeed !== bNeed) return bNeed - aNeed;
+          if (aWk !== bWk) return aWk - bWk;
           const aRem = (a.maxCool3 ?? 99) - getStaffCool3Days(a.id).length;
           const bRem = (b.maxCool3 ?? 99) - getStaffCool3Days(b.id).length;
           return bRem - aRem;
@@ -8393,9 +8493,15 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           const soleA = s.skills?.isLeader && countLeadersOnCode(ns[s.id][a], a) <= 1 ? 1 : 0;
           const soleB = s.skills?.isLeader && countLeadersOnCode(ns[s.id][b], b) <= 1 ? 1 : 0;
           if (soleA !== soleB) return soleA - soleB;
+          const wkA = getStaffWeekCool3Count(s.id, a);
+          const wkB = getStaffWeekCool3Count(s.id, b);
+          const overWkA = wkA > SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+          const overWkB = wkB > SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+          if (overWkA !== overWkB) return overWkB - overWkA;
           const surpA = countCodeOnDay(ns[s.id][a], a) - getTargetCount(ns[s.id][a], a);
           const surpB = countCodeOnDay(ns[s.id][b], b) - getTargetCount(ns[s.id][b], b);
-          return surpB - surpA;
+          if (surpA !== surpB) return surpB - surpA;
+          return wkB - wkA;
         });
         const targetDay = editableC3Days[0];
         triedDays.add(targetDay);
@@ -8418,11 +8524,15 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           const candidateWorkDays = [];
           for (let d = 1; d <= maxDay; d++) {
             if (!isEditable(s, d)) continue;
+            // 「週2回まで」を月間下限より優先：既に週2回以上の週には下限達成目的で3回目を追加しない
+            if (getStaffWeekCool3Count(s.id, d) >= SOFT_WEEKLY_COOL3_MAX) continue;
             const curCode = ns[s.id]?.[d];
             if (!curCode || !isWorkCode(curCode) || cool3Set.has(curCode)) continue;
             candidateWorkDays.push(d);
           }
           if (candidateWorkDays.length === 0) break;
+          // まだ3クールが0回の週を1回の週より優先してバランスよく埋める
+          candidateWorkDays.sort((a, b) => getStaffWeekCool3Count(s.id, a) - getStaffWeekCool3Count(s.id, b));
 
           let gainedCool3 = false;
 
@@ -8479,7 +8589,9 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                 if (sAdj.has(donorFacId) || dAdj.has(curFacId)) return;
               }
               const donorSurplus = donorC3Count - donorMin;
-              const score = isSameFac * 100 + donorSurplus;
+              const donorWkCnt = getStaffWeekCool3Count(donor.id, d);
+              const donorOverWeekBonus = donorWkCnt > SOFT_WEEKLY_COOL3_MAX ? 500 : 0;
+              const score = donorOverWeekBonus + isSameFac * 100 + donorWkCnt * 10 + donorSurplus;
               if (!bestSwap || score > bestSwap.score) {
                 bestSwap = { d, donor, donorC3Code, replacementForDonor: curCode, score };
               }
@@ -8553,11 +8665,17 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                 const bL = b.skills?.isLeader ? 1 : 0;
                 if (aL !== bL) return bL - aL;
               }
+              const wkA = getStaffWeekCool3Count(a.id, d);
+              const wkB = getStaffWeekCool3Count(b.id, d);
+              const underA = wkA < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+              const underB = wkB < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+              if (underA !== underB) return underB - underA;
               const codeA = ns[a.id][d];
               const codeB = ns[b.id][d];
               const surpA = countCodeOnDay(codeA, d) - getTargetCount(codeA, d);
               const surpB = countCodeOnDay(codeB, d) - getTargetCount(codeB, d);
               if (surpA !== surpB) return surpB - surpA;
+              if (wkA !== wkB) return wkA - wkB;
               const remA = (a.maxCool3 ?? 99) - getStaffCool3Days(a.id).length;
               const remB = (b.maxCool3 ?? 99) - getStaffCool3Days(b.id).length;
               return remB - remA;
@@ -8581,6 +8699,12 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                 const bL = b.skills?.isLeader ? 1 : 0;
                 if (aL !== bL) return bL - aL;
               }
+              const wkA = getStaffWeekCool3Count(a.id, d);
+              const wkB = getStaffWeekCool3Count(b.id, d);
+              const underA = wkA < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+              const underB = wkB < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+              if (underA !== underB) return underB - underA;
+              if (wkA !== wkB) return wkA - wkB;
               const aRem = (a.maxCool3 ?? 99) - getStaffCool3Days(a.id).length;
               const bRem = (b.maxCool3 ?? 99) - getStaffCool3Days(b.id).length;
               return bRem - aRem;
@@ -8611,6 +8735,14 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
                 return getStaffCool3Days(f.id).length < fMax;
               });
               if (feeders.length > 0) {
+                feeders.sort((a, b) => {
+                  const wkA = getStaffWeekCool3Count(a.id, d);
+                  const wkB = getStaffWeekCool3Count(b.id, d);
+                  const underA = wkA < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+                  const underB = wkB < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+                  if (underA !== underB) return underB - underA;
+                  return wkA - wkB;
+                });
                 ns[bridge.id][d] = c3Code;
                 ns[feeders[0].id][d] = otherC3;
                 changedCount += 2;
@@ -8663,6 +8795,14 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             });
 
             if (helpersOnAdj.length > 0) {
+              helpersOnAdj.sort((a, b) => {
+                const wkA = getStaffWeekCool3Count(a.id, adjDay);
+                const wkB = getStaffWeekCool3Count(b.id, adjDay);
+                const underA = wkA < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+                const underB = wkB < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+                if (underA !== underB) return underB - underA;
+                return wkA - wkB;
+              });
               const helper = helpersOnAdj[0];
               const helperOldCode = ns[helper.id][adjDay];
               ns[cand.id][adjDay] = helperOldCode;
@@ -8679,12 +8819,21 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
           let swappedWeeklyOff = false;
           const curWeekDays = operatingWeeks.find(w => w.includes(d)) || [];
           if (curWeekDays.length >= 2) {
-            const restingC3Staff = shuffleArray(staffList).filter(r => {
-              if (r.excludeFromAi || ns[r.id]?.[d] || !isEditable(r, d)) return false;
-              if (!canTakeCool3OnDay(r, d, c3Code)) return false;
-              const rMax = r.maxCool3 !== undefined && r.maxCool3 !== null ? Number(r.maxCool3) : 99;
-              return getStaffCool3Days(r.id).length < rMax;
-            });
+            const restingC3Staff = shuffleArray(staffList)
+              .filter(r => {
+                if (r.excludeFromAi || ns[r.id]?.[d] || !isEditable(r, d)) return false;
+                if (!canTakeCool3OnDay(r, d, c3Code)) return false;
+                const rMax = r.maxCool3 !== undefined && r.maxCool3 !== null ? Number(r.maxCool3) : 99;
+                return getStaffCool3Days(r.id).length < rMax;
+              })
+              .sort((a, b) => {
+                const wkA = getStaffWeekCool3Count(a.id, d);
+                const wkB = getStaffWeekCool3Count(b.id, d);
+                const underA = wkA < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+                const underB = wkB < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+                if (underA !== underB) return underB - underA;
+                return wkA - wkB;
+              });
 
             const checkStreakSafeForStaff = (stObj) => {
               let stLen = prevMonthCarryOver?.byStaff?.[stObj.id]?.trailingWorkStreak || 0;
@@ -8775,6 +8924,12 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
               const bL = b.skills?.isLeader ? 1 : 0;
               if (aL !== bL) return bL - aL;
             }
+            const wkA = getStaffWeekCool3Count(a.id, d);
+            const wkB = getStaffWeekCool3Count(b.id, d);
+            const underA = wkA < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+            const underB = wkB < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
+            if (underA !== underB) return underB - underA;
+            if (wkA !== wkB) return wkA - wkB;
             const remA = (a.maxCool3 ?? 99) - getStaffCool3Days(a.id).length;
             const remB = (b.maxCool3 ?? 99) - getStaffCool3Days(b.id).length;
             return remB - remA;
@@ -8809,11 +8964,12 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             const lMax = leaderCand.maxCool3 !== undefined && leaderCand.maxCool3 !== null ? Number(leaderCand.maxCool3) : 99;
             const lRem = lMax - getStaffCool3Days(leaderCand.id).length;
             const withinMax = lRem > 0 ? 1 : 0;
+            const underWeekCap = getStaffWeekCool3Count(leaderCand.id, d) < SOFT_WEEKLY_COOL3_MAX ? 1 : 0;
             const sameFac = shiftDefs[lCode]?.category === c3FacId ? 1 : 0;
 
             editableNonLeadersInC3.forEach(nonL => {
               if (!isShiftAllowedForStaff(nonL, lCode)) return;
-              const score = withinMax * 1000 + sameFac * 100 + lRem;
+              const score = withinMax * 1000 + underWeekCap * 500 + sameFac * 100 + lRem;
               if (!bestLeaderSwap || score > bestLeaderSwap.score) {
                 bestLeaderSwap = { leaderCand, nonL, lCode, score };
               }
@@ -8995,6 +9151,30 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
         }
       });
     }
+
+    // --- Phase 6-E: 週3回以上の3クールならしスワップ ＋ 別週（週0〜1回）での月間下限リカバリー ---
+    // ※同一日の出勤者間1対1交換のみのため、3クール必要人数・Z1人数・3クール内リーダー・木クリリーダー・週休・連勤数は100%不変
+    changedCount += smoothExcessWeeklyCool3({
+      ns,
+      staffList,
+      operatingWeeks,
+      cool3Codes,
+      cool3Set,
+      shiftDefs,
+      categoryDefs,
+      prevMonthCarryOver,
+      hasScope,
+      isEditableFn: isEditable,
+      isWorkCodeFn: isWorkCode,
+      isHalfWorkCodeFn: (c) => Boolean(c && shiftDefs[c] && isHalfWorkFacilityShiftDef(shiftDefs[c], categoryDefs)),
+      isShiftAllowedFn: isShiftAllowedForStaff,
+      canTakeCool3OnDayFn: canTakeCool3OnDay,
+      countLeadersOnCodeFn: countLeadersOnCode,
+      isKikuriCategoryFn: isKikuriFacilityCategory,
+      getFacilitySkillTargetFn: getFacilitySkillTarget,
+      staffSkillKeys: STAFF_SKILLS.map((sk) => sk.key),
+      softWeeklyMax: SOFT_WEEKLY_COOL3_MAX,
+    });
 
     // --- Phase 7: 同一日・通常シフト間の施設ローテーション均等化 ＆ シフト種別分散スワップ（下段の木クリ固まり解消＋自然なランダム性付与） ---
     // ※同一日の非3クール同士の1対1交換のみを行うため、各シフトの必要人数・3クール数・3クール内リーダー・週休・連勤数は100%不変
@@ -10408,22 +10588,33 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
             remMaxCool3 === null || remMaxCool3 === undefined
               ? physicalCap
               : Math.max(0, Math.min(physicalCap, remMaxCool3));
+          const prevStraddlingC3 =
+            targetWeek.days.includes(1) && prevMonthCarryOver?.hasStraddlingWeek
+              ? Number(prevMonthCarryOver?.byStaff?.[st.id]?.prevWeekCool3Count || 0)
+              : 0;
+          const existingCool3InThisWeek = Object.values(st.thisWeekPlan.existingShiftsInThisWeek || {}).filter(
+            c => c && cool3Set.has(c)
+          ).length;
+          const softNewCool3Cap = Math.max(0, SOFT_WEEKLY_COOL3_MAX - prevStraddlingC3 - existingCool3InThisWeek);
+          const recommendedCap = Math.min(maxAllowedThisWeek, softNewCool3Cap);
           const softPaceMin =
             remMinCool3 > 0
-              ? Math.min(maxAllowedThisWeek, Math.ceil(remMinCool3 / remainingBuildWeeksCount))
+              ? Math.min(recommendedCap, Math.ceil(remMinCool3 / remainingBuildWeeksCount))
               : 0;
           const softPaceMax = Math.min(
-            maxAllowedThisWeek,
-            Math.max(softPaceMin + 1, Math.ceil((remMaxCool3 ?? physicalCap) / remainingBuildWeeksCount) + 1)
+            recommendedCap,
+            Math.max(softPaceMin, Math.ceil((remMaxCool3 ?? physicalCap) / remainingBuildWeeksCount))
           );
 
           st.thisWeekPlan.maxAllowedNewCool3InThisWeek = maxAllowedThisWeek;
           st.thisWeekPlan.recommendedNewCool3InThisWeek =
             maxAllowedThisWeek === 0
               ? '0回（月間上限到達または配置不可のため今週は0回厳守）'
-              : softPaceMin > 0
-                ? `目安 ${softPaceMin}〜${softPaceMax}回（月間残り上限あと${remMaxCool3}回まで可・下限達成まであと${remMinCool3}回）`
-                : `目安 0〜${softPaceMax}回（月間残り上限あと${remMaxCool3 ?? physicalCap}回まで可・必要枠に応じて柔軟配置）`;
+              : recommendedCap === 0
+                ? `目安 0回（既入力・前月末同週分で既に今週${SOFT_WEEKLY_COOL3_MAX}回到達のため原則0回。当日の3クール必要人数が欠員になる非常時のみ可）`
+                : softPaceMin > 0
+                  ? `目安 ${softPaceMin}〜${softPaceMax}回（週${SOFT_WEEKLY_COOL3_MAX}回以内を原則優先・月間残り上限あと${remMaxCool3}回／下限まであと${remMinCool3}回）`
+                  : `目安 0〜${softPaceMax}回（週${SOFT_WEEKLY_COOL3_MAX}回以内を原則優先・月間残り上限あと${remMaxCool3 ?? physicalCap}回）`;
 
           delete st._enteringLastFacilityId;
           delete st._enteringLastFacilityLabel;
@@ -10508,7 +10699,7 @@ const prepareScheduleDataForAi = (customShifts = shiftData, customTasks = taskDa
       4. 3クールの人員＆リーダー最優先確保と連続3クール禁止・柔軟なペース配分（★最優先・絶対厳守★）:
          - 【3クール人員の絶対確保】3クールシフト（${cool3DescStr}）の必要人数が設定されている日は、日勤や2クール枠より**最優先で3クールの必要人数を100%満たしてください**（万一人数が足りない日でも、不足は日勤側に残し3クールは絶対に欠員させないこと）。
          - 【3クール内リーダー必須】3クールがある施設では、施設全体ではなく**「その3クール枠の中に」必ずリーダー保持者（skills.isLeader: true）を1名以上配置**してください（夜間帯のリーダー不在を防ぐため）。
-         - 3クールシフトは原則として月間残り上限（"thisWeekPlan.maxAllowedNewCool3InThisWeek"）以内で、"thisWeekPlan.recommendedNewCool3InThisWeek" を目安に特定の人に固定せず柔軟に配分してください。また、同じ職員に3クールシフトを2日連続で割り当てることは絶対禁止です（"forbidCool3OnFirstDayOfWeek": true の職員には今週初日 ${firstDay}日 に3クールを入れないこと）。
+         - 3クールシフトは原則として月間残り上限（"thisWeekPlan.maxAllowedNewCool3InThisWeek"）以内で、"thisWeekPlan.recommendedNewCool3InThisWeek" を目安に特定の人に固定せず柔軟に配分し、既入力分・前月末同週分を含め原則「1週あたり${SOFT_WEEKLY_COOL3_MAX}回以下」に分散してください（どうしても当日の3クール必要人数が欠員になる非常時のみ週3回目を許容）。また、同じ職員に3クールシフトを2日連続で割り当てることは絶対禁止です（"forbidCool3OnFirstDayOfWeek": true の職員には今週初日 ${firstDay}日 に3クールを入れないこと）。
       5. 施設ごとのリーダー・必須スキル確保とパワーバランス・必要人数の充足:
          - 2クールまでの施設については、**木クリに必ずリーダー保持者（skills.isLeader: true）を1名以上配置**してください（じんクリはリーダー必須ではありません）。その他の必須スキル設定【${skillReqSummaryText}】も満たすよう優先配置してください。
          - 各日のシフト別目標人数は "targetWeek.exactTargetCountsByDay" と "currentDailySummary" を参照し、出勤予定スタッフ全員を使って**空欄の取りこぼしなくバランスよく埋めてください**。特に必要人数が設定されている半日出勤枠（火・木・土のZ1＝2名など）がある日は、3クールと同様に**必要人数ちょうどを確実に最優先で確保**し、必要人数が0名の曜日や必要人数を超える余剰配置には半日シフトを入れないでください（余剰分は1クール日勤・2クール枠へ分散配置すること）。
