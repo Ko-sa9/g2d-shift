@@ -14845,7 +14845,7 @@ ${messageText}`;
             {printShowMarks ? '・個人希望(桃)' : ''}
           </div>
         </div>
-        <table className="border-collapse border border-gray-400 bg-white text-gray-800">
+        <table className="print-schedule-grid-table bg-white text-gray-800">
           <thead>
             <tr>
               <th
@@ -14967,8 +14967,8 @@ ${messageText}`;
                   const taskBg = hasBell ? 'bg-orange-200' : isSun ? 'bg-red-50' : 'bg-white';
                   return (
                     <td key={day} className="p-0 border border-gray-400 text-center align-middle">
-                      <div className="flex flex-col w-full">
-                        <div className={`relative h-[17px] flex items-center justify-center border-b border-gray-200 ${shiftBg}`}>
+                      <div className="flex flex-col w-full overflow-hidden">
+                        <div className={`relative h-[17px] flex items-center justify-center border-b border-gray-300 ${shiftBg}`}>
                           {printTeamShiftLock && (
                             renderAdminLockBadge(printTeamShiftLock, {
                               size: 'print',
