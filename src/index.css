@@ -10,12 +10,12 @@ body,
   overscroll-behavior: none;
 }
 
-/* 月間全体表の印刷・高画質画像出力用：縮小時のサブピクセル消失や背景色による罫線食い潰しを防止 */
+/* 月間全体表の印刷・高画質画像出力用：縮小・拡大時のサブピクセル消失や背景色による罫線食い潰しを防止 */
 .print-schedule-grid-table {
   border-collapse: separate !important;
   border-spacing: 0 !important;
-  border-top: 1.5px solid #374151 !important;
-  border-left: 1.5px solid #374151 !important;
+  border-top: 2px solid #4b5563 !important;
+  border-left: 2px solid #4b5563 !important;
   border-right: 0 !important;
   border-bottom: 0 !important;
 }
@@ -24,8 +24,9 @@ body,
 .print-schedule-grid-table > tbody > tr > td {
   border-top: 0 !important;
   border-left: 0 !important;
-  border-right: 1.5px solid #374151 !important;
-  border-bottom: 1.5px solid #374151 !important;
+  border-right: 2px solid #4b5563 !important;
+  border-bottom: 2px solid #4b5563 !important;
+  background-clip: padding-box !important;
   box-sizing: border-box;
 }
 

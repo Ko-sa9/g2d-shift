@@ -14827,7 +14827,7 @@ ${messageText}`;
     const printTeamObj = TEAMS.find(t => t.id === printTeamFilter);
     const showPrintPersonalSummary = printOrientation === 'landscape' && adminRightFlatShifts.length > 0;
     return (
-      <div className="bg-white text-gray-900 pb-1.5 pr-1">
+      <div className="bg-white text-gray-900 pt-[2px] pl-[2px] pb-1.5 pr-1">
         <div className="flex items-end justify-between gap-4 mb-1.5 px-0.5">
           <div className="flex items-baseline gap-2">
             <h2 className="text-sm font-bold text-gray-900 leading-none">
@@ -14959,14 +14959,12 @@ ${messageText}`;
                       })
                     : null;
                   const showPrintHalfFuri = Boolean(printHalfEffect?.isExplicitFurikyuHalfUse);
-                  const shiftBg = autoShiftHighlight
-                    ? autoShiftHighlight.bgClass
-                    : isSun
-                      ? 'bg-red-50'
-                      : 'bg-white';
-                  const taskBg = hasBell ? 'bg-orange-200' : isSun ? 'bg-red-50' : 'bg-white';
+                  // 通常白セルは子要素を透明にして罫線の上書きを防止、日曜の薄赤は<td>自体に適用
+                  const cellBaseBg = isSun ? 'bg-red-50' : '';
+                  const shiftBg = autoShiftHighlight ? autoShiftHighlight.bgClass : '';
+                  const taskBg = hasBell ? 'bg-orange-200' : '';
                   return (
-                    <td key={day} className="p-0 border border-gray-400 text-center align-middle">
+                    <td key={day} className={`p-0 border border-gray-400 text-center align-middle ${cellBaseBg}`}>
                       <div className="flex flex-col w-full overflow-hidden">
                         <div className={`relative h-[17px] flex items-center justify-center border-b border-gray-300 ${shiftBg}`}>
                           {printTeamShiftLock && (
@@ -25066,26 +25064,26 @@ ${messageText}`;
               -webkit-print-color-adjust: exact !important;
               print-color-adjust: exact !important;
             }
+            #print-sheet-root .print-scale-box {
+              width: ${printMeasuredSize.width}px;
+              zoom: ${printPaperMetrics.effectiveScale};
+            }
+            @supports not (zoom: 1) {
+              #print-sheet-root .print-scale-box {
+                transform: scale(${printPaperMetrics.effectiveScale});
+                transform-origin: top left;
+              }
+            }
           }
         `}</style>
         <div id="print-sheet-root" className={`hidden ${showAnnualBellModal || showLeaveLedgerModal || showKikuriPrintModal || showPersonalPrintModal ? '' : 'print:block'} bg-white`}>
           <div
             style={{
-              width: `${Math.ceil(printMeasuredSize.width * printPaperMetrics.effectiveScale) + 2}px`,
-              height:
-                printFitMode === 'auto'
-                  ? `${Math.ceil(printMeasuredSize.height * printPaperMetrics.effectiveScale) + 2}px`
-                  : 'auto',
-              overflow: printFitMode === 'auto' ? 'hidden' : 'visible',
+              width: `${Math.ceil(printMeasuredSize.width * printPaperMetrics.effectiveScale) + 4}px`,
+              overflow: 'visible',
             }}
           >
-            <div
-              style={{
-                width: `${printMeasuredSize.width}px`,
-                transform: `scale(${printPaperMetrics.effectiveScale})`,
-                transformOrigin: 'top left',
-              }}
-            >
+            <div className="print-scale-box">
               {renderPrintScheduleSheet()}
             </div>
           </div>
