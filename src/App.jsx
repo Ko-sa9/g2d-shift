@@ -13306,18 +13306,95 @@ ${messageText}`;
     }
   };
 
+  const handleSwitchStaffPrintMode = (mode) => {
+    setActivePopup(null);
+    if (mode === 'personal') {
+      setShowPrintModal(false);
+      setShowKikuriPrintModal(false);
+      setShowPersonalPrintModal(true);
+      return;
+    }
+    if (isStaffDraftMaskActive) {
+      showHeaderNotice('シフト作成中のため、確定後に全体・木クリを印刷・画像保存できます');
+      return;
+    }
+    if (mode === 'kikuri') {
+      setShowPersonalPrintModal(false);
+      setShowPrintModal(false);
+      setShowKikuriPrintModal(true);
+      return;
+    }
+    // 'overall'
+    setShowPersonalPrintModal(false);
+    setShowKikuriPrintModal(false);
+    setPrintTeamFilter('all');
+    setShowPrintModal(true);
+  };
+
+  const renderStaffPrintModeTabs = (activeMode) => {
+    if (appUser?.role !== 'staff') return null;
+    const items = [
+      { id: 'personal', label: '個人', icon: User, disabled: false },
+      { id: 'overall', label: '全体', icon: CalendarIcon, disabled: isStaffDraftMaskActive },
+      { id: 'kikuri', label: '木クリ', icon: Users, disabled: isStaffDraftMaskActive },
+    ];
+    return (
+      <div className="px-4 py-2 border-b bg-white flex items-center justify-between gap-2 flex-wrap shrink-0">
+        <div className="inline-flex items-center bg-gray-100 rounded-lg p-0.5 border border-gray-200 gap-0.5">
+          {items.map((item) => {
+            const IconComp = item.icon;
+            const isActive = activeMode === item.id;
+            const activeClass =
+              item.id === 'kikuri'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : item.id === 'overall'
+                  ? 'bg-slate-800 text-white shadow-xs'
+                  : 'bg-blue-600 text-white shadow-xs';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSwitchStaffPrintMode(item.id)}
+                title={
+                  item.disabled
+                    ? 'シフト作成中のため、確定後に印刷・画像保存できます'
+                    : `${item.label}の印刷・画像出力に切り替え`
+                }
+                className={`px-3 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition ${
+                  isActive
+                    ? activeClass
+                    : item.disabled
+                      ? 'text-gray-400 cursor-not-allowed'
+                      : 'text-gray-700 hover:bg-white/80'
+                }`}
+              >
+                <IconComp size={13} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        {isStaffDraftMaskActive && (
+          <span className="text-[11px] text-amber-700 font-bold">
+            ※シフト作成中のため「全体」「木クリ」は確定後に利用できます
+          </span>
+        )}
+      </div>
+    );
+  };
+
   const handleOpenPrintModal = () => {
     setActivePopup(null);
     if (appUser?.role === 'admin' && currentView === 'kikuri' && kikuriSubViewMode === 'weekly') {
       triggerKikuriPrint();
       return;
     }
-    if (appUser?.role === 'staff' && viewMode === 'personal') {
-      setShowPersonalPrintModal(true);
-      return;
-    }
-    if (isStaffDraftMaskActive) {
-      showHeaderNotice('シフト作成中のため、確定後に全体表を印刷・画像保存できます');
+    if (appUser?.role === 'staff') {
+      if (viewMode === 'personal' || isStaffDraftMaskActive) {
+        handleSwitchStaffPrintMode('personal');
+      } else {
+        handleSwitchStaffPrintMode('overall');
+      }
       return;
     }
     const initialTeam =
@@ -14825,7 +14902,9 @@ ${messageText}`;
 
   const renderPrintScheduleSheet = () => {
     const printTeamObj = TEAMS.find(t => t.id === printTeamFilter);
-    const showPrintPersonalSummary = printOrientation === 'landscape' && adminRightFlatShifts.length > 0;
+    const isAdminPrint = appUser?.role === 'admin';
+    const effectivePrintShowMarks = isAdminPrint && printShowMarks;
+    const showPrintPersonalSummary = isAdminPrint && printOrientation === 'landscape' && adminRightFlatShifts.length > 0;
     return (
       <div className="bg-white text-gray-900 pt-[2px] pl-[2px] pb-1.5 pr-1">
         <div className="flex items-end justify-between gap-4 mb-1.5 px-0.5">
@@ -14842,7 +14921,7 @@ ${messageText}`;
           </div>
           <div className="text-[9px] text-gray-500 whitespace-nowrap">
             背景色：リーダー（施設色）・ME室(灰)・HHD(黄)・緊急待機番(橙) ／ マーク：班固定(緑)
-            {printShowMarks ? '・個人希望(桃)' : ''}
+            {effectivePrintShowMarks ? '・個人希望(桃)' : ''}
           </div>
         </div>
         <table className="print-schedule-grid-table bg-white text-gray-800">
@@ -14940,10 +15019,10 @@ ${messageText}`;
                   const shift = shiftDefs[shiftCode];
                   const task = shiftDefs[taskCode];
                   const isSun = isSunday(year, month, day);
-                  const reqShiftCode = printShowMarks ? getUserRequestedShift(staff.id, day) : null;
+                  const reqShiftCode = effectivePrintShowMarks ? getUserRequestedShift(staff.id, day) : null;
                   const reqShift = reqShiftCode ? shiftDefs[reqShiftCode] : null;
-                  const reqReason = printShowMarks ? getUserRequestedReason(staff.id, day) : null;
-                  const reqTaskCode = printShowMarks ? getUserRequestedTask(staff.id, day) : null;
+                  const reqReason = effectivePrintShowMarks ? getUserRequestedReason(staff.id, day) : null;
+                  const reqTaskCode = effectivePrintShowMarks ? getUserRequestedTask(staff.id, day) : null;
                   const reqTask = reqTaskCode ? shiftDefs[reqTaskCode] : null;
                   const teamShiftLock = getVisibleAdminLockSource(staff.id, day);
                   // 印刷時は全体管理者（all）のバッジは表示せず、各班管理者（E / O / H）のバッジのみ表示
@@ -14973,7 +15052,7 @@ ${messageText}`;
                               className: 'absolute top-[1.5px] left-[1.5px] pointer-events-none',
                             })
                           )}
-                          {printShowMarks && reqShiftCode && (
+                          {effectivePrintShowMarks && reqShiftCode && (
                             shiftCode !== reqShiftCode ? (
                               <span className="absolute top-0 right-0 px-0.5 rounded-bl text-[6.5px] leading-tight bg-pink-100 text-pink-700 border-l border-b border-pink-200 font-bold max-w-[20px] truncate">
                                 {reqShift?.label || reqShiftCode}
@@ -14994,7 +15073,7 @@ ${messageText}`;
                           )}
                         </div>
                         <div className={`relative h-[16px] flex items-center justify-center ${taskBg}`}>
-                          {printShowMarks && reqTaskCode && (
+                          {effectivePrintShowMarks && reqTaskCode && (
                             taskCode !== reqTaskCode && !task ? (
                               <span className="px-0.5 rounded text-[6.5px] leading-none bg-pink-100 text-pink-700 border border-pink-200 font-bold max-w-[28px] truncate">
                                 {reqTask?.label || reqTaskCode}
@@ -24798,6 +24877,7 @@ ${messageText}`;
                     <X size={20} />
                   </button>
                 </div>
+                {renderStaffPrintModeTabs('overall')}
 
                 {/* 設定コントロールバー */}
                 <div className="px-4 py-3 border-b bg-white flex flex-wrap items-center gap-x-5 gap-y-2.5 text-xs shrink-0">
@@ -24897,15 +24977,17 @@ ${messageText}`;
                     )}
                   </div>
 
-                  <label className="inline-flex items-center gap-1 cursor-pointer text-gray-700 font-bold">
-                    <input
-                      type="checkbox"
-                      checked={printShowMarks}
-                      onChange={e => setPrintShowMarks(e.target.checked)}
-                      className="rounded text-blue-600"
-                    />
-                    希望マークを表示（班固定・スキルは常時表示）
-                  </label>
+                  {appUser?.role === 'admin' && (
+                    <label className="inline-flex items-center gap-1 cursor-pointer text-gray-700 font-bold">
+                      <input
+                        type="checkbox"
+                        checked={printShowMarks}
+                        onChange={e => setPrintShowMarks(e.target.checked)}
+                        className="rounded text-blue-600"
+                      />
+                      希望マークを表示（班固定・スキルは常時表示）
+                    </label>
+                  )}
 
                   <label className="inline-flex items-center gap-1 cursor-pointer text-gray-700">
                     <input
@@ -24917,7 +24999,7 @@ ${messageText}`;
                     氏名の下に役職・雇用形態を表示
                   </label>
 
-                  {printOrientation === 'landscape' && (
+                  {appUser?.role === 'admin' && printOrientation === 'landscape' && (
                     <div className="flex items-center gap-1.5 bg-indigo-50 px-2 py-1 rounded border border-indigo-200">
                       <span className="font-bold text-indigo-800 text-[11px]">横印刷・個人集計:</span>
                       <button
@@ -25735,6 +25817,7 @@ ${messageText}`;
                   <X size={20} />
                 </button>
               </div>
+              {renderStaffPrintModeTabs('personal')}
               <div className="flex-1 overflow-auto bg-gray-200/80 p-4 flex flex-col items-center justify-center min-h-[260px]">
                 <div
                   className="bg-white shadow-lg border border-gray-300"
@@ -25911,6 +25994,7 @@ ${messageText}`;
                   <X size={20} />
                 </button>
               </div>
+              {renderStaffPrintModeTabs('kikuri')}
 
               <div className="px-4 py-2.5 border-b bg-white flex flex-wrap items-center gap-x-5 gap-y-2 text-xs shrink-0">
                 <div className="flex items-center gap-1.5">
