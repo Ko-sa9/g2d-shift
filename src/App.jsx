@@ -2727,7 +2727,7 @@ export default function WorkScheduleApp() {
   const [printShowJobTitle, setPrintShowJobTitle] = useState(false);
   const [printShowMarks, setPrintShowMarks] = useState(false);
   const [printHighlightSelf, setPrintHighlightSelf] = useState(false);
-  const [printHighlightSelfColor, setPrintHighlightSelfColor] = useState('yellow');
+  const [printHighlightSelfColor, setPrintHighlightSelfColor] = useState('purple');
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
   const printSheetMeasureRef = useRef(null);
   const [isExportingPrintImage, setIsExportingPrintImage] = useState(false);
@@ -13525,15 +13525,14 @@ ${messageText}`;
   };
 
   const PRINT_SELF_HIGHLIGHT_COLORS = [
-    { id: 'yellow', label: '黄', cellBgClass: 'bg-yellow-100', swatchClass: 'bg-yellow-200 border-yellow-400' },
-    { id: 'sky', label: '水色', cellBgClass: 'bg-sky-100', swatchClass: 'bg-sky-200 border-sky-400' },
-    { id: 'pink', label: 'ピンク', cellBgClass: 'bg-pink-100', swatchClass: 'bg-pink-200 border-pink-400' },
-    { id: 'green', label: '薄緑', cellBgClass: 'bg-green-100', swatchClass: 'bg-green-200 border-green-400' },
+    { id: 'purple', label: '薄紫', cellBgClass: 'bg-purple-100', swatchClass: 'bg-purple-200 border-purple-400' },
+    { id: 'pink', label: '薄ピンク', cellBgClass: 'bg-pink-100', swatchClass: 'bg-pink-200 border-pink-400' },
+    { id: 'fuchsia', label: '赤紫', cellBgClass: 'bg-fuchsia-100', swatchClass: 'bg-fuchsia-200 border-fuchsia-400' },
   ];
 
   const resolveStaffPrintSelfHighlightBgClass = () => {
     if (appUser?.role !== 'staff' || !appUser?.id || !printHighlightSelf) return '';
-    return PRINT_SELF_HIGHLIGHT_COLORS.find((c) => c.id === printHighlightSelfColor)?.cellBgClass || 'bg-yellow-100';
+    return PRINT_SELF_HIGHLIGHT_COLORS.find((c) => c.id === printHighlightSelfColor)?.cellBgClass || 'bg-purple-100';
   };
 
   const renderStaffSelfHighlightControl = (labelText) => {
@@ -13583,7 +13582,7 @@ ${messageText}`;
     const items = [
       { id: 'personal', label: '個人', icon: User, disabled: false },
       { id: 'overall', label: '全体', icon: CalendarIcon, disabled: isStaffDraftMaskActive },
-      { id: 'kikuri', label: '木クリ', icon: Users, disabled: isStaffDraftMaskActive },
+      { id: 'kikuri', label: '木クリ', icon: null, disabled: isStaffDraftMaskActive },
     ];
     return (
       <div className="px-4 py-2 border-b bg-white flex items-center justify-between gap-2 flex-wrap shrink-0">
@@ -13615,7 +13614,7 @@ ${messageText}`;
                       : 'text-gray-700 hover:bg-white/80'
                 }`}
               >
-                <IconComp size={13} />
+                {IconComp && <IconComp size={13} />}
                 <span>{item.label}</span>
               </button>
             );
