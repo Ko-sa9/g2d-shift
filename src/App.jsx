@@ -2727,7 +2727,6 @@ export default function WorkScheduleApp() {
   const [printShowJobTitle, setPrintShowJobTitle] = useState(false);
   const [printShowMarks, setPrintShowMarks] = useState(false);
   const [printHighlightSelf, setPrintHighlightSelf] = useState(false);
-  const [printHighlightSelfColor, setPrintHighlightSelfColor] = useState('purple');
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
   const printSheetMeasureRef = useRef(null);
   const [isExportingPrintImage, setIsExportingPrintImage] = useState(false);
@@ -13524,56 +13523,30 @@ ${messageText}`;
     setShowPrintModal(true);
   };
 
-  const PRINT_SELF_HIGHLIGHT_COLORS = [
-    { id: 'purple', label: '薄紫', cellBgClass: 'bg-purple-100', swatchClass: 'bg-purple-200 border-purple-400' },
-    { id: 'pink', label: '薄ピンク', cellBgClass: 'bg-pink-100', swatchClass: 'bg-pink-200 border-pink-400' },
-    { id: 'fuchsia', label: '赤紫', cellBgClass: 'bg-fuchsia-100', swatchClass: 'bg-fuchsia-200 border-fuchsia-400' },
-  ];
+  // 個人印刷の自分の行/枠ハイライト色（HHD班の薄黄 bg-yellow-100 と緊急待機番の橙 bg-orange-200 の中間にあたる山吹色）
+  const PRINT_SELF_HIGHLIGHT_BG_CLASS = 'bg-amber-200';
 
   const resolveStaffPrintSelfHighlightBgClass = () => {
     if (appUser?.role !== 'staff' || !appUser?.id || !printHighlightSelf) return '';
-    return PRINT_SELF_HIGHLIGHT_COLORS.find((c) => c.id === printHighlightSelfColor)?.cellBgClass || 'bg-purple-100';
+    return PRINT_SELF_HIGHLIGHT_BG_CLASS;
   };
 
   const renderStaffSelfHighlightControl = (labelText) => {
     if (appUser?.role !== 'staff' || !appUser?.id) return null;
     return (
-      <div className="inline-flex items-center gap-2 bg-slate-50 px-2 py-1 rounded border border-gray-200">
-        <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-bold select-none">
-          <input
-            type="checkbox"
-            checked={printHighlightSelf}
-            onChange={(e) => setPrintHighlightSelf(e.target.checked)}
-            className="rounded text-blue-600"
-          />
-          <span>{labelText}</span>
-        </label>
-        {printHighlightSelf && (
-          <div
-            className="inline-flex items-center gap-1.5 pl-1.5 border-l border-gray-300"
-            role="radiogroup"
-            aria-label="強調色の選択"
-          >
-            {PRINT_SELF_HIGHLIGHT_COLORS.map((c) => {
-              const isSelected = printHighlightSelfColor === c.id;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  onClick={() => setPrintHighlightSelfColor(c.id)}
-                  title={c.label}
-                  aria-label={c.label}
-                  className={`w-4 h-4 rounded-full border transition ${c.swatchClass} ${
-                    isSelected ? 'ring-2 ring-offset-1 ring-slate-700 scale-110' : 'opacity-75 hover:opacity-100'
-                  }`}
-                />
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-bold select-none bg-slate-50 px-2 py-1 rounded border border-gray-200">
+        <input
+          type="checkbox"
+          checked={printHighlightSelf}
+          onChange={(e) => setPrintHighlightSelf(e.target.checked)}
+          className="rounded text-blue-600"
+        />
+        <span
+          className="inline-block w-3 h-3 rounded-full bg-amber-200 border border-amber-400 shrink-0"
+          aria-hidden="true"
+        />
+        <span>{labelText}</span>
+      </label>
     );
   };
 
