@@ -30,7 +30,7 @@ body,
   box-sizing: border-box;
 }
 
-/* 個人印刷・全体表の自分の行強調（塗りつぶしなし・行全体インディゴ枠のみ、既存セル背景色は維持） */
+/* 個人印刷・全体表の自分の行強調（塗りつぶしなし・行全体カラー太枠のみ、既存セル背景色は維持） */
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-cell {
   position: relative;
 }
@@ -41,17 +41,17 @@ body,
   inset: 0;
   pointer-events: none;
   z-index: 20;
-  border-top: 2px solid #4f46e5;
-  border-bottom: 2px solid #4f46e5;
+  border-top: 2px solid var(--self-highlight-color, #2563eb);
+  border-bottom: 2px solid var(--self-highlight-color, #2563eb);
   box-sizing: border-box;
 }
 
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-left::after {
-  border-left: 2px solid #4f46e5;
+  border-left: 2px solid var(--self-highlight-color, #2563eb);
 }
 
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-right::after {
-  border-right: 2px solid #4f46e5;
+  border-right: 2px solid var(--self-highlight-color, #2563eb);
 }
 
 @media print {

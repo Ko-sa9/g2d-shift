@@ -2727,6 +2727,7 @@ export default function WorkScheduleApp() {
   const [printShowJobTitle, setPrintShowJobTitle] = useState(false);
   const [printShowMarks, setPrintShowMarks] = useState(false);
   const [printHighlightSelf, setPrintHighlightSelf] = useState(false);
+  const [printHighlightSelfColor, setPrintHighlightSelfColor] = useState('blue');
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
   const printSheetMeasureRef = useRef(null);
   const [isExportingPrintImage, setIsExportingPrintImage] = useState(false);
@@ -13523,26 +13524,70 @@ ${messageText}`;
     setShowPrintModal(true);
   };
 
-  // 個人印刷の自分の行/枠強調（塗りつぶしなし・行/枠をインディゴ太枠のみで強調）
+  // 個人印刷の自分の行/枠強調（塗りつぶしなし・印刷でもくっきり見える高コントラスト枠線カラー）
+  const PRINT_SELF_HIGHLIGHT_BORDER_COLORS = [
+    { id: 'red', label: '赤', hex: '#dc2626' },
+    { id: 'blue', label: '青', hex: '#2563eb' },
+    { id: 'green', label: '緑', hex: '#16a34a' },
+    { id: 'yellow', label: '黄', hex: '#ca8a04' },
+    { id: 'orange', label: 'オレンジ', hex: '#ea580c' },
+    { id: 'pink', label: 'ピンク', hex: '#db2777' },
+    { id: 'purple', label: '紫', hex: '#7c3aed' },
+  ];
+
+  const resolveStaffPrintSelfHighlightColorHex = () => {
+    return PRINT_SELF_HIGHLIGHT_BORDER_COLORS.find((c) => c.id === printHighlightSelfColor)?.hex || '#2563eb';
+  };
+
   const isStaffPrintSelfHighlightActive = () =>
     Boolean(appUser?.role === 'staff' && appUser?.id && printHighlightSelf);
 
   const renderStaffSelfHighlightControl = (labelText) => {
     if (appUser?.role !== 'staff' || !appUser?.id) return null;
+    const activeHex = resolveStaffPrintSelfHighlightColorHex();
     return (
-      <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-bold select-none bg-indigo-50/70 px-2 py-1 rounded border border-indigo-200">
-        <input
-          type="checkbox"
-          checked={printHighlightSelf}
-          onChange={(e) => setPrintHighlightSelf(e.target.checked)}
-          className="rounded text-indigo-600"
-        />
-        <span
-          className="inline-block w-4 h-3 rounded-[2px] border-2 border-indigo-600 bg-white shrink-0"
-          aria-hidden="true"
-        />
-        <span>{labelText}</span>
-      </label>
+      <div className="inline-flex items-center gap-2 bg-slate-50 px-2 py-1 rounded border border-gray-200">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-bold select-none">
+          <input
+            type="checkbox"
+            checked={printHighlightSelf}
+            onChange={(e) => setPrintHighlightSelf(e.target.checked)}
+            className="rounded text-blue-600"
+          />
+          <span
+            className="inline-block w-4 h-3 rounded-[2px] border-2 bg-white shrink-0"
+            style={{ borderColor: activeHex }}
+            aria-hidden="true"
+          />
+          <span>{labelText}</span>
+        </label>
+        {printHighlightSelf && (
+          <div
+            className="inline-flex items-center gap-1.5 pl-1.5 border-l border-gray-300"
+            role="radiogroup"
+            aria-label="枠線の色を選択"
+          >
+            {PRINT_SELF_HIGHLIGHT_BORDER_COLORS.map((c) => {
+              const isSelected = printHighlightSelfColor === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  onClick={() => setPrintHighlightSelfColor(c.id)}
+                  title={c.label}
+                  aria-label={c.label}
+                  style={{ backgroundColor: c.hex }}
+                  className={`w-4 h-4 rounded-full border border-black/15 transition ${
+                    isSelected ? 'ring-2 ring-offset-1 ring-slate-700 scale-110' : 'opacity-75 hover:opacity-100'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
     );
   };
 
@@ -15121,6 +15166,7 @@ ${messageText}`;
     const effectivePrintShowMarks = isAdminPrint && printShowMarks;
     const showPrintPersonalSummary = isAdminPrint && printOrientation === 'landscape' && adminRightFlatShifts.length > 0;
     const enableSelfRowHighlight = isStaffPrintSelfHighlightActive();
+    const selfRowHighlightHex = resolveStaffPrintSelfHighlightColorHex();
     return (
       <div className="bg-white text-gray-900 pt-[2px] pl-[2px] pb-1.5 pr-1">
         <div className="flex items-end justify-between gap-4 mb-1.5 px-0.5">
@@ -15214,7 +15260,10 @@ ${messageText}`;
             {printStaffList.map(staff => {
               const isSelfRow = Boolean(enableSelfRowHighlight && String(staff.id) === String(appUser?.id));
               return (
-              <tr key={staff.id}>
+              <tr
+                key={staff.id}
+                style={isSelfRow ? { '--self-highlight-color': selfRowHighlightHex } : undefined}
+              >
                 <td
                   className={`px-1.5 py-0.5 border border-gray-400 bg-white text-left whitespace-nowrap ${
                     isSelfRow ? 'print-self-highlight-cell print-self-highlight-left' : ''
@@ -26160,6 +26209,7 @@ ${messageText}`;
       const marginPx = Math.round(KIKURI_PRINT_MARGIN_MM * PRINT_PX_PER_MM * previewPaperScale);
       const previewContentScale = kikuriPrintPaperMetrics.effectiveScale * previewPaperScale;
       const kikuriSelfHighlightStaffId = isStaffPrintSelfHighlightActive() ? appUser?.id : null;
+      const kikuriSelfHighlightHex = resolveStaffPrintSelfHighlightColorHex();
       const renderKikuriSheetNode = () => (
         <div style={{ width: '740px' }} className="bg-white text-black">
           <KikuriPrintableSheet
@@ -26172,6 +26222,7 @@ ${messageText}`;
             isPrint={true}
             canEdit={false}
             highlightStaffId={kikuriSelfHighlightStaffId}
+            highlightBorderColor={kikuriSelfHighlightHex}
           />
         </div>
       );
