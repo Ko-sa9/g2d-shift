@@ -134,7 +134,7 @@ export const KikuriPrintableSheet = ({
                           <td
                             className={`border border-gray-800 px-1 truncate ${printRowHeightClass} text-[9.5px] leading-none ${
                               isHighlightedMember
-                                ? 'bg-indigo-600 text-white font-bold border-t-2 border-b-2 border-l-2 border-t-indigo-600 border-b-indigo-600 border-l-indigo-600 border-r-indigo-600'
+                                ? 'border-t-2 border-b-2 border-l-2 border-t-indigo-600 border-b-indigo-600 border-l-indigo-600'
                                 : ''
                             }`}
                           >
@@ -143,7 +143,7 @@ export const KikuriPrintableSheet = ({
                           <td
                             className={`border border-gray-800 text-center font-bold ${printRowHeightClass} text-[9.5px] leading-none px-0 text-gray-900 ${
                               isHighlightedMember
-                                ? 'bg-white border-t-2 border-b-2 border-r-2 border-t-indigo-600 border-b-indigo-600 border-r-indigo-600'
+                                ? 'border-t-2 border-b-2 border-r-2 border-t-indigo-600 border-b-indigo-600 border-r-indigo-600'
                                 : ''
                             }`}
                           >

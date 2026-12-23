@@ -30,7 +30,7 @@ body,
   box-sizing: border-box;
 }
 
-/* 個人印刷・全体表の自分の行強調（年間休暇表の当月強調と同じ：氏名塗り＋行全体インディゴ枠、既存セル背景色は維持） */
+/* 個人印刷・全体表の自分の行強調（塗りつぶしなし・行全体インディゴ枠のみ、既存セル背景色は維持） */
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-cell {
   position: relative;
 }

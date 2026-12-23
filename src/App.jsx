@@ -13523,7 +13523,7 @@ ${messageText}`;
     setShowPrintModal(true);
   };
 
-  // 個人印刷の自分の行/枠強調（年間休暇表の当月強調と同じ：氏名塗りつぶし＋行/枠インディゴ太枠）
+  // 個人印刷の自分の行/枠強調（塗りつぶしなし・行/枠をインディゴ太枠のみで強調）
   const isStaffPrintSelfHighlightActive = () =>
     Boolean(appUser?.role === 'staff' && appUser?.id && printHighlightSelf);
 
@@ -13538,11 +13538,9 @@ ${messageText}`;
           className="rounded text-indigo-600"
         />
         <span
-          className="inline-flex w-4 h-3 rounded-[2px] border-2 border-indigo-600 overflow-hidden bg-white shrink-0"
+          className="inline-block w-4 h-3 rounded-[2px] border-2 border-indigo-600 bg-white shrink-0"
           aria-hidden="true"
-        >
-          <span className="w-1.5 h-full bg-indigo-600" />
-        </span>
+        />
         <span>{labelText}</span>
       </label>
     );
@@ -15218,23 +15216,21 @@ ${messageText}`;
               return (
               <tr key={staff.id}>
                 <td
-                  className={`px-1.5 py-0.5 border border-gray-400 ${
-                    isSelfRow
-                      ? 'bg-indigo-600 text-white print-self-highlight-cell print-self-highlight-left'
-                      : 'bg-white'
-                  } text-left whitespace-nowrap`}
+                  className={`px-1.5 py-0.5 border border-gray-400 bg-white text-left whitespace-nowrap ${
+                    isSelfRow ? 'print-self-highlight-cell print-self-highlight-left' : ''
+                  }`}
                 >
-                  <div className={`text-[11px] font-bold leading-tight ${isSelfRow ? 'text-white' : 'text-gray-900'} flex items-center gap-1`}>
+                  <div className="text-[11px] font-bold leading-tight text-gray-900 flex items-center gap-1">
                     <span>{staff.name}</span>
                     <span className="inline-flex items-center gap-0.5">
-                      {staff.skills?.isLeader && <ShieldCheck size={9} className={isSelfRow ? 'text-indigo-100' : 'text-blue-500'} />}
-                      {staff.skills?.isVeteran && <Star size={9} className={isSelfRow ? 'text-yellow-200' : 'text-yellow-500'} />}
-                      {getStaffRestrictionSummaryText(staff) && <ListFilter size={9} className={isSelfRow ? 'text-amber-200' : 'text-amber-500'} />}
-                      {staff.excludeFromAi && <Lock size={9} className={isSelfRow ? 'text-rose-200' : 'text-red-500'} />}
+                      {staff.skills?.isLeader && <ShieldCheck size={9} className="text-blue-500" />}
+                      {staff.skills?.isVeteran && <Star size={9} className="text-yellow-500" />}
+                      {getStaffRestrictionSummaryText(staff) && <ListFilter size={9} className="text-amber-500" />}
+                      {staff.excludeFromAi && <Lock size={9} className="text-red-500" />}
                     </span>
                   </div>
                   {printShowJobTitle && staff.jobTitle && (
-                    <div className={`text-[8px] leading-tight ${isSelfRow ? 'text-indigo-100' : 'text-gray-500'}`}>{staff.jobTitle}</div>
+                    <div className="text-[8px] leading-tight text-gray-500">{staff.jobTitle}</div>
                   )}
                 </td>
                 {daysArray.map((day, dayIdx) => {
