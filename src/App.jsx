@@ -13523,28 +13523,26 @@ ${messageText}`;
     setShowPrintModal(true);
   };
 
-  // 個人印刷の自分の行/枠ハイライト色（HHD班の薄黄 bg-yellow-100 と緊急待機番の橙 bg-orange-200 の中間にあたる山吹色）
-  const PRINT_SELF_HIGHLIGHT_BG_CLASS = 'bg-amber-200';
-
-  const resolveStaffPrintSelfHighlightBgClass = () => {
-    if (appUser?.role !== 'staff' || !appUser?.id || !printHighlightSelf) return '';
-    return PRINT_SELF_HIGHLIGHT_BG_CLASS;
-  };
+  // 個人印刷の自分の行/枠強調（年間休暇表の当月強調と同じ：氏名塗りつぶし＋行/枠インディゴ太枠）
+  const isStaffPrintSelfHighlightActive = () =>
+    Boolean(appUser?.role === 'staff' && appUser?.id && printHighlightSelf);
 
   const renderStaffSelfHighlightControl = (labelText) => {
     if (appUser?.role !== 'staff' || !appUser?.id) return null;
     return (
-      <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-bold select-none bg-slate-50 px-2 py-1 rounded border border-gray-200">
+      <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-bold select-none bg-indigo-50/70 px-2 py-1 rounded border border-indigo-200">
         <input
           type="checkbox"
           checked={printHighlightSelf}
           onChange={(e) => setPrintHighlightSelf(e.target.checked)}
-          className="rounded text-blue-600"
+          className="rounded text-indigo-600"
         />
         <span
-          className="inline-block w-3 h-3 rounded-full bg-amber-200 border border-amber-400 shrink-0"
+          className="inline-flex w-4 h-3 rounded-[2px] border-2 border-indigo-600 overflow-hidden bg-white shrink-0"
           aria-hidden="true"
-        />
+        >
+          <span className="w-1.5 h-full bg-indigo-600" />
+        </span>
         <span>{labelText}</span>
       </label>
     );
@@ -15124,7 +15122,7 @@ ${messageText}`;
     const isAdminPrint = appUser?.role === 'admin';
     const effectivePrintShowMarks = isAdminPrint && printShowMarks;
     const showPrintPersonalSummary = isAdminPrint && printOrientation === 'landscape' && adminRightFlatShifts.length > 0;
-    const selfHighlightBgClass = resolveStaffPrintSelfHighlightBgClass();
+    const enableSelfRowHighlight = isStaffPrintSelfHighlightActive();
     return (
       <div className="bg-white text-gray-900 pt-[2px] pl-[2px] pb-1.5 pr-1">
         <div className="flex items-end justify-between gap-4 mb-1.5 px-0.5">
@@ -15216,28 +15214,30 @@ ${messageText}`;
           </thead>
           <tbody>
             {printStaffList.map(staff => {
-              const isSelfRow = Boolean(selfHighlightBgClass && String(staff.id) === String(appUser?.id));
+              const isSelfRow = Boolean(enableSelfRowHighlight && String(staff.id) === String(appUser?.id));
               return (
               <tr key={staff.id}>
                 <td
                   className={`px-1.5 py-0.5 border border-gray-400 ${
-                    isSelfRow ? selfHighlightBgClass : 'bg-white'
+                    isSelfRow
+                      ? 'bg-indigo-600 text-white print-self-highlight-cell print-self-highlight-left'
+                      : 'bg-white'
                   } text-left whitespace-nowrap`}
                 >
-                  <div className="text-[11px] font-bold leading-tight text-gray-900 flex items-center gap-1">
+                  <div className={`text-[11px] font-bold leading-tight ${isSelfRow ? 'text-white' : 'text-gray-900'} flex items-center gap-1`}>
                     <span>{staff.name}</span>
                     <span className="inline-flex items-center gap-0.5">
-                      {staff.skills?.isLeader && <ShieldCheck size={9} className="text-blue-500" />}
-                      {staff.skills?.isVeteran && <Star size={9} className="text-yellow-500" />}
-                      {getStaffRestrictionSummaryText(staff) && <ListFilter size={9} className="text-amber-500" />}
-                      {staff.excludeFromAi && <Lock size={9} className="text-red-500" />}
+                      {staff.skills?.isLeader && <ShieldCheck size={9} className={isSelfRow ? 'text-indigo-100' : 'text-blue-500'} />}
+                      {staff.skills?.isVeteran && <Star size={9} className={isSelfRow ? 'text-yellow-200' : 'text-yellow-500'} />}
+                      {getStaffRestrictionSummaryText(staff) && <ListFilter size={9} className={isSelfRow ? 'text-amber-200' : 'text-amber-500'} />}
+                      {staff.excludeFromAi && <Lock size={9} className={isSelfRow ? 'text-rose-200' : 'text-red-500'} />}
                     </span>
                   </div>
                   {printShowJobTitle && staff.jobTitle && (
-                    <div className="text-[8px] leading-tight text-gray-500">{staff.jobTitle}</div>
+                    <div className={`text-[8px] leading-tight ${isSelfRow ? 'text-indigo-100' : 'text-gray-500'}`}>{staff.jobTitle}</div>
                   )}
                 </td>
-                {daysArray.map(day => {
+                {daysArray.map((day, dayIdx) => {
                   const shiftCode = shiftData[staff.id]?.[day];
                   const taskCode = taskData[staff.id]?.[day];
                   const hasBell = Boolean(bellData[staff.id]?.[day]);
@@ -15264,12 +15264,16 @@ ${messageText}`;
                       })
                     : null;
                   const showPrintHalfFuri = Boolean(printHalfEffect?.isExplicitFurikyuHalfUse);
-                  // 通常白セルは子要素を透明にして罫線の上書きを防止、日曜の薄赤・自分の行の強調色は<td>自体に適用
-                  const cellBaseBg = isSun ? 'bg-red-50' : (isSelfRow ? selfHighlightBgClass : '');
+                  // 通常白セルは子要素を透明にして罫線の上書きを防止、日曜の薄赤は<td>自体に適用（自分の行は枠強調のみでセル塗りつぶしなし）
+                  const cellBaseBg = isSun ? 'bg-red-50' : '';
+                  const isLastDay = dayIdx === daysArray.length - 1;
+                  const selfRowFrameClass = isSelfRow
+                    ? `print-self-highlight-cell${isLastDay && !showPrintPersonalSummary ? ' print-self-highlight-right' : ''}`
+                    : '';
                   const shiftBg = autoShiftHighlight ? autoShiftHighlight.bgClass : '';
                   const taskBg = hasBell ? 'bg-orange-200' : '';
                   return (
-                    <td key={day} className={`p-0 border border-gray-400 text-center align-middle ${cellBaseBg}`}>
+                    <td key={day} className={`p-0 border border-gray-400 text-center align-middle ${cellBaseBg} ${selfRowFrameClass}`}>
                       <div className="flex flex-col w-full overflow-hidden">
                         <div className={`relative h-[17px] flex items-center justify-center border-b border-gray-300 ${shiftBg}`}>
                           {printTeamShiftLock && (
@@ -25226,7 +25230,7 @@ ${messageText}`;
                     氏名の下に役職・雇用形態を表示
                   </label>
 
-                  {renderStaffSelfHighlightControl('自分の行を色付け')}
+                  {renderStaffSelfHighlightControl('自分の行を強調表示')}
 
                   {appUser?.role === 'admin' && printOrientation === 'landscape' && (
                     <div className="flex items-center gap-1.5 bg-indigo-50 px-2 py-1 rounded border border-indigo-200">
@@ -26159,7 +26163,7 @@ ${messageText}`;
       const paperBoxH = Math.round(kikuriPrintPaperMetrics.heightPx * previewPaperScale);
       const marginPx = Math.round(KIKURI_PRINT_MARGIN_MM * PRINT_PX_PER_MM * previewPaperScale);
       const previewContentScale = kikuriPrintPaperMetrics.effectiveScale * previewPaperScale;
-      const kikuriSelfHighlightBgClass = resolveStaffPrintSelfHighlightBgClass();
+      const kikuriSelfHighlightStaffId = isStaffPrintSelfHighlightActive() ? appUser?.id : null;
       const renderKikuriSheetNode = () => (
         <div style={{ width: '740px' }} className="bg-white text-black">
           <KikuriPrintableSheet
@@ -26171,8 +26175,7 @@ ${messageText}`;
             isHolidayFn={(d) => isHoliday(year, month, d, clinicClosedDays)}
             isPrint={true}
             canEdit={false}
-            highlightStaffId={kikuriSelfHighlightBgClass ? appUser?.id : null}
-            highlightBgClass={kikuriSelfHighlightBgClass}
+            highlightStaffId={kikuriSelfHighlightStaffId}
           />
         </div>
       );
@@ -26270,7 +26273,7 @@ ${messageText}`;
                   1ページ自動フィット ({Math.round(kikuriPrintPaperMetrics.autoFitScale * 100)}%)
                 </span>
 
-                {renderStaffSelfHighlightControl('自分の枠を色付け')}
+                {renderStaffSelfHighlightControl('自分の枠を強調表示')}
               </div>
 
               <div className="flex-1 overflow-auto bg-gray-200/80 p-4 flex flex-col items-center justify-center min-h-[260px]">

@@ -28,7 +28,6 @@ export const KikuriPrintableSheet = ({
   isHolidayFn,
   isPrint = true,
   highlightStaffId = null,
-  highlightBgClass = '',
 }) => {
   const isSixWeeks = weeks.length >= 6;
   const printRowHeightClass = isSixWeeks ? 'h-[14px]' : 'h-[16.5px]';
@@ -128,19 +127,25 @@ export const KikuriPrintableSheet = ({
                       const isHighlightedMember = Boolean(
                         member &&
                           highlightStaffId &&
-                          highlightBgClass &&
                           String(member.staff.id) === String(highlightStaffId)
                       );
-                      const memberCellBg = isHighlightedMember ? highlightBgClass : '';
                       return (
                         <React.Fragment key={`m_${wIdx}_${rIdx}_${colIdx}`}>
                           <td
-                            className={`border border-gray-800 px-1 truncate ${printRowHeightClass} text-[9.5px] leading-none ${memberCellBg}`}
+                            className={`border border-gray-800 px-1 truncate ${printRowHeightClass} text-[9.5px] leading-none ${
+                              isHighlightedMember
+                                ? 'bg-indigo-600 text-white font-bold border-t-2 border-b-2 border-l-2 border-t-indigo-600 border-b-indigo-600 border-l-indigo-600 border-r-indigo-600'
+                                : ''
+                            }`}
                           >
                             {member ? member.staff.name : ''}
                           </td>
                           <td
-                            className={`border border-gray-800 text-center font-bold ${printRowHeightClass} text-[9.5px] leading-none px-0 text-gray-900 ${memberCellBg}`}
+                            className={`border border-gray-800 text-center font-bold ${printRowHeightClass} text-[9.5px] leading-none px-0 text-gray-900 ${
+                              isHighlightedMember
+                                ? 'bg-white border-t-2 border-b-2 border-r-2 border-t-indigo-600 border-b-indigo-600 border-r-indigo-600'
+                                : ''
+                            }`}
                           >
                             {member ? member.taskLabel : ''}
                           </td>

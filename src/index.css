@@ -30,6 +30,30 @@ body,
   box-sizing: border-box;
 }
 
+/* 個人印刷・全体表の自分の行強調（年間休暇表の当月強調と同じ：氏名塗り＋行全体インディゴ枠、既存セル背景色は維持） */
+.print-schedule-grid-table > tbody > tr > td.print-self-highlight-cell {
+  position: relative;
+}
+
+.print-schedule-grid-table > tbody > tr > td.print-self-highlight-cell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  border-top: 2px solid #4f46e5;
+  border-bottom: 2px solid #4f46e5;
+  box-sizing: border-box;
+}
+
+.print-schedule-grid-table > tbody > tr > td.print-self-highlight-left::after {
+  border-left: 2px solid #4f46e5;
+}
+
+.print-schedule-grid-table > tbody > tr > td.print-self-highlight-right::after {
+  border-right: 2px solid #4f46e5;
+}
+
 @media print {
   html,
   body,
