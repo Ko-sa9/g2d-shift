@@ -27,6 +27,8 @@ export const KikuriPrintableSheet = ({
   kikuriEvents = {},
   isHolidayFn,
   isPrint = true,
+  highlightStaffId = null,
+  highlightBgClass = '',
 }) => {
   const isSixWeeks = weeks.length >= 6;
   const printRowHeightClass = isSixWeeks ? 'h-[14px]' : 'h-[16.5px]';
@@ -123,15 +125,22 @@ export const KikuriPrintableSheet = ({
                     <td className={`border border-gray-800 ${printRowHeightClass}`} />
                     {weekDays.map((d, colIdx) => {
                       const member = d ? (membersByDay[d] || [])[rIdx] || null : null;
+                      const isHighlightedMember = Boolean(
+                        member &&
+                          highlightStaffId &&
+                          highlightBgClass &&
+                          String(member.staff.id) === String(highlightStaffId)
+                      );
+                      const memberCellBg = isHighlightedMember ? highlightBgClass : '';
                       return (
                         <React.Fragment key={`m_${wIdx}_${rIdx}_${colIdx}`}>
                           <td
-                            className={`border border-gray-800 px-1 truncate ${printRowHeightClass} text-[9.5px] leading-none`}
+                            className={`border border-gray-800 px-1 truncate ${printRowHeightClass} text-[9.5px] leading-none ${memberCellBg}`}
                           >
                             {member ? member.staff.name : ''}
                           </td>
                           <td
-                            className={`border border-gray-800 text-center font-bold ${printRowHeightClass} text-[9.5px] leading-none px-0 text-gray-900`}
+                            className={`border border-gray-800 text-center font-bold ${printRowHeightClass} text-[9.5px] leading-none px-0 text-gray-900 ${memberCellBg}`}
                           >
                             {member ? member.taskLabel : ''}
                           </td>

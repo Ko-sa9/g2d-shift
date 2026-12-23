@@ -2726,6 +2726,8 @@ export default function WorkScheduleApp() {
   const [printTeamFilter, setPrintTeamFilter] = useState('all');
   const [printShowJobTitle, setPrintShowJobTitle] = useState(false);
   const [printShowMarks, setPrintShowMarks] = useState(false);
+  const [printHighlightSelf, setPrintHighlightSelf] = useState(false);
+  const [printHighlightSelfColor, setPrintHighlightSelfColor] = useState('yellow');
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
   const printSheetMeasureRef = useRef(null);
   const [isExportingPrintImage, setIsExportingPrintImage] = useState(false);
@@ -13522,6 +13524,60 @@ ${messageText}`;
     setShowPrintModal(true);
   };
 
+  const PRINT_SELF_HIGHLIGHT_COLORS = [
+    { id: 'yellow', label: '黄', cellBgClass: 'bg-yellow-100', swatchClass: 'bg-yellow-200 border-yellow-400' },
+    { id: 'sky', label: '水色', cellBgClass: 'bg-sky-100', swatchClass: 'bg-sky-200 border-sky-400' },
+    { id: 'pink', label: 'ピンク', cellBgClass: 'bg-pink-100', swatchClass: 'bg-pink-200 border-pink-400' },
+    { id: 'green', label: '薄緑', cellBgClass: 'bg-green-100', swatchClass: 'bg-green-200 border-green-400' },
+  ];
+
+  const resolveStaffPrintSelfHighlightBgClass = () => {
+    if (appUser?.role !== 'staff' || !appUser?.id || !printHighlightSelf) return '';
+    return PRINT_SELF_HIGHLIGHT_COLORS.find((c) => c.id === printHighlightSelfColor)?.cellBgClass || 'bg-yellow-100';
+  };
+
+  const renderStaffSelfHighlightControl = (labelText) => {
+    if (appUser?.role !== 'staff' || !appUser?.id) return null;
+    return (
+      <div className="inline-flex items-center gap-2 bg-slate-50 px-2 py-1 rounded border border-gray-200">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer text-gray-700 font-bold select-none">
+          <input
+            type="checkbox"
+            checked={printHighlightSelf}
+            onChange={(e) => setPrintHighlightSelf(e.target.checked)}
+            className="rounded text-blue-600"
+          />
+          <span>{labelText}</span>
+        </label>
+        {printHighlightSelf && (
+          <div
+            className="inline-flex items-center gap-1.5 pl-1.5 border-l border-gray-300"
+            role="radiogroup"
+            aria-label="強調色の選択"
+          >
+            {PRINT_SELF_HIGHLIGHT_COLORS.map((c) => {
+              const isSelected = printHighlightSelfColor === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  onClick={() => setPrintHighlightSelfColor(c.id)}
+                  title={c.label}
+                  aria-label={c.label}
+                  className={`w-4 h-4 rounded-full border transition ${c.swatchClass} ${
+                    isSelected ? 'ring-2 ring-offset-1 ring-slate-700 scale-110' : 'opacity-75 hover:opacity-100'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderStaffPrintModeTabs = (activeMode) => {
     if (appUser?.role !== 'staff') return null;
     const items = [
@@ -15096,6 +15152,7 @@ ${messageText}`;
     const isAdminPrint = appUser?.role === 'admin';
     const effectivePrintShowMarks = isAdminPrint && printShowMarks;
     const showPrintPersonalSummary = isAdminPrint && printOrientation === 'landscape' && adminRightFlatShifts.length > 0;
+    const selfHighlightBgClass = resolveStaffPrintSelfHighlightBgClass();
     return (
       <div className="bg-white text-gray-900 pt-[2px] pl-[2px] pb-1.5 pr-1">
         <div className="flex items-end justify-between gap-4 mb-1.5 px-0.5">
@@ -15186,9 +15243,15 @@ ${messageText}`;
             )}
           </thead>
           <tbody>
-            {printStaffList.map(staff => (
+            {printStaffList.map(staff => {
+              const isSelfRow = Boolean(selfHighlightBgClass && String(staff.id) === String(appUser?.id));
+              return (
               <tr key={staff.id}>
-                <td className="px-1.5 py-0.5 border border-gray-400 bg-white text-left whitespace-nowrap">
+                <td
+                  className={`px-1.5 py-0.5 border border-gray-400 ${
+                    isSelfRow ? selfHighlightBgClass : 'bg-white'
+                  } text-left whitespace-nowrap`}
+                >
                   <div className="text-[11px] font-bold leading-tight text-gray-900 flex items-center gap-1">
                     <span>{staff.name}</span>
                     <span className="inline-flex items-center gap-0.5">
@@ -15229,8 +15292,8 @@ ${messageText}`;
                       })
                     : null;
                   const showPrintHalfFuri = Boolean(printHalfEffect?.isExplicitFurikyuHalfUse);
-                  // 通常白セルは子要素を透明にして罫線の上書きを防止、日曜の薄赤は<td>自体に適用
-                  const cellBaseBg = isSun ? 'bg-red-50' : '';
+                  // 通常白セルは子要素を透明にして罫線の上書きを防止、日曜の薄赤・自分の行の強調色は<td>自体に適用
+                  const cellBaseBg = isSun ? 'bg-red-50' : (isSelfRow ? selfHighlightBgClass : '');
                   const shiftBg = autoShiftHighlight ? autoShiftHighlight.bgClass : '';
                   const taskBg = hasBell ? 'bg-orange-200' : '';
                   return (
@@ -15336,7 +15399,8 @@ ${messageText}`;
                   </>
                 )}
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -25190,6 +25254,8 @@ ${messageText}`;
                     氏名の下に役職・雇用形態を表示
                   </label>
 
+                  {renderStaffSelfHighlightControl('自分の行を色付け')}
+
                   {appUser?.role === 'admin' && printOrientation === 'landscape' && (
                     <div className="flex items-center gap-1.5 bg-indigo-50 px-2 py-1 rounded border border-indigo-200">
                       <span className="font-bold text-indigo-800 text-[11px]">横印刷・個人集計:</span>
@@ -26121,6 +26187,7 @@ ${messageText}`;
       const paperBoxH = Math.round(kikuriPrintPaperMetrics.heightPx * previewPaperScale);
       const marginPx = Math.round(KIKURI_PRINT_MARGIN_MM * PRINT_PX_PER_MM * previewPaperScale);
       const previewContentScale = kikuriPrintPaperMetrics.effectiveScale * previewPaperScale;
+      const kikuriSelfHighlightBgClass = resolveStaffPrintSelfHighlightBgClass();
       const renderKikuriSheetNode = () => (
         <div style={{ width: '740px' }} className="bg-white text-black">
           <KikuriPrintableSheet
@@ -26132,6 +26199,8 @@ ${messageText}`;
             isHolidayFn={(d) => isHoliday(year, month, d, clinicClosedDays)}
             isPrint={true}
             canEdit={false}
+            highlightStaffId={kikuriSelfHighlightBgClass ? appUser?.id : null}
+            highlightBgClass={kikuriSelfHighlightBgClass}
           />
         </div>
       );
@@ -26228,6 +26297,8 @@ ${messageText}`;
                 <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
                   1ページ自動フィット ({Math.round(kikuriPrintPaperMetrics.autoFitScale * 100)}%)
                 </span>
+
+                {renderStaffSelfHighlightControl('自分の枠を色付け')}
               </div>
 
               <div className="flex-1 overflow-auto bg-gray-200/80 p-4 flex flex-col items-center justify-center min-h-[260px]">
