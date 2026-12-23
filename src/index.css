@@ -41,17 +41,17 @@ body,
   inset: 0;
   pointer-events: none;
   z-index: 20;
-  border-top: 2px solid var(--self-highlight-color, #2563eb);
-  border-bottom: 2px solid var(--self-highlight-color, #2563eb);
+  border-top: 2px solid var(--self-highlight-color, #0095ff);
+  border-bottom: 2px solid var(--self-highlight-color, #0095ff);
   box-sizing: border-box;
 }
 
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-left::after {
-  border-left: 2px solid var(--self-highlight-color, #2563eb);
+  border-left: 2px solid var(--self-highlight-color, #0095ff);
 }
 
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-right::after {
-  border-right: 2px solid var(--self-highlight-color, #2563eb);
+  border-right: 2px solid var(--self-highlight-color, #0095ff);
 }
 
 @media print {

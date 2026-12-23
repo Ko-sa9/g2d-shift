@@ -28,7 +28,7 @@ export const KikuriPrintableSheet = ({
   isHolidayFn,
   isPrint = true,
   highlightStaffId = null,
-  highlightBorderColor = '#2563eb',
+  highlightBorderColor = '#0095ff',
 }) => {
   const isSixWeeks = weeks.length >= 6;
   const printRowHeightClass = isSixWeeks ? 'h-[14px]' : 'h-[16.5px]';
@@ -130,7 +130,7 @@ export const KikuriPrintableSheet = ({
                           highlightStaffId &&
                           String(member.staff.id) === String(highlightStaffId)
                       );
-                      const borderVal = `2px solid ${highlightBorderColor || '#2563eb'}`;
+                      const borderVal = `2px solid ${highlightBorderColor || '#0095ff'}`;
                       return (
                         <React.Fragment key={`m_${wIdx}_${rIdx}_${colIdx}`}>
                           <td

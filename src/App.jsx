@@ -13524,19 +13524,19 @@ ${messageText}`;
     setShowPrintModal(true);
   };
 
-  // 個人印刷の自分の行/枠強調（塗りつぶしなし・印刷でもくっきり見える高コントラスト枠線カラー）
+  // 個人印刷の自分の行/枠強調（塗りつぶしなし・明るく鮮やかなビビッド枠線カラー）
   const PRINT_SELF_HIGHLIGHT_BORDER_COLORS = [
-    { id: 'red', label: '赤', hex: '#dc2626' },
-    { id: 'blue', label: '青', hex: '#2563eb' },
-    { id: 'green', label: '緑', hex: '#16a34a' },
-    { id: 'yellow', label: '黄', hex: '#ca8a04' },
-    { id: 'orange', label: 'オレンジ', hex: '#ea580c' },
-    { id: 'pink', label: 'ピンク', hex: '#db2777' },
-    { id: 'purple', label: '紫', hex: '#7c3aed' },
+    { id: 'red', label: '赤', hex: '#ff3b30' },
+    { id: 'blue', label: '青', hex: '#0095ff' },
+    { id: 'green', label: '緑', hex: '#22c55e' },
+    { id: 'yellow', label: '黄', hex: '#ffd000' },
+    { id: 'orange', label: 'オレンジ', hex: '#ff7a00' },
+    { id: 'pink', label: 'ピンク', hex: '#ff3eb5' },
+    { id: 'purple', label: '紫', hex: '#a855f7' },
   ];
 
   const resolveStaffPrintSelfHighlightColorHex = () => {
-    return PRINT_SELF_HIGHLIGHT_BORDER_COLORS.find((c) => c.id === printHighlightSelfColor)?.hex || '#2563eb';
+    return PRINT_SELF_HIGHLIGHT_BORDER_COLORS.find((c) => c.id === printHighlightSelfColor)?.hex || '#0095ff';
   };
 
   const isStaffPrintSelfHighlightActive = () =>
