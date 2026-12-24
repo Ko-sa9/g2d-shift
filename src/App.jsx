@@ -15212,17 +15212,23 @@ ${messageText}`;
             <div className={compact ? 'space-y-1.5' : 'space-y-2'}>
               {facilityGroups.map((grp) => (
                 <div key={grp.id}>
-                  <div className={`font-extrabold text-gray-900 ${compact ? 'text-[8.5px]' : 'text-[10.5px]'}`}>
+                  <div
+                    className={`inline-flex items-center font-extrabold rounded px-1.5 py-[1px] mb-0.5 border border-black/10 ${
+                      compact ? 'text-[8.5px] leading-tight' : 'text-[10px] leading-tight'
+                    } ${grp.colorClass}`}
+                  >
                     {grp.label}
                   </div>
                   <div className="pl-2 space-y-[1px]">
                     {grp.items.map((item) => (
-                      <div key={item.code} className="flex items-baseline justify-between gap-2 whitespace-nowrap">
-                        <span className={`font-bold ${item.textClass}`}>{item.label}</span>
+                      <div key={item.code} className="flex items-baseline gap-1.5 whitespace-nowrap">
+                        <span className={`font-bold shrink-0 ${compact ? 'w-[22px]' : 'w-[26px]'} ${item.textClass}`}>
+                          {item.label}
+                        </span>
                         {item.timeText ? (
-                          <span className="tabular-nums text-gray-700 font-medium">{item.timeText}</span>
+                          <span className="tabular-nums text-gray-700 font-medium text-left">{item.timeText}</span>
                         ) : (
-                          <span className="text-gray-400">-</span>
+                          <span className="text-gray-400 text-left">-</span>
                         )}
                       </div>
                     ))}
@@ -15237,10 +15243,12 @@ ${messageText}`;
         {roleItems.length > 0 && (
           <div>
             <div className={sectionTitleCls}>役割</div>
-            <div className="space-y-[1.5px]">
+            <div className="pl-2 space-y-[1.5px]">
               {roleItems.map((role) => (
-                <div key={role.code} className="flex items-baseline gap-1 whitespace-nowrap">
-                  <span className={`font-bold min-w-[14px] ${role.textClass}`}>{role.label}</span>
+                <div key={role.code} className="flex items-baseline gap-0.5 whitespace-nowrap">
+                  <span className={`font-bold shrink-0 ${compact ? 'min-w-[14px]' : 'min-w-[16px]'} ${role.textClass}`}>
+                    {role.label}
+                  </span>
                   <span className="text-gray-500">：</span>
                   <span className="text-gray-800">{role.description}</span>
                 </div>

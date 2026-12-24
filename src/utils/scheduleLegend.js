@@ -111,6 +111,7 @@ export const buildFacilityShiftLegendGroups = ({
       return {
         id: cat.id,
         label: cat.label,
+        colorClass: cat.color || 'bg-gray-100 text-gray-800',
         items,
       };
     })
