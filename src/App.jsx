@@ -12240,6 +12240,8 @@ ${messageText}`;
       categoryDefs,
       resolveCategoryKind,
       getEffectiveShiftType,
+      resolveShiftWorkSlot,
+      getShiftWorkSlotMeta,
     });
     const roleItems = buildRoleLegendItems({
       shiftDefs,
@@ -15219,12 +15221,23 @@ ${messageText}`;
                   >
                     {grp.label}
                   </div>
-                  <div className="pl-2 space-y-[1px]">
+                  <div className="pl-2 space-y-[2px]">
                     {grp.items.map((item) => (
-                      <div key={item.code} className="flex items-baseline gap-1.5 whitespace-nowrap">
-                        <span className={`font-bold shrink-0 ${compact ? 'w-[22px]' : 'w-[26px]'} ${item.textClass}`}>
+                      <div key={item.code} className="flex items-center gap-1 whitespace-nowrap">
+                        <span className={`font-bold shrink-0 ${compact ? 'w-[20px]' : 'w-[24px]'} ${item.textClass}`}>
                           {item.label}
                         </span>
+                        {item.slotLabel && (
+                          <span
+                            className={`inline-flex items-center justify-center shrink-0 rounded border font-bold leading-none ${
+                              compact
+                                ? 'w-[34px] py-[1px] text-[7px]'
+                                : 'w-[42px] py-[1.5px] text-[8.5px]'
+                            } ${item.slotBadgeClass}`}
+                          >
+                            {item.slotLabel}
+                          </span>
+                        )}
                         {item.timeText ? (
                           <span className="tabular-nums text-gray-700 font-medium text-left">{item.timeText}</span>
                         ) : (
@@ -15365,7 +15378,7 @@ ${messageText}`;
               {printShowLegend && (
                 <th
                   rowSpan={showPrintPersonalSummary ? 2 : 1}
-                  className="w-[148px] min-w-[148px] px-1.5 py-1 text-center border border-gray-400 bg-gray-100 text-[10px] font-bold whitespace-nowrap"
+                  className="w-[166px] min-w-[166px] px-1.5 py-1 text-center border border-gray-400 bg-gray-100 text-[10px] font-bold whitespace-nowrap"
                 >
                   {'説\u3000明'}
                 </th>
@@ -15529,7 +15542,7 @@ ${messageText}`;
                 {printShowLegend && staffIdx === 0 && (
                   <td
                     rowSpan={printStaffList.length}
-                    className="w-[148px] min-w-[148px] px-2 py-1.5 border border-gray-400 bg-white align-top text-left"
+                    className="w-[166px] min-w-[166px] px-2 py-1.5 border border-gray-400 bg-white align-top text-left"
                   >
                     {renderScheduleLegendContent({ compact: true, showHopeMark: effectivePrintShowMarks })}
                   </td>
@@ -17919,7 +17932,7 @@ ${messageText}`;
                       <th
                         rowSpan={appUser.role === 'admin' && adminRightFlatShifts.length > 0 ? 3 : 1}
                         className={`bg-slate-50 border-t border-b border-r text-center text-xs font-bold text-slate-700 align-middle transition-all ${
-                          showOverallLegendColumn ? 'min-w-[172px] w-[172px] px-2 py-1' : 'min-w-[30px] w-[30px] px-0.5 py-1'
+                          showOverallLegendColumn ? 'min-w-[198px] w-[198px] px-2 py-1' : 'min-w-[30px] w-[30px] px-0.5 py-1'
                         }`}
                       >
                         <button
@@ -18451,7 +18464,7 @@ ${messageText}`;
                               rowSpan={displayStaffList.length}
                               className={`border-b border-r align-top ${
                                 showOverallLegendColumn
-                                  ? 'bg-white px-2.5 py-2 min-w-[172px] w-[172px]'
+                                  ? 'bg-white px-2.5 py-2 min-w-[198px] w-[198px]'
                                   : 'bg-slate-50/70 hover:bg-slate-100 cursor-pointer min-w-[30px] w-[30px] p-0 text-center'
                               }`}
                               onClick={!showOverallLegendColumn ? () => setShowOverallLegendColumn(true) : undefined}

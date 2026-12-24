@@ -15,6 +15,14 @@ export const DEFAULT_ROLE_LEGEND_DESCRIPTIONS = {
   task_K: '機械番',
 };
 
+const FALLBACK_WORK_SLOT_META = {
+  cool3: { label: '3クール', badgeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200' },
+  cool2: { label: '2クール', badgeClass: 'bg-sky-100 text-sky-700 border-sky-200' },
+  day: { label: '日勤', badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+  half: { label: '半日', badgeClass: 'bg-purple-100 text-purple-700 border-purple-200' },
+  other: { label: 'その他', badgeClass: 'bg-gray-100 text-gray-600 border-gray-200' },
+};
+
 /**
  * "07:50" -> "7:50" のように時刻の先頭ゼロのみ取り除く
  */
@@ -72,6 +80,8 @@ export const buildFacilityShiftLegendGroups = ({
   categoryDefs = {},
   resolveCategoryKind,
   getEffectiveShiftType,
+  resolveShiftWorkSlot,
+  getShiftWorkSlotMeta,
 }) => {
   const getKind = (cat) =>
     typeof resolveCategoryKind === 'function' ? resolveCategoryKind(cat) : cat?.kind || 'facility';
@@ -79,6 +89,20 @@ export const buildFacilityShiftLegendGroups = ({
     typeof getEffectiveShiftType === 'function'
       ? getEffectiveShiftType(shift, categoryDefs)
       : shift?.type || 'shift';
+  const getSlotVal = (shift) => {
+    if (typeof resolveShiftWorkSlot === 'function') {
+      return resolveShiftWorkSlot(shift, categoryDefs);
+    }
+    if (!shift?.shiftSlot) return null;
+    return shift.shiftSlot === 'cool1' ? 'day' : shift.shiftSlot;
+  };
+  const getSlotMeta = (slotVal) => {
+    if (!slotVal) return null;
+    if (typeof getShiftWorkSlotMeta === 'function') {
+      return getShiftWorkSlotMeta(slotVal);
+    }
+    return FALLBACK_WORK_SLOT_META[slotVal] || FALLBACK_WORK_SLOT_META.other;
+  };
 
   const targetCats = Object.values(categoryDefs)
     .filter((cat) => {
@@ -101,12 +125,19 @@ export const buildFacilityShiftLegendGroups = ({
     .map((cat) => {
       const items = allShifts
         .filter((s) => s.category === cat.id)
-        .map((s) => ({
-          code: s.code,
-          label: String(s.label || s.code || '').trim(),
-          timeText: formatLegendShiftTime(s),
-          textClass: s.text || 'text-gray-800',
-        }))
+        .map((s) => {
+          const slotVal = getSlotVal(s);
+          const slotMeta = getSlotMeta(slotVal);
+          return {
+            code: s.code,
+            label: String(s.label || s.code || '').trim(),
+            slotValue: slotVal || '',
+            slotLabel: slotMeta?.label || '',
+            slotBadgeClass: slotMeta?.badgeClass || FALLBACK_WORK_SLOT_META.other.badgeClass,
+            timeText: formatLegendShiftTime(s),
+            textClass: s.text || 'text-gray-800',
+          };
+        })
         .filter((item) => item.label);
       return {
         id: cat.id,
