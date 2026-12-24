@@ -1317,13 +1317,20 @@ const MealScheduleModal = ({
                                         item
                                       )
                                     }
-                                    className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                    className={`relative w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
                                       item.lunch === MEAL_MARK_KIMIZU
                                         ? 'bg-blue-600 text-white border-blue-600 shadow-2xs hover:bg-blue-700'
                                         : 'bg-white text-gray-300 border-gray-200 hover:border-blue-300 hover:text-blue-600'
                                     }`}
                                   >
                                     ○
+                                    {item.lunchOverridden &&
+                                      (item.lunch === MEAL_MARK_KIMIZU || item.autoLunch === MEAL_MARK_KIMIZU) && (
+                                        <span
+                                          className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-orange-500 border border-white pointer-events-none"
+                                          title="手動変更済"
+                                        />
+                                      )}
                                   </button>
                                   <button
                                     type="button"
@@ -1337,24 +1344,25 @@ const MealScheduleModal = ({
                                         item
                                       )
                                     }
-                                    className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                    className={`relative w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
                                       item.lunch === MEAL_MARK_KIKURI
                                         ? 'bg-amber-500 text-white border-amber-500 shadow-2xs hover:bg-amber-600'
                                         : 'bg-white text-gray-300 border-gray-200 hover:border-amber-300 hover:text-amber-600'
                                     }`}
                                   >
                                     ◎
+                                    {item.lunchOverridden &&
+                                      (item.lunch === MEAL_MARK_KIKURI || item.autoLunch === MEAL_MARK_KIKURI) && (
+                                        <span
+                                          className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-orange-500 border border-white pointer-events-none"
+                                          title="手動変更済"
+                                        />
+                                      )}
                                   </button>
-                                  {item.lunchOverridden && (
-                                    <span
-                                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-orange-500 border border-white pointer-events-none"
-                                      title="手動変更済"
-                                    />
-                                  )}
                                 </div>
 
                                 {/* 夜列: ○ */}
-                                <div className="relative flex items-center justify-center w-[38px]">
+                                <div className="flex items-center justify-center w-[38px]">
                                   <button
                                     type="button"
                                     disabled={savingCellKey === dinnerKey}
@@ -1367,20 +1375,20 @@ const MealScheduleModal = ({
                                         item
                                       )
                                     }
-                                    className={`w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
+                                    className={`relative w-8 h-8 rounded-lg text-sm font-extrabold border transition flex items-center justify-center ${
                                       item.dinner === MEAL_MARK_KIMIZU
                                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs hover:bg-indigo-700'
                                         : 'bg-white text-gray-300 border-gray-200 hover:border-indigo-300 hover:text-indigo-600'
                                     }`}
                                   >
                                     ○
+                                    {item.dinnerOverridden && (
+                                      <span
+                                        className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-orange-500 border border-white pointer-events-none"
+                                        title="手動変更済"
+                                      />
+                                    )}
                                   </button>
-                                  {item.dinnerOverridden && (
-                                    <span
-                                      className="absolute -top-0.5 right-0 w-2 h-2 rounded-full bg-orange-500 border border-white pointer-events-none"
-                                      title="手動変更済"
-                                    />
-                                  )}
                                 </div>
 
                                 {/* この日の手動変更リセット */}

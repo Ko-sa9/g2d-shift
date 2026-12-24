@@ -15224,7 +15224,7 @@ ${messageText}`;
                   <div className="pl-2 space-y-[2px]">
                     {grp.items.map((item) => (
                       <div key={item.code} className="flex items-center gap-1 whitespace-nowrap">
-                        <span className={`font-bold shrink-0 ${compact ? 'w-[20px]' : 'w-[24px]'} ${item.textClass}`}>
+                        <span className={`font-bold shrink-0 text-center ${compact ? 'w-[22px]' : 'w-[26px]'} ${item.textClass}`}>
                           {item.label}
                         </span>
                         {item.slotLabel && (
@@ -15259,7 +15259,7 @@ ${messageText}`;
             <div className="pl-2 space-y-[1.5px]">
               {roleItems.map((role) => (
                 <div key={role.code} className="flex items-baseline gap-0.5 whitespace-nowrap">
-                  <span className={`font-bold shrink-0 ${compact ? 'min-w-[14px]' : 'min-w-[16px]'} ${role.textClass}`}>
+                  <span className={`font-bold shrink-0 text-center ${compact ? 'w-[22px]' : 'w-[26px]'} ${role.textClass}`}>
                     {role.label}
                   </span>
                   <span className="text-gray-500">：</span>
@@ -15288,14 +15288,14 @@ ${messageText}`;
           </div>
         </div>
 
-        {/* 4. 班担当者編集バッジ（＋必要時は個人希望マーク） */}
+        {/* 4. 班業務担当バッジ（＋必要時は個人希望マーク） */}
         <div>
-          <div className={sectionTitleCls}>担当編集バッジ</div>
+          <div className={sectionTitleCls}>班業務担当バッジ</div>
           <div className="space-y-1">
             {[
-              { key: 'echo', label: 'エコー班担当編集' },
-              { key: 'ope', label: 'オペ班担当編集' },
-              { key: 'hhd', label: 'HHD班担当編集' },
+              { key: 'echo', label: 'エコー班業務担当' },
+              { key: 'ope', label: 'オペ班業務担当' },
+              { key: 'hhd', label: 'HHD班業務担当' },
             ].map((b) => (
               <div key={b.key} className="flex items-center gap-1.5 whitespace-nowrap">
                 {renderAdminLockBadge(b.key, { size: compact ? 'print' : 'xs' })}
@@ -16540,7 +16540,13 @@ ${messageText}`;
                         </div>
                         {cell.currentMonth && (
                           <div className={`flex-1 flex flex-col rounded overflow-hidden bg-white ${
-                            isToday ? 'border-2 border-blue-500' : 'border border-gray-200'
+                            isToday
+                              ? myPendingReqsForDay.length > 0
+                                ? 'border-2 border-blue-500 ring-2 ring-amber-400'
+                                : 'border-2 border-blue-500'
+                              : myPendingReqsForDay.length > 0
+                                ? 'border-2 border-amber-400 bg-amber-50/40'
+                                : 'border border-gray-200'
                           }`}>
                             {/* シフト表示部分(上1/2) */}
                             <div 
@@ -18367,6 +18373,14 @@ ${messageText}`;
                               isJumpTargetCell && validationJumpHighlight?.source === 'ledger';
                             const isValidationJumpCell =
                               isJumpTargetCell && validationJumpHighlight?.source !== 'ledger';
+                            const isPendingReqDayHighlight =
+                              !isValidationJumpCell && !isLedgerJumpShiftCell && !hasLog && hasPendingReq;
+                            const taskTooltipWithPending = [
+                              taskTooltip,
+                              hasPendingReq ? '【勤務変更申請中】この日のシフト・役割が変更申請の対象です' : '',
+                            ]
+                              .filter(Boolean)
+                              .join('\n');
 
                             return (
                               <td
@@ -18374,7 +18388,11 @@ ${messageText}`;
                                 data-monthly-cell-staff={staff.id}
                                 data-monthly-cell-day={day}
                                 className={`border-b border-r text-center p-0 ${useAdminTallRow ? 'h-[58px]' : 'h-11'} relative ${cellBg} ${
-                                  isValidationJumpCell ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/75 z-20' : ''
+                                  isValidationJumpCell
+                                    ? 'ring-2 ring-inset ring-teal-500 bg-teal-100/75 z-20'
+                                    : isPendingReqDayHighlight
+                                      ? 'ring-2 ring-inset ring-amber-400 bg-amber-50 z-10'
+                                      : ''
                                 }`}
                               >
                                 <div className="w-full h-full flex flex-col">
@@ -18387,9 +18405,9 @@ ${messageText}`;
                                     className={`${useAdminTallRow ? 'flex-1 min-h-[36px]' : 'h-1/2'} relative flex items-center justify-center border-b border-gray-100 transition 
                                       ${isLedgerJumpShiftCell ? 'ring-2 ring-inset ring-indigo-600 bg-indigo-50/70 z-20' : ''}
                                       ${!isLedgerJumpShiftCell && hasLog ? 'bg-yellow-100 ring-2 ring-inset ring-orange-400 z-10 hover:bg-yellow-100' : ''} 
-                                      ${!isLedgerJumpShiftCell && !hasLog && hasPendingReq ? 'bg-amber-50 ring-2 ring-inset ring-amber-400 z-10 hover:bg-amber-100' : ''}
-                                      ${!isLedgerJumpShiftCell && !hasLog && !hasPendingReq && activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10' : ''}
-                                      ${!isLedgerJumpShiftCell && !hasLog && !hasPendingReq && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') && autoShiftHighlight ? `${autoShiftHighlight.bgClass} hover:brightness-95` : !isLedgerJumpShiftCell && !hasLog && !hasPendingReq && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') ? 'hover:bg-black/5' : ''}
+                                      ${isPendingReqDayHighlight ? (activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10' : 'bg-amber-50/90 hover:bg-amber-100/80') : ''}
+                                      ${!isLedgerJumpShiftCell && !hasLog && !isPendingReqDayHighlight && activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10' : ''}
+                                      ${!isLedgerJumpShiftCell && !hasLog && !isPendingReqDayHighlight && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') && autoShiftHighlight ? `${autoShiftHighlight.bgClass} hover:brightness-95` : !isLedgerJumpShiftCell && !hasLog && !isPendingReqDayHighlight && !(activePopup?.day === day && activePopup?.staffId === staff.id && activePopup?.type === 'shift') ? 'hover:bg-black/5' : ''}
                                     `}
                                     title={tooltipText} 
                                     onClick={(e) => { if(isShiftEditable) { e.stopPropagation(); handleCellClick(e, staff.id, day, 'shift'); } }}
@@ -18439,9 +18457,11 @@ ${messageText}`;
                                         ? 'ring-2 ring-inset ring-blue-500 bg-blue-50 z-10'
                                         : hasBell
                                           ? 'bg-orange-200 hover:bg-orange-300/80'
-                                          : isTaskEditable ? 'hover:bg-black/5' : ''}
+                                          : isPendingReqDayHighlight
+                                            ? 'bg-amber-50/90 hover:bg-amber-100/80'
+                                            : isTaskEditable ? 'hover:bg-black/5' : ''}
                                     `}
-                                    title={taskTooltip}
+                                    title={taskTooltipWithPending}
                                     onClick={(e) => { if(isTaskEditable) { e.stopPropagation(); handleCellClick(e, staff.id, day, 'task'); } }}
                                   >
                                     {appUser.role === 'admin' && reqTaskCode && (

@@ -19,6 +19,7 @@ import {
 import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
 import { computePaperFitMetrics } from '../utils/printExport';
 import { createSafeBackdropProps } from '../utils/modalBackdrop';
+import { applyAnnualBellSwap, cloneMonthDayMap } from '../utils/annualBellSwap';
 
 const MONTHS_1_TO_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
@@ -204,6 +205,7 @@ export default function AnnualSundayBellModal({
 }) {
   const [targetYear, setTargetYear] = useState(initialYear || new Date().getFullYear());
   const [assignments, setAssignments] = useState({});
+  const [baseAssignments, setBaseAssignments] = useState({});
   const [pausedStaffIds, setPausedStaffIds] = useState([]);
   const [swapNotes, setSwapNotes] = useState({});
   const [currentRotationMeta, setCurrentRotationMeta] = useState(null);
@@ -494,6 +496,7 @@ export default function AnnualSundayBellModal({
         if (snap.exists()) {
           const d = snap.data();
           setAssignments(normalizeAssignments(d.assignments || {}));
+          setBaseAssignments(cloneMonthDayMap(d.baseAssignments || {}));
           setPausedStaffIds(Array.isArray(d.pausedStaffIds) ? d.pausedStaffIds : []);
           setSwapNotes(d.swapNotes && typeof d.swapNotes === 'object' ? d.swapNotes : {});
           setCurrentRotationMeta(d.rotationMeta || null);
@@ -502,6 +505,7 @@ export default function AnnualSundayBellModal({
           }
         } else {
           setAssignments({});
+          setBaseAssignments({});
           setPausedStaffIds([]);
           setSwapNotes({});
           setCurrentRotationMeta(null);
@@ -645,6 +649,7 @@ export default function AnnualSundayBellModal({
   // 保存＋対象月の勤務表ベル自動同期
   const persistAndSync = async ({
     nextAssignments,
+    nextBaseAssignments = baseAssignments,
     nextPausedStaffIds = pausedStaffIds,
     nextSwapNotes = swapNotes,
     monthsToSync = [],
@@ -653,7 +658,9 @@ export default function AnnualSundayBellModal({
   }) => {
     if (!isEditable) return;
     const clean = normalizeAssignments(nextAssignments);
+    const cleanBase = cloneMonthDayMap(nextBaseAssignments);
     setAssignments(clean);
+    setBaseAssignments(cleanBase);
     setPausedStaffIds(nextPausedStaffIds);
     setSwapNotes(nextSwapNotes);
     setIsSyncing(true);
@@ -663,6 +670,7 @@ export default function AnnualSundayBellModal({
       const payload = {
         year: targetYear,
         assignments: clean,
+        baseAssignments: cleanBase,
         pausedStaffIds: nextPausedStaffIds,
         swapNotes: nextSwapNotes,
         rotationMeta: nextMeta || null,
@@ -700,6 +708,10 @@ export default function AnnualSundayBellModal({
     const curDays = next[staffId]?.[mKey] || [];
     const exists = curDays.includes(sundayDay);
 
+    const nextBase = cloneMonthDayMap(baseAssignments);
+    const nextNotes = { ...swapNotes };
+    const touchedStaffIds = [staffId];
+
     if (exists) {
       const filtered = curDays.filter((d) => d !== sundayDay);
       if (filtered.length > 0) next[staffId][mKey] = filtered;
@@ -713,6 +725,7 @@ export default function AnnualSundayBellModal({
             const rem = otherArr.filter((d) => d !== sundayDay);
             if (rem.length > 0) next[otherSid][mKey] = rem;
             else delete next[otherSid][mKey];
+            touchedStaffIds.push(otherSid);
           }
         });
       }
@@ -720,8 +733,23 @@ export default function AnnualSundayBellModal({
       next[staffId][mKey] = [...curDays, sundayDay];
     }
 
+    // 手動で直接編集したセルは原本を最新値へ更新し、古い交代表示をクリア
+    touchedStaffIds.forEach((sid) => {
+      const updatedDays = next[sid]?.[mKey] || [];
+      if (!nextBase[sid]) nextBase[sid] = {};
+      nextBase[sid][mKey] = [...updatedDays];
+      if (nextNotes[sid]?.[mKey]) {
+        const mCopy = { ...nextNotes[sid] };
+        delete mCopy[mKey];
+        if (Object.keys(mCopy).length > 0) nextNotes[sid] = mCopy;
+        else delete nextNotes[sid];
+      }
+    });
+
     await persistAndSync({
       nextAssignments: next,
+      nextBaseAssignments: nextBase,
+      nextSwapNotes: nextNotes,
       monthsToSync: [monthNum],
       noticeText: `${targetYear}年${monthNum}月${sundayDay}日の日曜ベルを勤務表へ反映しました`,
     });
@@ -734,88 +762,52 @@ export default function AnnualSundayBellModal({
     if (next[staffId]?.[mKey]) {
       delete next[staffId][mKey];
     }
+    const nextBase = cloneMonthDayMap(baseAssignments);
+    if (!nextBase[staffId]) nextBase[staffId] = {};
+    nextBase[staffId][mKey] = [];
     const nextNotes = { ...swapNotes };
     if (nextNotes[staffId]?.[mKey]) {
       const mCopy = { ...nextNotes[staffId] };
       delete mCopy[mKey];
-      nextNotes[staffId] = mCopy;
+      if (Object.keys(mCopy).length > 0) nextNotes[staffId] = mCopy;
+      else delete nextNotes[staffId];
     }
     setPickerCell(null);
     await persistAndSync({
       nextAssignments: next,
+      nextBaseAssignments: nextBase,
       nextSwapNotes: nextNotes,
       monthsToSync: [monthNum],
       noticeText: `${targetYear}年${monthNum}月の該当セルをクリアし勤務表へ反映しました`,
     });
   };
 
-  // 交代（スワップ）実行
+  // 交代（スワップ）実行（元の割り当てに戻ったセルは「交代」表示を自動解除）
   const handleSwapCells = async (src, dst) => {
-    if (src.staffId === dst.staffId && src.month === dst.month) {
-      setSwapSource(null);
-      return;
-    }
-    const sKey = String(src.month);
-    const dKey = String(dst.month);
-    const next = normalizeAssignments(assignments);
-    const srcDays = [...(next[src.staffId]?.[sKey] || [])];
-    const dstDays = [...(next[dst.staffId]?.[dKey] || [])];
-
-    if (srcDays.length === 0 && dstDays.length === 0) {
-      setSwapSource(null);
-      return;
-    }
-
-    // 同じ月同士なら日付を入れ替え、別月ならそれぞれの月の担当を入れ替える（元の月セルから消して相手先へ移す）
-    if (src.month === dst.month) {
-      if (!next[src.staffId]) next[src.staffId] = {};
-      if (!next[dst.staffId]) next[dst.staffId] = {};
-      if (dstDays.length > 0) next[src.staffId][sKey] = dstDays;
-      else delete next[src.staffId][sKey];
-      if (srcDays.length > 0) next[dst.staffId][dKey] = srcDays;
-      else delete next[dst.staffId][dKey];
-    } else {
-      // 別月間の交代：AのsKey日付をBのsKeyへ、BのdKey日付をAのdKeyへ移す
-      if (next[src.staffId]) delete next[src.staffId][sKey];
-      if (next[dst.staffId]) delete next[dst.staffId][dKey];
-      if (srcDays.length > 0) {
-        if (!next[dst.staffId]) next[dst.staffId] = {};
-        next[dst.staffId][sKey] = [...(next[dst.staffId][sKey] || []), ...srcDays];
-      }
-      if (dstDays.length > 0) {
-        if (!next[src.staffId]) next[src.staffId] = {};
-        next[src.staffId][dKey] = [...(next[src.staffId][dKey] || []), ...dstDays];
-      }
-    }
-
     const srcStaff = eligibleStaffList.find((s) => s.id === src.staffId);
     const dstStaff = eligibleStaffList.find((s) => s.id === dst.staffId);
-    const nextNotes = { ...swapNotes };
-    const recordNote = (sid, mKey, text) => {
-      nextNotes[sid] = { ...(nextNotes[sid] || {}), [mKey]: text };
-    };
-    if (src.month === dst.month) {
-      if (dstDays.length > 0) {
-        recordNote(src.staffId, sKey, `${getShortStaffName(dstStaff?.name)}と交代（元:${srcDays.join(',')}）`);
-      }
-      if (srcDays.length > 0) {
-        recordNote(dst.staffId, dKey, `${getShortStaffName(srcStaff?.name)}と交代（元:${dstDays.join(',') || 'なし'}）`);
-      }
-    } else {
-      if (srcDays.length > 0) {
-        recordNote(dst.staffId, sKey, `${getShortStaffName(srcStaff?.name)}から交代`);
-      }
-      if (dstDays.length > 0) {
-        recordNote(src.staffId, dKey, `${getShortStaffName(dstStaff?.name)}から交代`);
-      }
-    }
-
+    const result = applyAnnualBellSwap({
+      assignments,
+      baseAssignments,
+      swapNotes,
+      src,
+      dst,
+      getStaffName: (sid) => {
+        const st = eligibleStaffList.find((s) => s.id === sid);
+        return getShortStaffName(st?.name);
+      },
+    });
     setSwapSource(null);
+    if (!result.changed) return;
+
     await persistAndSync({
-      nextAssignments: next,
-      nextSwapNotes: nextNotes,
+      nextAssignments: result.nextAssignments,
+      nextBaseAssignments: result.nextBaseAssignments,
+      nextSwapNotes: result.nextSwapNotes,
       monthsToSync: src.month === dst.month ? [src.month] : [src.month, dst.month],
-      noticeText: `${getShortStaffName(srcStaff?.name)} ⇔ ${getShortStaffName(dstStaff?.name)} の待機番を交代し勤務表へ反映しました`,
+      noticeText: result.revertedAll
+        ? `${getShortStaffName(srcStaff?.name)} ⇔ ${getShortStaffName(dstStaff?.name)} の交代を元に戻し勤務表へ反映しました`
+        : `${getShortStaffName(srcStaff?.name)} ⇔ ${getShortStaffName(dstStaff?.name)} の待機番を交代し勤務表へ反映しました`,
     });
   };
 
@@ -862,6 +854,7 @@ export default function AnnualSundayBellModal({
     setPickerCell(null);
     await persistAndSync({
       nextAssignments,
+      nextBaseAssignments: nextAssignments,
       nextSwapNotes: {},
       monthsToSync: MONTHS_1_TO_12,
       rotationMeta: {
@@ -920,6 +913,7 @@ export default function AnnualSundayBellModal({
     }
     await persistAndSync({
       nextAssignments: {},
+      nextBaseAssignments: {},
       nextSwapNotes: {},
       monthsToSync: MONTHS_1_TO_12,
       noticeText: `${targetYear}年の年間待機番と日曜ベルをクリアしました`,
