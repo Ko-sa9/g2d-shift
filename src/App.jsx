@@ -67,6 +67,12 @@ import {
   hasRoomForCool3UnderWeeklyCap,
   smoothExcessWeeklyCool3,
 } from './utils/weeklyCool3Balance';
+import {
+  resolveRoleLegendDescription,
+  buildFacilityShiftLegendGroups,
+  buildRoleLegendItems,
+  buildColorLegendItems,
+} from './utils/scheduleLegend';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
@@ -2726,6 +2732,9 @@ export default function WorkScheduleApp() {
   const [printTeamFilter, setPrintTeamFilter] = useState('all');
   const [printShowJobTitle, setPrintShowJobTitle] = useState(false);
   const [printShowMarks, setPrintShowMarks] = useState(false);
+  const [printShowLegend, setPrintShowLegend] = useState(true);
+  const [printShowPersonalSummary, setPrintShowPersonalSummary] = useState(true);
+  const [showOverallLegendColumn, setShowOverallLegendColumn] = useState(false);
   const [printHighlightSelf, setPrintHighlightSelf] = useState(false);
   const [printHighlightSelfColor, setPrintHighlightSelfColor] = useState('blue');
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
@@ -6032,6 +6041,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       cleanShift.sundayFurikyuEarnDays = cleanShift.allowSunday
         ? roundHalf(Math.max(0, Math.min(1, Number(cleanShift.sundayFurikyuEarnDays) || 0)))
         : 0;
+      delete cleanShift.legendDescription;
     } else {
       const normalizedTargets = getRoleFacilityTargets(cleanShift, categoryDefs);
       if (Object.keys(normalizedTargets).length > 0) {
@@ -6039,6 +6049,10 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
       } else {
         delete cleanShift.facilityTargets;
       }
+      cleanShift.legendDescription =
+        typeof cleanShift.legendDescription === 'string'
+          ? cleanShift.legendDescription.trim()
+          : resolveRoleLegendDescription(cleanShift);
       delete cleanShift.shiftSlot;
       delete cleanShift.offSubType;
       delete cleanShift.isWorkRequest;
@@ -12220,6 +12234,25 @@ ${messageText}`;
     return flat;
   }, [adminRightCountGroups]);
 
+  const scheduleLegendData = useMemo(() => {
+    const facilityGroups = buildFacilityShiftLegendGroups({
+      shiftDefs,
+      categoryDefs,
+      resolveCategoryKind,
+      getEffectiveShiftType,
+    });
+    const roleItems = buildRoleLegendItems({
+      shiftDefs,
+      categoryDefs,
+      getEffectiveShiftType,
+    });
+    const colorItems = buildColorLegendItems({
+      categoryDefs,
+      resolveLightBgFromCategory: resolveLightBgFromShiftOrCategory,
+    });
+    return { facilityGroups, roleItems, colorItems };
+  }, [shiftDefs, categoryDefs]);
+
   // #4: 各職員のシフトコード別取得回数集計（日曜除外）＋ 3クール合計 ＋ 施設別合計
   const staffShiftCodeCounts = useMemo(() => {
     const result = {};
@@ -13441,6 +13474,8 @@ ${messageText}`;
     printTeamFilter,
     printShowJobTitle,
     printShowMarks,
+    printShowLegend,
+    printShowPersonalSummary,
     printOrientation,
     adminCountDisplayMode,
     adminRightFlatShifts.length,
@@ -15160,11 +15195,110 @@ ${messageText}`;
     }
   };
 
+  const renderScheduleLegendContent = ({ compact = false, showHopeMark = false } = {}) => {
+    const { facilityGroups, roleItems, colorItems } = scheduleLegendData;
+    const sectionTitleCls = compact
+      ? 'text-[8.5px] font-extrabold text-gray-700 border-b border-gray-300 pb-0.5 mb-1 tracking-wide'
+      : 'text-[10px] font-extrabold text-gray-700 border-b border-gray-300 pb-0.5 mb-1 tracking-wide';
+    const bodyTextCls = compact ? 'text-[8.5px] leading-[1.35]' : 'text-[10px] leading-[1.45]';
+    const gapCls = compact ? 'space-y-2.5' : 'space-y-3';
+
+    return (
+      <div className={`${gapCls} text-gray-800 select-none ${bodyTextCls}`}>
+        {/* 1. 各施設ごとのシフト表示・勤務時間 */}
+        {facilityGroups.length > 0 && (
+          <div>
+            <div className={sectionTitleCls}>勤務時間</div>
+            <div className={compact ? 'space-y-1.5' : 'space-y-2'}>
+              {facilityGroups.map((grp) => (
+                <div key={grp.id}>
+                  <div className={`font-extrabold text-gray-900 ${compact ? 'text-[8.5px]' : 'text-[10.5px]'}`}>
+                    {grp.label}
+                  </div>
+                  <div className="pl-2 space-y-[1px]">
+                    {grp.items.map((item) => (
+                      <div key={item.code} className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+                        <span className={`font-bold ${item.textClass}`}>{item.label}</span>
+                        {item.timeText ? (
+                          <span className="tabular-nums text-gray-700 font-medium">{item.timeText}</span>
+                        ) : (
+                          <span className="text-gray-400">-</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 2. 役割 */}
+        {roleItems.length > 0 && (
+          <div>
+            <div className={sectionTitleCls}>役割</div>
+            <div className="space-y-[1.5px]">
+              {roleItems.map((role) => (
+                <div key={role.code} className="flex items-baseline gap-1 whitespace-nowrap">
+                  <span className={`font-bold min-w-[14px] ${role.textClass}`}>{role.label}</span>
+                  <span className="text-gray-500">：</span>
+                  <span className="text-gray-800">{role.description}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 3. 色付け */}
+        <div>
+          <div className={sectionTitleCls}>色付け</div>
+          <div className="space-y-1">
+            {colorItems.map((c) => (
+              <div key={c.id} className="flex items-center gap-1.5 whitespace-nowrap">
+                <span
+                  className={`inline-block shrink-0 border border-gray-500 ${
+                    compact ? 'w-4 h-2.5' : 'w-5 h-3'
+                  } ${c.bgClass}`}
+                  aria-hidden="true"
+                />
+                <span className="text-gray-800">{c.label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 4. 班担当者編集バッジ（＋必要時は個人希望マーク） */}
+        <div>
+          <div className={sectionTitleCls}>担当編集バッジ</div>
+          <div className="space-y-1">
+            {[
+              { key: 'echo', label: 'エコー班担当編集' },
+              { key: 'ope', label: 'オペ班担当編集' },
+              { key: 'hhd', label: 'HHD班担当編集' },
+            ].map((b) => (
+              <div key={b.key} className="flex items-center gap-1.5 whitespace-nowrap">
+                {renderAdminLockBadge(b.key, { size: compact ? 'print' : 'xs' })}
+                <span className="text-gray-800">{b.label}</span>
+              </div>
+            ))}
+            {showHopeMark && (
+              <div className="flex items-center gap-1.5 whitespace-nowrap pt-0.5 border-t border-dashed border-gray-200">
+                <span className="inline-block w-2 h-2 rounded-full bg-pink-500 shrink-0 ml-[1px]" aria-hidden="true" />
+                <span className="text-pink-700 font-medium">個人希望マーク</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const renderPrintScheduleSheet = () => {
     const printTeamObj = TEAMS.find(t => t.id === printTeamFilter);
     const isAdminPrint = appUser?.role === 'admin';
     const effectivePrintShowMarks = isAdminPrint && printShowMarks;
-    const showPrintPersonalSummary = isAdminPrint && printOrientation === 'landscape' && adminRightFlatShifts.length > 0;
+    const showPrintPersonalSummary =
+      isAdminPrint && printOrientation === 'landscape' && printShowPersonalSummary && adminRightFlatShifts.length > 0;
     const enableSelfRowHighlight = isStaffPrintSelfHighlightActive();
     const selfRowHighlightHex = resolveStaffPrintSelfHighlightColorHex();
     return (
@@ -15177,14 +15311,16 @@ ${messageText}`;
             <span className="text-[10px] text-gray-600 font-medium">対象 {printStaffList.length}名</span>
             {showPrintPersonalSummary && (
               <span className="text-[9px] text-indigo-700 font-bold bg-indigo-50 px-1.5 py-0.2 rounded border border-indigo-200">
-                個人集計（{adminCountDisplayMode === 'slot' ? 'シフト表示別' : '施設別'}）付き
+                個人集計（{adminCountDisplayMode === 'slot' ? 'シフト表示別' : '施設別'}・残業含む）付き
               </span>
             )}
           </div>
-          <div className="text-[9px] text-gray-500 whitespace-nowrap">
-            背景色：リーダー（施設色）・ME室(灰)・HHD(黄)・緊急待機番(橙) ／ マーク：班固定(緑)
-            {effectivePrintShowMarks ? '・個人希望(桃)' : ''}
-          </div>
+          {!printShowLegend && (
+            <div className="text-[9px] text-gray-500 whitespace-nowrap">
+              背景色：リーダー（施設色）・ME室(灰)・HHD(黄)・緊急待機番(橙) ／ マーク：班固定(緑)
+              {effectivePrintShowMarks ? '・個人希望(桃)' : ''}
+            </div>
+          )}
         </div>
         <table className="print-schedule-grid-table bg-white text-gray-800">
           <thead>
@@ -15218,6 +15354,14 @@ ${messageText}`;
                   </th>
                 );
               })}
+              {printShowLegend && (
+                <th
+                  rowSpan={showPrintPersonalSummary ? 2 : 1}
+                  className="w-[148px] min-w-[148px] px-1.5 py-1 text-center border border-gray-400 bg-gray-100 text-[10px] font-bold whitespace-nowrap"
+                >
+                  {'説\u3000明'}
+                </th>
+              )}
               {showPrintPersonalSummary && (
                 <>
                   <th
@@ -15225,6 +15369,12 @@ ${messageText}`;
                     className="w-[10px] min-w-[10px] bg-gray-100 border border-gray-400 p-0"
                     aria-hidden="true"
                   />
+                  <th
+                    rowSpan={2}
+                    className="w-[30px] min-w-[30px] px-0.5 py-0.5 text-center border border-gray-400 bg-red-50 text-red-800 text-[9px] font-bold whitespace-nowrap"
+                  >
+                    残業
+                  </th>
                   {adminRightCountGroups.map(grp => (
                     <th
                       key={grp.id}
@@ -15257,8 +15407,9 @@ ${messageText}`;
             )}
           </thead>
           <tbody>
-            {printStaffList.map(staff => {
+            {printStaffList.map((staff, staffIdx) => {
               const isSelfRow = Boolean(enableSelfRowHighlight && String(staff.id) === String(appUser?.id));
+              const printOvertime = staffOvertimeStats[staff.id] || 0;
               return (
               <tr
                 key={staff.id}
@@ -15313,7 +15464,7 @@ ${messageText}`;
                   const cellBaseBg = isSun ? 'bg-red-50' : '';
                   const isLastDay = dayIdx === daysArray.length - 1;
                   const selfRowFrameClass = isSelfRow
-                    ? `print-self-highlight-cell${isLastDay && !showPrintPersonalSummary ? ' print-self-highlight-right' : ''}`
+                    ? `print-self-highlight-cell${isLastDay ? ' print-self-highlight-right' : ''}`
                     : '';
                   const shiftBg = autoShiftHighlight ? autoShiftHighlight.bgClass : '';
                   const taskBg = hasBell ? 'bg-orange-200' : '';
@@ -15367,9 +15518,24 @@ ${messageText}`;
                     </td>
                   );
                 })}
+                {printShowLegend && staffIdx === 0 && (
+                  <td
+                    rowSpan={printStaffList.length}
+                    className="w-[148px] min-w-[148px] px-2 py-1.5 border border-gray-400 bg-white align-top text-left"
+                  >
+                    {renderScheduleLegendContent({ compact: true, showHopeMark: effectivePrintShowMarks })}
+                  </td>
+                )}
                 {showPrintPersonalSummary && (
                   <>
                     <td className="w-[10px] min-w-[10px] bg-gray-100 border border-gray-400 p-0" aria-hidden="true" />
+                    <td
+                      className={`w-[30px] min-w-[30px] px-0.5 py-0.5 border border-gray-400 text-center text-[10px] font-bold ${
+                        printOvertime > 60 ? 'bg-red-100 text-red-600' : 'bg-red-50/40 text-gray-700'
+                      }`}
+                    >
+                      {printOvertime > 0 ? printOvertime : <span className="text-gray-300 font-normal">-</span>}
+                    </td>
                     {adminRightFlatShifts.map(item => {
                       const cnt = staffShiftCodeCounts[staff.id]?.[item.shift.code] || 0;
                       if (item.shift.isCool3Total) {
@@ -17744,21 +17910,41 @@ ${messageText}`;
                       })}
                       <th
                         rowSpan={appUser.role === 'admin' && adminRightFlatShifts.length > 0 ? 3 : 1}
-                        className="bg-red-50 border-t border-b border-r px-1.5 py-1 min-w-[48px] text-center text-xs font-bold text-red-800"
+                        className={`bg-slate-50 border-t border-b border-r text-center text-xs font-bold text-slate-700 align-middle transition-all ${
+                          showOverallLegendColumn ? 'min-w-[172px] w-[172px] px-2 py-1' : 'min-w-[30px] w-[30px] px-0.5 py-1'
+                        }`}
                       >
-                        残業
+                        <button
+                          type="button"
+                          onClick={() => setShowOverallLegendColumn((prev) => !prev)}
+                          title={showOverallLegendColumn ? '説明（凡例）を折り畳む' : '説明（凡例）を開く'}
+                          className="w-full h-full inline-flex items-center justify-center gap-1 hover:text-indigo-700 transition"
+                        >
+                          {showOverallLegendColumn ? (
+                            <>
+                              <ChevronLeft size={13} className="shrink-0" />
+                              <span>{'説\u3000明'}</span>
+                            </>
+                          ) : (
+                            <span className="inline-flex flex-col items-center leading-tight text-[10px]">
+                              <ChevronRight size={12} className="shrink-0 mb-0.5" />
+                              <span>説</span>
+                              <span>明</span>
+                            </span>
+                          )}
+                        </button>
                       </th>
                       {appUser.role === 'admin' && adminRightFlatShifts.length > 0 && (
                         <>
-                          {/* 残業セルと個人集計表の間の隙間セル（個人集計の1セル分: w-7 min-w-[28px]） */}
+                          {/* 説明列と個人集計表の間の隙間セル（個人集計の1セル分: w-7 min-w-[28px]） */}
                           <th
                             rowSpan={3}
                             className="w-7 min-w-[28px] bg-gray-100 border-0 p-0"
                             aria-hidden="true"
                           />
-                          {/* 1段目: 個人集計の切替ボタン（開始位置＝坂田/3クールの上に左寄せ固定） */}
+                          {/* 1段目: 個人集計の切替ボタン（残業列＋各集計列をまとめてカバー） */}
                           <th
-                            colSpan={adminRightFlatShifts.length}
+                            colSpan={1 + adminRightFlatShifts.length}
                             className="bg-slate-100 border-t border-b border-r border-l border-l-gray-300 px-2 py-1 text-left align-middle"
                           >
                             <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -17794,15 +17980,19 @@ ${messageText}`;
                     </tr>
                     {appUser.role === 'admin' && adminRightFlatShifts.length > 0 && (
                       <>
-                        {/* 2段目: 施設名 / クール区分名 */}
+                        {/* 2段目: 最左端に「残業」＋ 施設名 / クール区分名 */}
                         <tr>
-                          {adminRightCountGroups.map((grp, gIdx) => (
+                          <th
+                            rowSpan={2}
+                            className="bg-red-50 border-b border-r border-l border-l-gray-300 px-1.5 py-1 min-w-[44px] text-center text-[11px] font-bold text-red-800 whitespace-nowrap"
+                          >
+                            残業
+                          </th>
+                          {adminRightCountGroups.map((grp) => (
                             <th
                               key={grp.id}
                               colSpan={grp.shifts.length}
-                              className={`border-b border-r px-1.5 py-0.5 text-center text-[11px] font-bold whitespace-nowrap ${
-                                gIdx === 0 ? 'border-l border-l-gray-300' : 'border-l-2 border-l-gray-300'
-                              } ${grp.headerColor}`}
+                              className={`border-b border-r border-l-2 border-l-gray-300 px-1.5 py-0.5 text-center text-[11px] font-bold whitespace-nowrap ${grp.headerColor}`}
                             >
                               {grp.label}
                             </th>
@@ -17823,11 +18013,9 @@ ${messageText}`;
                                   ? `${item.shift.facilityHeaderColor || 'bg-slate-100 text-slate-800'} border-l border-l-gray-300`
                                   : 'bg-gray-50'
                               } ${
-                                idx === 0
-                                  ? 'border-l border-l-gray-300'
-                                  : item.isFirstInGroup
-                                    ? 'border-l-2 border-l-gray-300'
-                                    : ''
+                                idx === 0 || item.isFirstInGroup
+                                  ? 'border-l-2 border-l-gray-300'
+                                  : ''
                               }`}
                             >
                               <span className={item.shift.isFacilityTotal ? '' : item.shift.text || 'text-gray-700'}>
@@ -17840,7 +18028,7 @@ ${messageText}`;
                     )}
                   </thead>
                   <tbody className="bg-white">
-                    {displayStaffList.map((staff) => {
+                    {displayStaffList.map((staff, staffIdx) => {
                       const overtime = staffOvertimeStats[staff.id] || 0;
                       const carry = isMasterAdmin ? prevMonthCarryOver.byStaff[staff.id] : null;
                       const maxStreakLimit = Number(adminSettings.maxConsecutiveWorkDays) || 5;
@@ -18250,15 +18438,42 @@ ${messageText}`;
                               </td>
                             );
                           })}
-                          <td className={`border-b border-r text-center px-1 py-0.5 font-bold text-xs ${overtime > 60 ? 'bg-red-100 text-red-600' : 'bg-gray-50 text-gray-600'}`}>
-                            <div className="flex flex-col items-center justify-center h-full"><span>{overtime > 0 ? overtime : '-'}</span>{overtime > 60 && <AlertTriangle size={11} className="text-red-500 mt-0.5" />}</div>
-                          </td>
+                          {staffIdx === 0 && (
+                            <td
+                              rowSpan={displayStaffList.length}
+                              className={`border-b border-r align-top ${
+                                showOverallLegendColumn
+                                  ? 'bg-white px-2.5 py-2 min-w-[172px] w-[172px]'
+                                  : 'bg-slate-50/70 hover:bg-slate-100 cursor-pointer min-w-[30px] w-[30px] p-0 text-center'
+                              }`}
+                              onClick={!showOverallLegendColumn ? () => setShowOverallLegendColumn(true) : undefined}
+                              title={!showOverallLegendColumn ? 'クリックして説明（凡例）を開く' : undefined}
+                            >
+                              {showOverallLegendColumn ? (
+                                renderScheduleLegendContent({ compact: false, showHopeMark: appUser.role === 'admin' })
+                              ) : (
+                                <div className="pt-3 text-[10px] font-bold text-slate-400 [writing-mode:vertical-rl] mx-auto select-none">
+                                  凡例を開く
+                                </div>
+                              )}
+                            </td>
+                          )}
                           {appUser.role === 'admin' && adminRightFlatShifts.length > 0 && (
                             <>
                               <td
                                 className="w-7 min-w-[28px] bg-gray-100 border-0 p-0"
                                 aria-hidden="true"
                               />
+                              <td
+                                className={`border-b border-r border-l border-l-gray-300 text-center px-1 py-0.5 font-bold text-xs min-w-[44px] ${
+                                  overtime > 60 ? 'bg-red-100 text-red-600' : 'bg-red-50/30 text-gray-600'
+                                }`}
+                              >
+                                <div className="flex flex-col items-center justify-center h-full">
+                                  <span>{overtime > 0 ? overtime : '-'}</span>
+                                  {overtime > 60 && <AlertTriangle size={11} className="text-red-500 mt-0.5" />}
+                                </div>
+                              </td>
                               {adminRightFlatShifts.map((item, idx) => {
                                 const cnt = staffShiftCodeCounts[staff.id]?.[item.shift.code] || 0;
                                 if (item.shift.isCool3Total) {
@@ -18277,11 +18492,9 @@ ${messageText}`;
                                             ? 'bg-amber-100 text-amber-800'
                                             : 'bg-purple-50/70 text-purple-900'
                                       } ${
-                                        idx === 0
-                                          ? 'border-l border-l-gray-300'
-                                          : item.isFirstInGroup
-                                            ? 'border-l-2 border-l-gray-300'
-                                            : 'border-l border-l-purple-200'
+                                        idx === 0 || item.isFirstInGroup
+                                          ? 'border-l-2 border-l-gray-300'
+                                          : 'border-l border-l-purple-200'
                                       }`}
                                     >
                                       {cnt > 0 ? cnt : <span className="text-gray-400 font-normal">0</span>}
@@ -18296,11 +18509,9 @@ ${messageText}`;
                                       className={`border-b border-r text-center px-1 py-0.5 text-xs font-extrabold w-7 min-w-[28px] ${
                                         item.shift.facilityHeaderColor || 'bg-slate-50 text-slate-800'
                                       } ${
-                                        idx === 0
-                                          ? 'border-l border-l-gray-300'
-                                          : item.isFirstInGroup
-                                            ? 'border-l-2 border-l-gray-300'
-                                            : 'border-l border-l-gray-300'
+                                        idx === 0 || item.isFirstInGroup
+                                          ? 'border-l-2 border-l-gray-300'
+                                          : 'border-l border-l-gray-300'
                                       }`}
                                     >
                                       {cnt > 0 ? cnt : <span className="opacity-40 font-normal">0</span>}
@@ -18312,11 +18523,9 @@ ${messageText}`;
                                     key={`${item.groupId}_${item.shift.code}`}
                                     title={`${staff.name} — ${item.groupLabel} [${item.shift.label}]: ${cnt}回`}
                                     className={`border-b border-r text-center px-1 py-0.5 text-xs font-bold w-7 min-w-[28px] bg-white group-hover:bg-gray-50 ${
-                                      idx === 0
-                                        ? 'border-l border-l-gray-300'
-                                        : item.isFirstInGroup
-                                          ? 'border-l-2 border-l-gray-300'
-                                          : ''
+                                      idx === 0 || item.isFirstInGroup
+                                        ? 'border-l-2 border-l-gray-300'
+                                        : ''
                                     }`}
                                   >
                                     {cnt > 0 ? (
@@ -18347,7 +18556,7 @@ ${messageText}`;
                           </td>
                           <td colSpan={daysInMonth + 1} className="bg-gray-100 border-b border-r"></td>
                           {adminRightFlatShifts.length > 0 && (
-                            <td colSpan={1 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
+                            <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                           )}
                         </tr>
                         <tr>
@@ -18355,7 +18564,7 @@ ${messageText}`;
                           {daysArray.map(day => <td key={day} className="border-r border-b text-center text-xs font-bold bg-gray-50">{dailyStats[day].total}</td>)}
                           <td className="bg-gray-50 border-b border-r"></td>
                           {adminRightFlatShifts.length > 0 && (
-                            <td colSpan={1 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
+                            <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                           )}
                         </tr>
                         <tr>
@@ -18372,7 +18581,7 @@ ${messageText}`;
                           })}
                           <td className="bg-gray-50 border-b border-r"></td>
                           {adminRightFlatShifts.length > 0 && (
-                            <td colSpan={1 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
+                            <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                           )}
                         </tr>
                         {dynamicSummaryGroups.map(group => (
@@ -18417,7 +18626,7 @@ ${messageText}`;
                                 })}
                                 <td className="bg-gray-50 border-b border-r"></td>
                                 {adminRightFlatShifts.length > 0 && (
-                                  <td colSpan={1 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
+                                  <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                                 )}
                               </tr>
                             )}
@@ -18435,7 +18644,7 @@ ${messageText}`;
                                   })}
                                   <td className="bg-gray-50 border-b border-r"></td>
                                   {adminRightFlatShifts.length > 0 && (
-                                    <td colSpan={1 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
+                                    <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                                   )}
                                 </tr>
                               );
@@ -18464,7 +18673,7 @@ ${messageText}`;
                               })}
                               <td className="bg-gray-50 border-b border-r"></td>
                               {adminRightFlatShifts.length > 0 && (
-                                <td colSpan={1 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
+                                <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                               )}
                             </tr>
                             {roleTaskDefs.map(taskDef => {
@@ -18515,7 +18724,7 @@ ${messageText}`;
                                   })}
                                   <td className="bg-gray-50 border-b border-r"></td>
                                   {adminRightFlatShifts.length > 0 && (
-                                    <td colSpan={1 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
+                                    <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                                   )}
                                 </tr>
                               );
@@ -21189,6 +21398,10 @@ ${messageText}`;
                               {editEffType === 'task' && (() => {
                                 const editTargetInfo = getRoleTotalTargetInfo(editingShift, categoryDefs);
                                 const curMap = getRoleFacilityTargets(editingShift, categoryDefs);
+                                const curLegendDesc =
+                                  editingShift.legendDescription !== undefined
+                                    ? editingShift.legendDescription
+                                    : resolveRoleLegendDescription(editingShift);
                                 const facilityRows = [];
                                 Object.values(categoryDefs)
                                   .filter(cat => resolveCategoryKind(cat) === 'facility')
@@ -21211,7 +21424,28 @@ ${messageText}`;
                                     }
                                   });
                                 return (
-                                  <div className="p-3 rounded-lg border border-teal-200 bg-teal-50/40 space-y-2.5">
+                                  <div className="space-y-3">
+                                    <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1.5">
+                                      <label className="block text-xs font-bold text-slate-700">
+                                        凡例用の説明（全体表・印刷の「説明」列に表示）
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={curLegendDesc}
+                                        onChange={(e) =>
+                                          setEditingShift({
+                                            ...editingShift,
+                                            legendDescription: e.target.value,
+                                          })
+                                        }
+                                        placeholder="例: 1クール待機 / 機械番（空欄にすると凡例に非表示）"
+                                        className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                                      />
+                                      <p className="text-[10px] text-slate-500">
+                                        ※空欄で保存すると「説明」欄に表示されません（集計やAI自動生成には影響しません）。
+                                      </p>
+                                    </div>
+                                    <div className="p-3 rounded-lg border border-teal-200 bg-teal-50/40 space-y-2.5">
                                     <div className="flex items-center justify-between gap-2">
                                       <label className="text-xs font-bold text-teal-900">
                                         必要施設・必要数設定（役割）
@@ -21276,6 +21510,7 @@ ${messageText}`;
                                     <p className="text-[10px] text-teal-800 leading-snug">
                                       ※チェックを入れて必要数を保存すると、全体表の「施設別」各施設スコア左側に役割が表示され、必要数達成でチェックマークが付きます。月別勤務表の下部集計にも全施設合計が表示されます。
                                     </p>
+                                    </div>
                                   </div>
                                 );
                               })()}
@@ -25265,6 +25500,16 @@ ${messageText}`;
                     </label>
                   )}
 
+                  <label className="inline-flex items-center gap-1 cursor-pointer text-gray-700 font-bold">
+                    <input
+                      type="checkbox"
+                      checked={printShowLegend}
+                      onChange={e => setPrintShowLegend(e.target.checked)}
+                      className="rounded text-blue-600"
+                    />
+                    説明（凡例）を表示
+                  </label>
+
                   <label className="inline-flex items-center gap-1 cursor-pointer text-gray-700">
                     <input
                       type="checkbox"
@@ -25279,25 +25524,39 @@ ${messageText}`;
 
                   {appUser?.role === 'admin' && printOrientation === 'landscape' && (
                     <div className="flex items-center gap-1.5 bg-indigo-50 px-2 py-1 rounded border border-indigo-200">
-                      <span className="font-bold text-indigo-800 text-[11px]">横印刷・個人集計:</span>
+                      <label className="inline-flex items-center gap-1 cursor-pointer font-bold text-indigo-800 text-[11px] select-none">
+                        <input
+                          type="checkbox"
+                          checked={printShowPersonalSummary}
+                          onChange={(e) => setPrintShowPersonalSummary(e.target.checked)}
+                          className="rounded text-indigo-600"
+                        />
+                        <span>横印刷・個人集計（残業含む）:</span>
+                      </label>
                       <button
                         type="button"
+                        disabled={!printShowPersonalSummary}
                         onClick={() => setAdminCountDisplayMode('slot')}
                         className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
-                          adminCountDisplayMode === 'slot'
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100'
+                          !printShowPersonalSummary
+                            ? 'bg-white/60 text-indigo-300 border border-indigo-100 cursor-not-allowed'
+                            : adminCountDisplayMode === 'slot'
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100'
                         }`}
                       >
                         シフト表示別
                       </button>
                       <button
                         type="button"
+                        disabled={!printShowPersonalSummary}
                         onClick={() => setAdminCountDisplayMode('facility')}
                         className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
-                          adminCountDisplayMode === 'facility'
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100'
+                          !printShowPersonalSummary
+                            ? 'bg-white/60 text-indigo-300 border border-indigo-100 cursor-not-allowed'
+                            : adminCountDisplayMode === 'facility'
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-100'
                         }`}
                       >
                         施設別
@@ -25313,7 +25572,7 @@ ${messageText}`;
                       {printPaperMetrics.label} {printOrientation === 'landscape' ? '横' : '縦'}（{printPaperMetrics.widthMm}×{printPaperMetrics.heightMm}mm）
                     </span>
                     <span className="bg-white/90 px-2 py-0.5 rounded border border-gray-300">
-                      対象: 職員 {printStaffList.length}名分（希望マーク:{printShowMarks ? '表示' : '非表示'}{printOrientation === 'landscape' ? ` ／ 個人集計[${adminCountDisplayMode === 'slot' ? 'シフト表示別' : '施設別'}]を表示` : ''}）
+                      対象: 職員 {printStaffList.length}名分（説明:{printShowLegend ? '表示' : '非表示'}{appUser?.role === 'admin' ? ` ／ 希望マーク:${printShowMarks ? '表示' : '非表示'}` : ''}{appUser?.role === 'admin' && printOrientation === 'landscape' ? ` ／ 個人集計:${printShowPersonalSummary ? `[${adminCountDisplayMode === 'slot' ? 'シフト表示別' : '施設別'}・残業含む]` : '非表示'}` : ''}）
                     </span>
                     {overflowsPaper && (
                       <span className="bg-rose-100 text-rose-700 border border-rose-300 px-2 py-0.5 rounded font-bold">
