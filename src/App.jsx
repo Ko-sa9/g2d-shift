@@ -2738,7 +2738,10 @@ export default function WorkScheduleApp() {
   const [printHighlightSelf, setPrintHighlightSelf] = useState(false);
   const [printHighlightSelfColor, setPrintHighlightSelfColor] = useState('blue');
   const [printMeasuredSize, setPrintMeasuredSize] = useState({ width: 1100, height: 600 });
+  const [printLegendOverflowPx, setPrintLegendOverflowPx] = useState(0);
   const printSheetMeasureRef = useRef(null);
+  const printLegendCellRef = useRef(null);
+  const printLegendInnerRef = useRef(null);
   const [isExportingPrintImage, setIsExportingPrintImage] = useState(false);
   const [showPersonalPrintModal, setShowPersonalPrintModal] = useState(false);
   const personalPrintMeasureRef = useRef(null);
@@ -13465,6 +13468,14 @@ ${messageText}`;
 
   useLayoutEffect(() => {
     if (!showPrintModal || !printSheetMeasureRef.current) return;
+    if (printShowLegend && printLegendCellRef.current && printLegendInnerRef.current) {
+      const cellH = printLegendCellRef.current.clientHeight;
+      const innerH = printLegendInnerRef.current.scrollHeight;
+      const overflow = cellH > 0 ? Math.max(0, Math.ceil(innerH - cellH)) : 0;
+      setPrintLegendOverflowPx(prev => (prev === overflow ? prev : overflow));
+    } else {
+      setPrintLegendOverflowPx(prev => (prev === 0 ? prev : 0));
+    }
     const el = printSheetMeasureRef.current;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
@@ -13478,6 +13489,7 @@ ${messageText}`;
     printShowMarks,
     printShowLegend,
     printShowPersonalSummary,
+    printLegendOverflowPx,
     printOrientation,
     adminCountDisplayMode,
     adminRightFlatShifts.length,
@@ -15314,7 +15326,7 @@ ${messageText}`;
     );
   };
 
-  const renderPrintScheduleSheet = () => {
+  const renderPrintScheduleSheet = ({ attachMeasureRefs = false } = {}) => {
     const printTeamObj = TEAMS.find(t => t.id === printTeamFilter);
     const isAdminPrint = appUser?.role === 'admin';
     const effectivePrintShowMarks = isAdminPrint && printShowMarks;
@@ -15541,10 +15553,20 @@ ${messageText}`;
                 })}
                 {printShowLegend && staffIdx === 0 && (
                   <td
+                    ref={attachMeasureRefs ? printLegendCellRef : undefined}
                     rowSpan={printStaffList.length}
-                    className="w-[166px] min-w-[166px] px-2 py-1.5 border border-gray-400 bg-white align-top text-left"
+                    className="relative w-[166px] min-w-[166px] p-0 border border-gray-400 bg-white align-top text-left overflow-visible"
                   >
-                    {renderScheduleLegendContent({ compact: true, showHopeMark: effectivePrintShowMarks })}
+                    <div
+                      ref={attachMeasureRefs ? printLegendInnerRef : undefined}
+                      className={
+                        printLegendOverflowPx > 0
+                          ? 'absolute top-0 -left-[2px] -right-[2px] px-2 py-1.5 bg-white border-l-2 border-r-2 border-b-2 border-[#4b5563] z-10'
+                          : 'absolute top-0 left-0 right-0 px-2 py-1.5 bg-white'
+                      }
+                    >
+                      {renderScheduleLegendContent({ compact: true, showHopeMark: effectivePrintShowMarks })}
+                    </div>
                   </td>
                 )}
                 {showPrintPersonalSummary && (
@@ -15611,6 +15633,9 @@ ${messageText}`;
             })}
           </tbody>
         </table>
+        {printShowLegend && printLegendOverflowPx > 0 && (
+          <div style={{ height: `${printLegendOverflowPx + 2}px` }} aria-hidden="true" />
+        )}
       </div>
     );
   };
@@ -18055,6 +18080,20 @@ ${messageText}`;
                     )}
                   </thead>
                   <tbody className="bg-white">
+                    {(() => {
+                      const adminSummaryRowCount =
+                        appUser.role === 'admin'
+                          ? 3 +
+                            dynamicSummaryGroups.reduce(
+                              (sum, g) => sum + (g.totalLabel ? 1 : 0) + (g.items?.length || 0),
+                              0
+                            ) +
+                            (roleTaskDefs.length > 0 ? 1 + roleTaskDefs.length : 0)
+                          : 0;
+                      const hasLegendRowSpanFromStaff = displayStaffList.length > 0;
+                      const overallLegendRowSpan = displayStaffList.length + adminSummaryRowCount;
+                      return (
+                        <>
                     {displayStaffList.map((staff, staffIdx) => {
                       const overtime = staffOvertimeStats[staff.id] || 0;
                       const carry = isMasterAdmin ? prevMonthCarryOver.byStaff[staff.id] : null;
@@ -18481,17 +18520,19 @@ ${messageText}`;
                           })}
                           {staffIdx === 0 && (
                             <td
-                              rowSpan={displayStaffList.length}
-                              className={`border-b border-r align-top ${
+                              rowSpan={overallLegendRowSpan}
+                              className={`relative border-b border-r align-top p-0 ${
                                 showOverallLegendColumn
-                                  ? 'bg-white px-2.5 py-2 min-w-[198px] w-[198px]'
-                                  : 'bg-slate-50/70 hover:bg-slate-100 cursor-pointer min-w-[30px] w-[30px] p-0 text-center'
+                                  ? 'bg-white min-w-[198px] w-[198px]'
+                                  : 'bg-slate-50/70 hover:bg-slate-100 cursor-pointer min-w-[30px] w-[30px] text-center'
                               }`}
                               onClick={!showOverallLegendColumn ? () => setShowOverallLegendColumn(true) : undefined}
                               title={!showOverallLegendColumn ? 'クリックして説明（凡例）を開く' : undefined}
                             >
                               {showOverallLegendColumn ? (
-                                renderScheduleLegendContent({ compact: false, showHopeMark: appUser.role === 'admin' })
+                                <div className="absolute inset-0 overflow-y-auto px-2.5 py-2">
+                                  {renderScheduleLegendContent({ compact: false, showHopeMark: appUser.role === 'admin' })}
+                                </div>
                               ) : (
                                 <div className="pt-3 text-[10px] font-bold text-slate-400 [writing-mode:vertical-rl] mx-auto select-none">
                                   凡例を開く
@@ -18595,7 +18636,7 @@ ${messageText}`;
                               <span>集計</span>
                             </div>
                           </td>
-                          <td colSpan={daysInMonth + 1} className="bg-gray-100 border-b border-r"></td>
+                          <td colSpan={hasLegendRowSpanFromStaff ? daysInMonth : daysInMonth + 1} className="bg-gray-100 border-b border-r"></td>
                           {adminRightFlatShifts.length > 0 && (
                             <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                           )}
@@ -18603,7 +18644,7 @@ ${messageText}`;
                         <tr>
                           <td className="sticky left-0 z-20 bg-gray-50 border-l border-r border-b p-2 text-xs font-bold text-right shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">出勤人数</td>
                           {daysArray.map(day => <td key={day} className="border-r border-b text-center text-xs font-bold bg-gray-50">{dailyStats[day].total}</td>)}
-                          <td className="bg-gray-50 border-b border-r"></td>
+                          {!hasLegendRowSpanFromStaff && <td className="bg-gray-50 border-b border-r"></td>}
                           {adminRightFlatShifts.length > 0 && (
                             <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                           )}
@@ -18620,7 +18661,7 @@ ${messageText}`;
                               </td>
                             );
                           })}
-                          <td className="bg-gray-50 border-b border-r"></td>
+                          {!hasLegendRowSpanFromStaff && <td className="bg-gray-50 border-b border-r"></td>}
                           {adminRightFlatShifts.length > 0 && (
                             <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                           )}
@@ -18665,7 +18706,7 @@ ${messageText}`;
                                     </td>
                                   );
                                 })}
-                                <td className="bg-gray-50 border-b border-r"></td>
+                                {!hasLegendRowSpanFromStaff && <td className="bg-gray-50 border-b border-r"></td>}
                                 {adminRightFlatShifts.length > 0 && (
                                   <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                                 )}
@@ -18683,7 +18724,7 @@ ${messageText}`;
                                     if (target > 0) isAlert = count < target;
                                     return <td key={day} className={`border-r border-b text-center text-xs ${isAlert ? 'bg-red-100 text-red-600 font-bold' : 'text-gray-400'}`}>{count > 0 ? count : '-'}</td>;
                                   })}
-                                  <td className="bg-gray-50 border-b border-r"></td>
+                                  {!hasLegendRowSpanFromStaff && <td className="bg-gray-50 border-b border-r"></td>}
                                   {adminRightFlatShifts.length > 0 && (
                                     <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                                   )}
@@ -18712,7 +18753,7 @@ ${messageText}`;
                                   </td>
                                 );
                               })}
-                              <td className="bg-gray-50 border-b border-r"></td>
+                              {!hasLegendRowSpanFromStaff && <td className="bg-gray-50 border-b border-r"></td>}
                               {adminRightFlatShifts.length > 0 && (
                                 <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                               )}
@@ -18763,7 +18804,7 @@ ${messageText}`;
                                       </td>
                                     );
                                   })}
-                                  <td className="bg-gray-50 border-b border-r"></td>
+                                  {!hasLegendRowSpanFromStaff && <td className="bg-gray-50 border-b border-r"></td>}
                                   {adminRightFlatShifts.length > 0 && (
                                     <td colSpan={2 + adminRightFlatShifts.length} className="bg-gray-100 border-0 p-0" aria-hidden="true" />
                                   )}
@@ -18774,6 +18815,9 @@ ${messageText}`;
                         )}
                       </>
                     )}
+                        </>
+                      );
+                    })()}
                   </tbody>
                 </table>
                       </div>
@@ -25649,7 +25693,7 @@ ${messageText}`;
                           transformOrigin: 'top left',
                         }}
                       >
-                        {renderPrintScheduleSheet()}
+                        {renderPrintScheduleSheet({ attachMeasureRefs: true })}
                       </div>
                     </div>
                   </div>
@@ -25744,7 +25788,7 @@ ${messageText}`;
             }}
           >
             <div className="print-scale-box">
-              {renderPrintScheduleSheet()}
+              {renderPrintScheduleSheet({ attachMeasureRefs: false })}
             </div>
           </div>
         </div>
