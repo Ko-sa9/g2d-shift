@@ -249,3 +249,154 @@ export const applyAnnualBellSwap = ({
     nextSwapNotes: nextNotes,
   };
 };
+
+/**
+ * 勤務変更（交換）申請の承認に伴う日曜ベルの交換を年間日曜待機番予定データへ反映する
+ * - 同日（例: 12日(日) ベルあり ⇔ ベルなし）: ベルの担当を相手へ移し「交代」表記を付与
+ * - 別日（例: 12日(日) ベルあり ⇔ 19日(日) ベルあり）: 同月内の日曜ベル日付同士を入れ替え双方に「交代」表記を付与
+ * - 元の原本割り当て（baseAssignments）に戻ったセルは「交代」表記を自動解除
+ */
+export const applyScheduleBellSwapToAnnualPlan = ({
+  assignments = {},
+  baseAssignments = {},
+  swapNotes = {},
+  month,
+  requesterId,
+  requesterDay,
+  requesterHadBell,
+  requesterDayIsSunday,
+  targetStaffId,
+  targetDay,
+  targetHadBell,
+  targetDayIsSunday,
+  getStaffName = (id) => String(id || ''),
+}) => {
+  const nextAssignments = cloneMonthDayMap(assignments);
+  const nextBase = cloneMonthDayMap(baseAssignments);
+  const nextNotes = {};
+  Object.entries(swapNotes || {}).forEach(([sid, mMap]) => {
+    if (mMap && typeof mMap === 'object') {
+      nextNotes[sid] = { ...mMap };
+    }
+  });
+
+  const mKey = String(Number(month));
+  const d1 = Number(requesterDay);
+  const d2 = Number(targetDay || requesterDay);
+  const s1 = requesterId;
+  const s2 = targetStaffId;
+
+  if (!s1 || !s2 || s1 === s2 || !Number.isInteger(Number(month))) {
+    return {
+      changed: false,
+      revertedAll: false,
+      nextAssignments,
+      nextBaseAssignments: nextBase,
+      nextSwapNotes: nextNotes,
+    };
+  }
+
+  const sameDay = d1 === d2;
+  const move1To2 = Boolean(requesterDayIsSunday && requesterHadBell && !(sameDay && targetHadBell));
+  const move2To1 = Boolean(targetDayIsSunday && targetHadBell && !(sameDay && requesterHadBell));
+
+  if (!move1To2 && !move2To1) {
+    return {
+      changed: false,
+      revertedAll: false,
+      nextAssignments,
+      nextBaseAssignments: nextBase,
+      nextSwapNotes: nextNotes,
+    };
+  }
+
+  // 1. 変更前状態の補完（年間表にまだ未登録でも、勤務表上で持っていた日曜ベルを原本として整合させる）
+  const s1Before = normalizeDayList([
+    ...(nextAssignments[s1]?.[mKey] || []),
+    ...(move1To2 ? [d1] : []),
+  ]);
+  const s2Before = normalizeDayList([
+    ...(nextAssignments[s2]?.[mKey] || []),
+    ...(move2To1 ? [d2] : []),
+  ]);
+
+  const ensureBase = (sid, beforeDays) => {
+    if (getBaseDays(nextBase, sid, mKey) !== undefined) return;
+    const existingNote = swapNotes?.[sid]?.[mKey] || '';
+    const parsedFromNote = parseOriginalDaysFromSwapNote(existingNote);
+    if (parsedFromNote !== null) {
+      setBaseDays(nextBase, sid, mKey, parsedFromNote);
+      return;
+    }
+    if (existingNote.includes('から交代')) {
+      setBaseDays(nextBase, sid, mKey, []);
+      return;
+    }
+    setBaseDays(nextBase, sid, mKey, beforeDays);
+  };
+
+  ensureBase(s1, s1Before);
+  ensureBase(s2, s2Before);
+
+  // 2. 日曜ベルの日付を入れ替え／移動
+  const s1AfterSet = new Set(s1Before);
+  const s2AfterSet = new Set(s2Before);
+  if (move1To2) {
+    s1AfterSet.delete(d1);
+    s2AfterSet.add(d1);
+  }
+  if (move2To1) {
+    s2AfterSet.delete(d2);
+    s1AfterSet.add(d2);
+  }
+
+  const s1After = normalizeDayList(Array.from(s1AfterSet));
+  const s2After = normalizeDayList(Array.from(s2AfterSet));
+
+  if (s1After.length > 0) {
+    if (!nextAssignments[s1]) nextAssignments[s1] = {};
+    nextAssignments[s1][mKey] = s1After;
+  } else if (nextAssignments[s1]) {
+    delete nextAssignments[s1][mKey];
+    if (Object.keys(nextAssignments[s1]).length === 0) delete nextAssignments[s1];
+  }
+
+  if (s2After.length > 0) {
+    if (!nextAssignments[s2]) nextAssignments[s2] = {};
+    nextAssignments[s2][mKey] = s2After;
+  } else if (nextAssignments[s2]) {
+    delete nextAssignments[s2][mKey];
+    if (Object.keys(nextAssignments[s2]).length === 0) delete nextAssignments[s2];
+  }
+
+  // 3. 原本と比較し、元に戻っていれば「交代」表記を削除、変わっていれば「交代」表記を付与
+  const s1Name = getStaffName(s1);
+  const s2Name = getStaffName(s2);
+  let revertedAll = true;
+
+  [
+    { sid: s1, afterDays: s1After, partnerName: s2Name },
+    { sid: s2, afterDays: s2After, partnerName: s1Name },
+  ].forEach(({ sid, afterDays, partnerName }) => {
+    const origDays = getBaseDays(nextBase, sid, mKey) ?? [];
+    if (sameDayList(afterDays, origDays)) {
+      clearSwapNote(nextNotes, sid, mKey);
+      return;
+    }
+    revertedAll = false;
+    if (afterDays.length === 0) {
+      clearSwapNote(nextNotes, sid, mKey);
+      return;
+    }
+    setSwapNote(nextNotes, sid, mKey, `${partnerName}と交代（元:${origDays.join(',') || 'なし'}）`);
+  });
+
+  return {
+    changed: true,
+    revertedAll,
+    nextAssignments,
+    nextBaseAssignments: nextBase,
+    nextSwapNotes: nextNotes,
+  };
+};
+

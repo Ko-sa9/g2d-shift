@@ -73,6 +73,7 @@ import {
   buildRoleLegendItems,
   buildColorLegendItems,
 } from './utils/scheduleLegend';
+import { applyScheduleBellSwapToAnnualPlan } from './utils/annualBellSwap';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
@@ -3688,10 +3689,12 @@ export default function WorkScheduleApp() {
       const partnerT = taskData[crTargetStaffId]?.[tDay] || null;
       const partnerB = Boolean(bellData[crTargetStaffId]?.[tDay]);
 
+      const hasBellDiff =
+        reqDay === tDay ? myB !== partnerB : (myB || partnerB);
       const hasAnyDiff =
         (crSwapShift && myS !== partnerS) ||
         (crSwapTask && myT !== partnerT) ||
-        (crSwapBell && myB !== partnerB);
+        (crSwapBell && hasBellDiff);
       if (!hasAnyDiff) {
         alert('選択された項目は現在あなたと交換相手で同じ内容のため、入れ替えによる変化がありません。');
         return;
@@ -3942,6 +3945,9 @@ export default function WorkScheduleApp() {
       const curT2 = nextTasks[s2]?.[d2] || null;
       const curB1 = Boolean(nextBells[s1]?.[d1]);
       const curB2 = Boolean(nextBells[s2]?.[d2]);
+      const isSameSwapDay = d1 === d2;
+      const bellAfterForS1OnD1 = req.swapBell ? (isSameSwapDay ? curB2 : false) : curB1;
+      const bellAfterForS2OnD2 = req.swapBell ? (isSameSwapDay ? curB1 : false) : curB2;
       appliedDiff = {
         before: {
           requesterShift: curS1,
@@ -3954,11 +3960,21 @@ export default function WorkScheduleApp() {
         after: {
           requesterShift: req.swapShift ? curS2 : curS1,
           requesterTask: req.swapTask ? curT2 : curT1,
-          requesterBell: req.swapBell ? curB2 : curB1,
+          requesterBell: isSameSwapDay ? bellAfterForS1OnD1 : (req.swapBell ? curB2 : curB1),
           targetShift: req.swapShift ? curS1 : curS2,
           targetTask: req.swapTask ? curT1 : curT2,
-          targetBell: req.swapBell ? curB1 : curB2,
+          targetBell: isSameSwapDay ? bellAfterForS2OnD2 : (req.swapBell ? curB1 : curB2),
         },
+        ...(req.swapBell && !isSameSwapDay && (curB1 || curB2)
+          ? {
+              bellSwappedBetweenDays: {
+                requesterFromDay: curB1 ? d1 : null,
+                requesterToDay: curB2 ? d2 : null,
+                targetFromDay: curB2 ? d2 : null,
+                targetToDay: curB1 ? d1 : null,
+              },
+            }
+          : {}),
       };
       const curTeamShift1 = userInputs[s1]?.[d1] && typeof userInputs[s1][d1] === 'object' ? userInputs[s1][d1].teamShiftBy || null : null;
       const curTeamShift2 = userInputs[s2]?.[d2] && typeof userInputs[s2][d2] === 'object' ? userInputs[s2][d2].teamShiftBy || null : null;
@@ -4012,14 +4028,25 @@ export default function WorkScheduleApp() {
 
       if (req.swapBell) {
         const bMap1 = { ...(nextBells[s1] || {}) };
-        if (curB2) bMap1[d1] = true;
-        else delete bMap1[d1];
+        const bMap2 = { ...(nextBells[s2] || {}) };
+        if (d1 === d2) {
+          if (curB2) bMap1[d1] = true;
+          else delete bMap1[d1];
+          if (curB1) bMap2[d2] = true;
+          else delete bMap2[d2];
+        } else {
+          // 別日同士のベル交換：s1のd1ベルはs2のd1へ、s2のd2ベルはs1のd2へ移動（日曜ベルが平日へ移らないよう日付を保持）
+          if (curB1) {
+            delete bMap1[d1];
+            bMap2[d1] = true;
+          }
+          if (curB2) {
+            delete bMap2[d2];
+            bMap1[d2] = true;
+          }
+        }
         if (Object.keys(bMap1).length > 0) nextBells[s1] = bMap1;
         else delete nextBells[s1];
-
-        const bMap2 = { ...(nextBells[s2] || {}) };
-        if (curB1) bMap2[d2] = true;
-        else delete bMap2[d2];
         if (Object.keys(bMap2).length > 0) nextBells[s2] = bMap2;
         else delete nextBells[s2];
       }
@@ -4091,6 +4118,68 @@ export default function WorkScheduleApp() {
       targetChangeRequests: nextChangeRequests,
       baseHalfModes: halfDayModes,
     });
+
+    // シフト交換申請で日曜ベルが含まれていた場合は、年間日曜待機番予定表と「交代」表記も自動同期
+    if ((req.requestType || req.type) === 'swap' && req.swapBell && db && appId) {
+      const s1 = req.requesterId;
+      const d1 = Number(req.requesterDay);
+      const s2 = req.targetStaffId;
+      const d2 = Number(req.targetDay || req.requesterDay);
+      const isSun1 = isSunday(year, month, d1);
+      const isSun2 = isSunday(year, month, d2);
+      const hadB1 = Boolean(appliedDiff?.before?.requesterBell);
+      const hadB2 = Boolean(appliedDiff?.before?.targetBell);
+      const involvesSundayBell =
+        (isSun1 && hadB1 && !(d1 === d2 && hadB2)) ||
+        (isSun2 && hadB2 && !(d1 === d2 && hadB1));
+
+      if (involvesSundayBell) {
+        try {
+          const annualDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'annualSundayBells', `year_${year}`);
+          const annualSnap = await getDoc(annualDocRef);
+          const existingAnnual = annualSnap.exists() ? annualSnap.data() : {};
+          const getShortName = (sid) => {
+            const st = staffList.find((s) => s && s.id === sid);
+            const raw = String(st?.name || (sid === s1 ? req.requesterName : req.targetStaffName) || '').trim();
+            return raw.split(/[\s\u3000]+/)[0] || raw;
+          };
+          const annualRes = applyScheduleBellSwapToAnnualPlan({
+            assignments: existingAnnual.assignments || {},
+            baseAssignments: existingAnnual.baseAssignments || {},
+            swapNotes: existingAnnual.swapNotes || {},
+            month,
+            requesterId: s1,
+            requesterDay: d1,
+            requesterHadBell: hadB1,
+            requesterDayIsSunday: isSun1,
+            targetStaffId: s2,
+            targetDay: d2,
+            targetHadBell: hadB2,
+            targetDayIsSunday: isSun2,
+            getStaffName: getShortName,
+          });
+          if (annualRes.changed) {
+            await setDoc(annualDocRef, {
+              year,
+              assignments: annualRes.nextAssignments,
+              baseAssignments: annualRes.nextBaseAssignments,
+              pausedStaffIds: Array.isArray(existingAnnual.pausedStaffIds) ? existingAnnual.pausedStaffIds : [],
+              swapNotes: annualRes.nextSwapNotes,
+              rotationMeta: existingAnnual.rotationMeta || null,
+              updatedAt: new Date().toISOString(),
+            });
+            showHeaderNotice(
+              annualRes.revertedAll
+                ? '交換申請を承認し、年間日曜待機番の交代を元に戻しました'
+                : '交換申請を承認し、年間日曜待機番予定表（「交代」表記）にも反映しました',
+              'success'
+            );
+          }
+        } catch (err) {
+          console.error('年間日曜待機番予定への自動同期に失敗:', err);
+        }
+      }
+    }
   };
 
   // カテゴリ3(B案): 全体管理者による申請の却下
@@ -25225,7 +25314,11 @@ ${messageText}`;
                             ? beforeInfo.requesterTask !== afterInfo.requesterTask || beforeInfo.targetTask !== afterInfo.targetTask
                             : beforeInfo.requesterTask !== afterInfo.requesterTask;
                           const bellChanged = isSwap
-                            ? Boolean(beforeInfo.requesterBell) !== Boolean(afterInfo.requesterBell) ||
+                            ? Boolean(req.appliedDiff?.bellSwappedBetweenDays) ||
+                              (req.swapBell &&
+                                Number(req.requesterDay) !== Number(req.targetDay || req.requesterDay) &&
+                                (Boolean(beforeInfo.requesterBell) || Boolean(beforeInfo.targetBell))) ||
+                              Boolean(beforeInfo.requesterBell) !== Boolean(afterInfo.requesterBell) ||
                               Boolean(beforeInfo.targetBell) !== Boolean(afterInfo.targetBell)
                             : Boolean(beforeInfo.requesterBell) !== Boolean(afterInfo.requesterBell);
 
