@@ -400,3 +400,163 @@ export const applyScheduleBellSwapToAnnualPlan = ({
   };
 };
 
+/**
+ * 履歴の「戻る（Undo）／進む（Redo）／履歴ジャンプ」等で当月勤務表の日曜ベルが変わった際、
+ * 年間日曜待機番予定表の当月分と「交代」表記を自動同期する（他月のデータは不変）
+ */
+export const syncMonthSundayBellsToAnnualPlan = ({
+  assignments = {},
+  baseAssignments = {},
+  swapNotes = {},
+  month,
+  sundayDaysInMonth = [],
+  prevBells = {},
+  nextBells = {},
+  getStaffName = (id) => String(id || ''),
+}) => {
+  const nextAssignments = cloneMonthDayMap(assignments);
+  const nextBase = cloneMonthDayMap(baseAssignments);
+  const nextNotes = {};
+  Object.entries(swapNotes || {}).forEach(([sid, mMap]) => {
+    if (mMap && typeof mMap === 'object') {
+      nextNotes[sid] = { ...mMap };
+    }
+  });
+
+  const mKey = String(Number(month));
+  const sundaySet = new Set(normalizeDayList(sundayDaysInMonth));
+  if (!Number.isInteger(Number(month)) || sundaySet.size === 0) {
+    return {
+      changed: false,
+      revertedAll: false,
+      nextAssignments,
+      nextBaseAssignments: nextBase,
+      nextSwapNotes: nextNotes,
+    };
+  }
+
+  const extractSundayBellMap = (bellsObj) => {
+    const out = {};
+    if (!bellsObj || typeof bellsObj !== 'object') return out;
+    Object.entries(bellsObj).forEach(([sid, dayMap]) => {
+      if (!dayMap || typeof dayMap !== 'object') return;
+      const days = [];
+      Object.entries(dayMap).forEach(([dStr, val]) => {
+        const dNum = Number(dStr);
+        if (val && sundaySet.has(dNum)) {
+          days.push(dNum);
+        }
+      });
+      if (days.length > 0) {
+        out[sid] = normalizeDayList(days);
+      }
+    });
+    return out;
+  };
+
+  const prevSunByStaff = extractSundayBellMap(prevBells);
+  const nextSunByStaff = extractSundayBellMap(nextBells);
+
+  const staffIdsInDiff = new Set([
+    ...Object.keys(prevSunByStaff),
+    ...Object.keys(nextSunByStaff),
+  ]);
+  const changedStaffIds = [];
+  staffIdsInDiff.forEach((sid) => {
+    if (!sameDayList(prevSunByStaff[sid] || [], nextSunByStaff[sid] || [])) {
+      changedStaffIds.push(sid);
+    }
+  });
+
+  if (changedStaffIds.length === 0) {
+    return {
+      changed: false,
+      revertedAll: false,
+      nextAssignments,
+      nextBaseAssignments: nextBase,
+      nextSwapNotes: nextNotes,
+    };
+  }
+
+  // 原本（baseAssignments）が未記録の変更対象職員を補完
+  changedStaffIds.forEach((sid) => {
+    if (getBaseDays(nextBase, sid, mKey) !== undefined) return;
+    const existingNote = swapNotes?.[sid]?.[mKey] || '';
+    const parsedFromNote = parseOriginalDaysFromSwapNote(existingNote);
+    if (parsedFromNote !== null) {
+      setBaseDays(nextBase, sid, mKey, parsedFromNote);
+      return;
+    }
+    if (existingNote.includes('から交代')) {
+      setBaseDays(nextBase, sid, mKey, []);
+      return;
+    }
+    const existingAnnualDays = normalizeDayList(nextAssignments[sid]?.[mKey]);
+    setBaseDays(nextBase, sid, mKey, existingAnnualDays.length > 0 ? existingAnnualDays : (prevSunByStaff[sid] || []));
+  });
+
+  // 当月分の assignments を復元後の日曜ベル状態へ同期（変更対象職員分）
+  changedStaffIds.forEach((sid) => {
+    const afterDays = nextSunByStaff[sid] || [];
+    if (afterDays.length > 0) {
+      if (!nextAssignments[sid]) nextAssignments[sid] = {};
+      nextAssignments[sid][mKey] = afterDays;
+    } else if (nextAssignments[sid]) {
+      delete nextAssignments[sid][mKey];
+      if (Object.keys(nextAssignments[sid]).length === 0) {
+        delete nextAssignments[sid];
+      }
+    }
+  });
+
+  // 原本の担当者を逆引きして「進む（Redo）」時にも正確な相手名で交代表記を復元できるようにする
+  const findOriginalOwnerOfDays = (days, excludeSid) => {
+    for (const d of days) {
+      for (const [sid, mMap] of Object.entries(nextBase)) {
+        if (sid === excludeSid) continue;
+        const baseArr = normalizeDayList(mMap?.[mKey]);
+        if (baseArr.includes(d)) return sid;
+      }
+      for (const [sid, prevArr] of Object.entries(prevSunByStaff)) {
+        if (sid === excludeSid) continue;
+        if (prevArr.includes(d)) return sid;
+      }
+    }
+    return null;
+  };
+
+  let revertedAll = true;
+  changedStaffIds.forEach((sid) => {
+    const afterDays = normalizeDayList(nextAssignments[sid]?.[mKey]);
+    const origDays = getBaseDays(nextBase, sid, mKey) ?? [];
+
+    if (sameDayList(afterDays, origDays)) {
+      clearSwapNote(nextNotes, sid, mKey);
+      return;
+    }
+
+    revertedAll = false;
+    if (afterDays.length === 0) {
+      clearSwapNote(nextNotes, sid, mKey);
+      return;
+    }
+
+    const addedDays = afterDays.filter((d) => !origDays.includes(d));
+    const partnerSid = findOriginalOwnerOfDays(addedDays.length > 0 ? addedDays : afterDays, sid);
+    const partnerName = partnerSid ? getStaffName(partnerSid) : '';
+    const noteText = partnerName
+      ? `${partnerName}と交代（元:${origDays.join(',') || 'なし'}）`
+      : `交代（元:${origDays.join(',') || 'なし'}）`;
+    setSwapNote(nextNotes, sid, mKey, noteText);
+  });
+
+  return {
+    changed: true,
+    revertedAll,
+    nextAssignments,
+    nextBaseAssignments: nextBase,
+    nextSwapNotes: nextNotes,
+  };
+};
+
+

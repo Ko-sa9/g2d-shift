@@ -73,7 +73,10 @@ import {
   buildRoleLegendItems,
   buildColorLegendItems,
 } from './utils/scheduleLegend';
-import { applyScheduleBellSwapToAnnualPlan } from './utils/annualBellSwap';
+import {
+  applyScheduleBellSwapToAnnualPlan,
+  syncMonthSundayBellsToAnnualPlan,
+} from './utils/annualBellSwap';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
@@ -14422,6 +14425,7 @@ ${messageText}`;
 
   const applyScheduleSnapshotForHistory = async (snapshot, skipProtectionCells = []) => {
     if (!snapshot) return;
+    const prevBellsBeforeRestore = scheduleSnapshotRef.current?.bells || bellData;
     const restored = cloneScheduleSnapshot(snapshot);
     // スナップショット撮影後に一般職員が個人で入力した希望・シフトが巻き戻って消えないようサーバー最新から保護マージ
     // （ただし今回のUndo/Redo対象となった管理者の代理入力・本人切替・希望取消セルは skipProtectionCells により忠実に巻き戻す）
@@ -14456,6 +14460,61 @@ ${messageText}`;
       changeRequests,
       safeRestored.halfDayModes || {}
     );
+
+    // 戻る／進む／履歴ジャンプで当月の日曜ベルが変わった場合は、年間日曜待機番予定表の当月分と「交代」表記も自動同期
+    if (db && appId) {
+      const sundayDaysInMonth = daysArray.filter((d) => isSunday(year, month, d));
+      const previewCheck = syncMonthSundayBellsToAnnualPlan({
+        assignments: {},
+        baseAssignments: {},
+        swapNotes: {},
+        month,
+        sundayDaysInMonth,
+        prevBells: prevBellsBeforeRestore,
+        nextBells: safeRestored.bells,
+      });
+      if (previewCheck.changed) {
+        try {
+          const annualDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'annualSundayBells', `year_${year}`);
+          const annualSnap = await getDoc(annualDocRef);
+          const existingAnnual = annualSnap.exists() ? annualSnap.data() : {};
+          const getShortName = (sid) => {
+            const st = staffList.find((s) => s && s.id === sid);
+            const raw = String(st?.name || '').trim();
+            return raw.split(/[\s\u3000]+/)[0] || raw;
+          };
+          const annualRes = syncMonthSundayBellsToAnnualPlan({
+            assignments: existingAnnual.assignments || {},
+            baseAssignments: existingAnnual.baseAssignments || {},
+            swapNotes: existingAnnual.swapNotes || {},
+            month,
+            sundayDaysInMonth,
+            prevBells: prevBellsBeforeRestore,
+            nextBells: safeRestored.bells,
+            getStaffName: getShortName,
+          });
+          if (annualRes.changed) {
+            await setDoc(annualDocRef, {
+              year,
+              assignments: annualRes.nextAssignments,
+              baseAssignments: annualRes.nextBaseAssignments,
+              pausedStaffIds: Array.isArray(existingAnnual.pausedStaffIds) ? existingAnnual.pausedStaffIds : [],
+              swapNotes: annualRes.nextSwapNotes,
+              rotationMeta: existingAnnual.rotationMeta || null,
+              updatedAt: new Date().toISOString(),
+            });
+            showHeaderNotice(
+              annualRes.revertedAll
+                ? '履歴を戻し、年間日曜待機番予定表も元に戻しました'
+                : '履歴の変更を年間日曜待機番予定表にも反映しました',
+              'success'
+            );
+          }
+        } catch (err) {
+          console.error('履歴復元時の年間日曜待機番同期に失敗:', err);
+        }
+      }
+    }
   };
 
   const handleUndoSchedule = async () => {
