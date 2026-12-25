@@ -3612,6 +3612,22 @@ export default function WorkScheduleApp() {
     return targetYm >= curYm;
   }, [appUser, isScheduleFinalized, isStaffDraftMaskActive, isAfterDeadlineForCurrentMonth, year, month]);
 
+  // 交換申請モーダルで日付・相手を切り替えた際、対象セルの内容（シフト・タスク・ベル）に合わせて変更項目チェックを自動調整
+  const syncSwapCheckboxesForSelection = (nextReqDay, nextPartnerId, nextTgtDay) => {
+    if (!appUser || appUser.role !== 'staff') return;
+    const myS = shiftData[appUser.id]?.[nextReqDay] || null;
+    const tgtS = nextPartnerId ? shiftData[nextPartnerId]?.[nextTgtDay] || null : null;
+    const myT = Boolean(taskData[appUser.id]?.[nextReqDay]);
+    const tgtT = Boolean(nextPartnerId && taskData[nextPartnerId]?.[nextTgtDay]);
+    const myB = Boolean(bellData[appUser.id]?.[nextReqDay]);
+    const tgtB = Boolean(nextPartnerId && bellData[nextPartnerId]?.[nextTgtDay]);
+    const isSunEither = isSunday(year, month, nextReqDay) || isSunday(year, month, nextTgtDay);
+
+    setCrSwapShift(Boolean(myS || tgtS) || (!isSunEither && !myB && !tgtB));
+    setCrSwapTask(myT || tgtT);
+    setCrSwapBell(myB || tgtB || isSunEither);
+  };
+
   // カテゴリ3(B案): スタッフ用の勤務変更・交換申請モーダルを開く初期化ヘルパー
   const openStaffChangeRequestModal = (initialDay = 1, defaultMode = 'swap') => {
     if (!appUser || appUser.role !== 'staff') return;
@@ -3622,17 +3638,11 @@ export default function WorkScheduleApp() {
         ? crTargetStaffId
         : otherStaff[0]?.id || '';
 
-    const myTask = Boolean(taskData[appUser.id]?.[validDay]);
-    const myBell = Boolean(bellData[appUser.id]?.[validDay]);
-    const isSun = isSunday(year, month, validDay);
-
     setCrMode(defaultMode);
     setCrRequesterDay(validDay);
     setCrTargetStaffId(defaultPartnerId);
     setCrTargetDay(validDay);
-    setCrSwapShift(!isSun || Boolean(shiftData[appUser.id]?.[validDay]));
-    setCrSwapTask(myTask);
-    setCrSwapBell(myBell || isSun);
+    syncSwapCheckboxesForSelection(validDay, defaultPartnerId, validDay);
 
     const defaultOffCode = shiftDefs['Y']
       ? 'Y'
@@ -3696,7 +3706,11 @@ export default function WorkScheduleApp() {
         (crSwapTask && myT !== partnerT) ||
         (crSwapBell && hasBellDiff);
       if (!hasAnyDiff) {
-        alert('選択された項目は現在あなたと交換相手で同じ内容のため、入れ替えによる変化がありません。');
+        if (!crSwapBell && hasBellDiff) {
+          alert('ベルを変更したい場合は、下の変更項目で「ベル」にチェックを入れて申請してください。');
+        } else {
+          alert('選択された項目は現在あなたと交換相手で同じ内容のため、入れ替えによる変化がありません。');
+        }
         return;
       }
 
@@ -24708,10 +24722,12 @@ ${messageText}`;
                             value={crRequesterDay}
                             onChange={e => {
                               const d = Number(e.target.value);
+                              const nextTgtDay = crTargetDay === crRequesterDay ? d : effectiveTgtDay;
                               if (crTargetDay === crRequesterDay) {
                                 setCrTargetDay(d);
                               }
                               setCrRequesterDay(d);
+                              syncSwapCheckboxesForSelection(d, crTargetStaffId, nextTgtDay);
                             }}
                             className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
@@ -24742,7 +24758,11 @@ ${messageText}`;
                         <div className="p-2 bg-gray-50 border border-gray-200 rounded-lg space-y-1.5 min-w-0">
                           <select
                             value={crTargetStaffId}
-                            onChange={e => setCrTargetStaffId(e.target.value)}
+                            onChange={e => {
+                              const nextPartner = e.target.value;
+                              setCrTargetStaffId(nextPartner);
+                              syncSwapCheckboxesForSelection(crRequesterDay, nextPartner, effectiveTgtDay);
+                            }}
                             className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
                             <option value="">-- 相手を選択 --</option>
@@ -24756,7 +24776,11 @@ ${messageText}`;
                           </select>
                           <select
                             value={effectiveTgtDay}
-                            onChange={e => setCrTargetDay(Number(e.target.value))}
+                            onChange={e => {
+                              const nextTgtDay = Number(e.target.value);
+                              setCrTargetDay(nextTgtDay);
+                              syncSwapCheckboxesForSelection(crRequesterDay, crTargetStaffId, nextTgtDay);
+                            }}
                             className="w-full border border-gray-300 rounded px-1.5 py-0.5 bg-white font-bold text-gray-800 text-[11px]"
                           >
                             {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(d => (
