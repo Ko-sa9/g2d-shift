@@ -15,6 +15,7 @@ import {
   Loader2,
   Calendar,
   History,
+  RotateCcw,
 } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import {
@@ -83,6 +84,7 @@ export default function LeaveLedgerModal({
     carryOver: true,
     accumulated: true,
   });
+  const [carryOverEdits, setCarryOverEdits] = useState({});
 
   const [draftEntries, setDraftEntries] = useState({});
   const [draftDesignatedQuotas, setDraftDesignatedQuotas] = useState({});
@@ -118,6 +120,7 @@ export default function LeaveLedgerModal({
     setPresetPopoverPos(null);
     setSpecialEditStaffId(null);
     setCarryOverPreview(null);
+    setCarryOverEdits({});
     setIsDirty(false);
     setAutoSaveStatus('idle');
   }, [isOpen, initialFiscalYear, initialTab, initialStaffId]);
@@ -531,6 +534,7 @@ export default function LeaveLedgerModal({
         carryOver: true,
         accumulated: true,
       });
+      setCarryOverEdits({});
       setCarryOverPreview(preview);
     } catch (err) {
       console.error('Prev year carry-over preview error:', err);
@@ -540,19 +544,66 @@ export default function LeaveLedgerModal({
     }
   };
 
+  const handleUpdateCarryOverEdit = (staffId, field, rawValue, autoVal) => {
+    setCarryOverEdits((prev) => {
+      const next = { ...prev };
+      const curRow = { ...(next[staffId] || {}) };
+      if (rawValue === '') {
+        curRow[field] = '';
+      } else {
+        const num = Number(rawValue);
+        if (!Number.isFinite(num)) return prev;
+        if (roundHalf(Math.max(0, num)) === autoVal) {
+          delete curRow[field];
+        } else {
+          curRow[field] = rawValue;
+        }
+      }
+      if (Object.keys(curRow).length === 0) delete next[staffId];
+      else next[staffId] = curRow;
+      return next;
+    });
+  };
+
+  const handleResetCarryOverEditField = (staffId, field) => {
+    setCarryOverEdits((prev) => {
+      if (!prev[staffId] || !(field in prev[staffId])) return prev;
+      const next = { ...prev };
+      const curRow = { ...next[staffId] };
+      delete curRow[field];
+      if (Object.keys(curRow).length === 0) delete next[staffId];
+      else next[staffId] = curRow;
+      return next;
+    });
+  };
+
   const handleApplyCarryOverPreview = () => {
     if (!carryOverPreview) return;
     const { granted, carryOver, accumulated } = carryOverOptions;
     if (!granted && !carryOver && !accumulated) return;
+    // 空文字のままの入力欄は 0 として扱う
+    const normalizedOverrides = {};
+    Object.entries(carryOverEdits || {}).forEach(([staffId, fields]) => {
+      if (!fields) return;
+      const out = {};
+      ['granted', 'carryOver', 'accumulated'].forEach((f) => {
+        if (f in fields) {
+          out[f] = fields[f] === '' ? 0 : Number(fields[f]);
+        }
+      });
+      if (Object.keys(out).length > 0) normalizedOverrides[staffId] = out;
+    });
     const { nextEntries } = applyPrevYearCarryOverPreview({
       preview: carryOverPreview,
       draftEntries,
       baseLedgerDoc,
       options: carryOverOptions,
+      overrides: normalizedOverrides,
     });
     setDraftEntries(nextEntries);
     markDirty();
     setCarryOverPreview(null);
+    setCarryOverEdits({});
   };
 
   const handleChangeFiscalYear = async (delta) => {
@@ -563,6 +614,7 @@ export default function LeaveLedgerModal({
     setPresetAnchorRect(null);
     setSpecialEditStaffId(null);
     setCarryOverPreview(null);
+    setCarryOverEdits({});
     setFiscalYear((prev) => prev + delta);
   };
 
@@ -1513,22 +1565,59 @@ export default function LeaveLedgerModal({
           {/* 前年度からの引き継ぎプレビュー確認モーダル */}
           {carryOverPreview && isEditable && (() => {
             const eligibleRows = carryOverPreview.rows.filter((r) => r.status === 'eligible');
-            const grantedChangedCount = eligibleRows.filter((r) => r.changes.granted).length;
-            const carryOverChangedCount = eligibleRows.filter((r) => r.changes.carryOver).length;
-            const accumulatedChangedCount = eligibleRows.filter((r) => r.changes.accumulated).length;
+            const getEffectiveVal = (row, field, maxVal = 40) => {
+              const edited = carryOverEdits?.[row.staff.id];
+              if (edited && field in edited) {
+                const raw = edited[field];
+                if (raw === '' || raw === null || raw === undefined) return 0;
+                const n = Number(raw);
+                return Number.isFinite(n) ? roundHalf(Math.max(0, Math.min(maxVal, n))) : row.next[field];
+              }
+              return row.next[field];
+            };
+            const getInputDisplayVal = (row, field) => {
+              const edited = carryOverEdits?.[row.staff.id];
+              if (edited && field in edited) return edited[field];
+              return row.next[field];
+            };
+            const isManuallyEdited = (row, field, maxVal = 40) => {
+              const edited = carryOverEdits?.[row.staff.id];
+              if (!edited || !(field in edited)) return false;
+              return getEffectiveVal(row, field, maxVal) !== row.next[field];
+            };
+            const manualEditCount = eligibleRows.reduce(
+              (acc, r) =>
+                acc +
+                (isManuallyEdited(r, 'granted', 40) ? 1 : 0) +
+                (isManuallyEdited(r, 'carryOver', 40) ? 1 : 0) +
+                (isManuallyEdited(r, 'accumulated', 14) ? 1 : 0),
+              0
+            );
+            const grantedChangedCount = eligibleRows.filter(
+              (r) => getEffectiveVal(r, 'granted', 40) !== r.current.granted
+            ).length;
+            const carryOverChangedCount = eligibleRows.filter(
+              (r) => getEffectiveVal(r, 'carryOver', 40) !== r.current.carryOver
+            ).length;
+            const accumulatedChangedCount = eligibleRows.filter(
+              (r) => getEffectiveVal(r, 'accumulated', 14) !== r.current.accumulated
+            ).length;
             const selectedAny =
               carryOverOptions.granted || carryOverOptions.carryOver || carryOverOptions.accumulated;
             const selectedChangedStaffCount = eligibleRows.filter(
               (r) =>
-                (carryOverOptions.granted && r.changes.granted) ||
-                (carryOverOptions.carryOver && r.changes.carryOver) ||
-                (carryOverOptions.accumulated && r.changes.accumulated)
+                (carryOverOptions.granted && getEffectiveVal(r, 'granted', 40) !== r.current.granted) ||
+                (carryOverOptions.carryOver && getEffectiveVal(r, 'carryOver', 40) !== r.current.carryOver) ||
+                (carryOverOptions.accumulated && getEffectiveVal(r, 'accumulated', 14) !== r.current.accumulated)
             ).length;
 
             return (
               <div
                 className="fixed inset-0 z-[135] bg-black/55 flex items-center justify-center p-2 sm:p-4"
-                {...createSafeBackdropProps(() => setCarryOverPreview(null))}
+                {...createSafeBackdropProps(() => {
+                  setCarryOverPreview(null);
+                  setCarryOverEdits({});
+                })}
               >
                 <div
                   className="bg-white rounded-xl shadow-2xl border border-violet-200 w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden"
@@ -1543,13 +1632,16 @@ export default function LeaveLedgerModal({
                           {carryOverPreview.prevFiscalYear}年度 → {fiscalYear}年度 引き継ぎプレビュー
                         </h4>
                         <p className="text-[11px] text-violet-800/80">
-                          対象：正職員 {carryOverPreview.fulltimeCount}名・パート {carryOverPreview.parttimeCount}名（計 {carryOverPreview.eligibleCount}名）
+                          対象：正職員 {carryOverPreview.fulltimeCount}名・パート {carryOverPreview.parttimeCount}名（計 {carryOverPreview.eligibleCount}名）／ 反映後の数値は直接編集できます
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setCarryOverPreview(null)}
+                      onClick={() => {
+                        setCarryOverPreview(null);
+                        setCarryOverEdits({});
+                      }}
                       className="p-1.5 rounded text-gray-500 hover:bg-violet-100 hover:text-gray-800 transition"
                       aria-label="閉じる"
                     >
@@ -1573,50 +1665,64 @@ export default function LeaveLedgerModal({
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
-                      <span className="font-bold text-gray-700">反映する項目：</span>
-                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-violet-200 bg-white cursor-pointer select-none font-bold text-gray-800">
-                        <input
-                          type="checkbox"
-                          className="w-3.5 h-3.5 accent-violet-600"
-                          checked={carryOverOptions.granted}
-                          onChange={(e) =>
-                            setCarryOverOptions((prev) => ({ ...prev, granted: e.target.checked }))
-                          }
-                        />
-                        <span>今年度付与</span>
-                        <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-violet-100 text-violet-800">
-                          変更 {grantedChangedCount}名
-                        </span>
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 bg-white cursor-pointer select-none font-bold text-gray-800">
-                        <input
-                          type="checkbox"
-                          className="w-3.5 h-3.5 accent-blue-600"
-                          checked={carryOverOptions.carryOver}
-                          onChange={(e) =>
-                            setCarryOverOptions((prev) => ({ ...prev, carryOver: e.target.checked }))
-                          }
-                        />
-                        <span>前年度繰越</span>
-                        <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-blue-100 text-blue-800">
-                          変更 {carryOverChangedCount}名
-                        </span>
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 bg-white cursor-pointer select-none font-bold text-gray-800">
-                        <input
-                          type="checkbox"
-                          className="w-3.5 h-3.5 accent-emerald-600"
-                          checked={carryOverOptions.accumulated}
-                          onChange={(e) =>
-                            setCarryOverOptions((prev) => ({ ...prev, accumulated: e.target.checked }))
-                          }
-                        />
-                        <span>積立</span>
-                        <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">
-                          変更 {accumulatedChangedCount}名
-                        </span>
-                      </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                        <span className="font-bold text-gray-700">反映する項目：</span>
+                        <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-violet-200 bg-white cursor-pointer select-none font-bold text-gray-800">
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-violet-600"
+                            checked={carryOverOptions.granted}
+                            onChange={(e) =>
+                              setCarryOverOptions((prev) => ({ ...prev, granted: e.target.checked }))
+                            }
+                          />
+                          <span>今年度付与</span>
+                          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-violet-100 text-violet-800">
+                            変更 {grantedChangedCount}名
+                          </span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 bg-white cursor-pointer select-none font-bold text-gray-800">
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-blue-600"
+                            checked={carryOverOptions.carryOver}
+                            onChange={(e) =>
+                              setCarryOverOptions((prev) => ({ ...prev, carryOver: e.target.checked }))
+                            }
+                          />
+                          <span>前年度繰越</span>
+                          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-blue-100 text-blue-800">
+                            変更 {carryOverChangedCount}名
+                          </span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 bg-white cursor-pointer select-none font-bold text-gray-800">
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-emerald-600"
+                            checked={carryOverOptions.accumulated}
+                            onChange={(e) =>
+                              setCarryOverOptions((prev) => ({ ...prev, accumulated: e.target.checked }))
+                            }
+                          />
+                          <span>積立</span>
+                          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">
+                            変更 {accumulatedChangedCount}名
+                          </span>
+                        </label>
+                      </div>
+
+                      {manualEditCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCarryOverEdits({})}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-[11px] font-bold transition"
+                          title="手動で変更した数値をすべて自動計算値へ戻します"
+                        >
+                          <RotateCcw size={12} />
+                          <span>手動修正({manualEditCount}件)を計算値に戻す</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1670,6 +1776,16 @@ export default function LeaveLedgerModal({
                             );
                           }
 
+                          const effGranted = getEffectiveVal(row, 'granted', 40);
+                          const effCarryOver = getEffectiveVal(row, 'carryOver', 40);
+                          const effAccumulated = getEffectiveVal(row, 'accumulated', 14);
+                          const grantedChanged = effGranted !== row.current.granted;
+                          const carryOverChanged = effCarryOver !== row.current.carryOver;
+                          const accumulatedChanged = effAccumulated !== row.current.accumulated;
+                          const grantedManual = isManuallyEdited(row, 'granted', 40);
+                          const carryOverManual = isManuallyEdited(row, 'carryOver', 40);
+                          const accumulatedManual = isManuallyEdited(row, 'accumulated', 14);
+
                           return (
                             <tr key={row.staff.id} className="hover:bg-gray-50/80">
                               <td className="border-b border-r px-2.5 py-1.5 whitespace-nowrap">
@@ -1702,89 +1818,193 @@ export default function LeaveLedgerModal({
                                 </span>
                               </td>
 
-                              {/* 今年度付与 */}
+                              {/* 今年度付与（直接編集可） */}
                               <td
-                                className={`border-b border-r px-2 py-1.5 text-center whitespace-nowrap ${
+                                className={`border-b border-r px-2 py-1 text-center whitespace-nowrap ${
                                   !carryOverOptions.granted
                                     ? 'text-gray-300 bg-gray-50/40'
-                                    : row.changes.granted
-                                      ? 'bg-violet-50/70'
-                                      : ''
+                                    : grantedManual
+                                      ? 'bg-orange-50/70'
+                                      : grantedChanged
+                                        ? 'bg-violet-50/70'
+                                        : ''
                                 }`}
                               >
                                 {carryOverOptions.granted ? (
-                                  row.changes.granted ? (
-                                    <span>
-                                      <span className="text-gray-400">{formatLeaveDays(row.current.granted)}</span>
-                                      <span className="mx-1 text-violet-500 font-bold">→</span>
-                                      <strong className="text-violet-800">{formatLeaveDays(row.next.granted)}</strong>
+                                  <div className="inline-flex items-center justify-center gap-1">
+                                    <span className="text-[11px] text-gray-400">
+                                      {formatLeaveDays(row.current.granted)}
                                     </span>
-                                  ) : (
-                                    <span className="text-gray-500">{formatLeaveDays(row.next.granted)}（変更なし）</span>
-                                  )
+                                    <span className="text-violet-400 font-bold text-[11px]">→</span>
+                                    <input
+                                      type="number"
+                                      step="0.5"
+                                      min="0"
+                                      max="40"
+                                      value={getInputDisplayVal(row, 'granted')}
+                                      onChange={(e) =>
+                                        handleUpdateCarryOverEdit(row.staff.id, 'granted', e.target.value, row.next.granted)
+                                      }
+                                      className={`w-14 border rounded px-1 py-0.5 text-right text-xs font-bold focus:outline-none focus:ring-1 ${
+                                        grantedManual
+                                          ? 'border-orange-400 bg-orange-50 text-orange-900 focus:ring-orange-400'
+                                          : grantedChanged
+                                            ? 'border-violet-300 bg-white text-violet-900 focus:ring-violet-400'
+                                            : 'border-gray-300 bg-white text-gray-700 focus:ring-violet-400'
+                                      }`}
+                                      title={
+                                        grantedManual
+                                          ? `手動修正済（自動計算値: ${formatLeaveDays(row.next.granted)}日）`
+                                          : '数値を直接変更できます'
+                                      }
+                                    />
+                                    {grantedManual && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleResetCarryOverEditField(row.staff.id, 'granted')}
+                                        className="p-0.5 rounded text-orange-600 hover:bg-orange-100"
+                                        title={`計算値（${formatLeaveDays(row.next.granted)}日）に戻す`}
+                                      >
+                                        <RotateCcw size={12} />
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   <span>{formatLeaveDays(row.current.granted)}（対象外）</span>
                                 )}
                               </td>
 
-                              {/* 前年度繰越 */}
+                              {/* 前年度繰越（直接編集可） */}
                               <td
-                                className={`border-b border-r px-2 py-1.5 text-center whitespace-nowrap ${
+                                className={`border-b border-r px-2 py-1 text-center whitespace-nowrap ${
                                   !carryOverOptions.carryOver
                                     ? 'text-gray-300 bg-gray-50/40'
-                                    : row.changes.carryOver
-                                      ? 'bg-blue-50/70'
-                                      : ''
+                                    : carryOverManual
+                                      ? 'bg-orange-50/70'
+                                      : carryOverChanged
+                                        ? 'bg-blue-50/70'
+                                        : ''
                                 }`}
                               >
                                 {carryOverOptions.carryOver ? (
-                                  row.changes.carryOver ? (
-                                    <span>
-                                      <span className="text-gray-400">{formatLeaveDays(row.current.carryOver)}</span>
-                                      <span className="mx-1 text-blue-500 font-bold">→</span>
-                                      <strong className="text-blue-800">{formatLeaveDays(row.next.carryOver)}</strong>
+                                  <div className="inline-flex items-center justify-center gap-1">
+                                    <span className="text-[11px] text-gray-400">
+                                      {formatLeaveDays(row.current.carryOver)}
                                     </span>
-                                  ) : (
-                                    <span className="text-gray-500">{formatLeaveDays(row.next.carryOver)}（変更なし）</span>
-                                  )
+                                    <span className="text-blue-400 font-bold text-[11px]">→</span>
+                                    <input
+                                      type="number"
+                                      step="0.5"
+                                      min="0"
+                                      max="40"
+                                      value={getInputDisplayVal(row, 'carryOver')}
+                                      onChange={(e) =>
+                                        handleUpdateCarryOverEdit(
+                                          row.staff.id,
+                                          'carryOver',
+                                          e.target.value,
+                                          row.next.carryOver
+                                        )
+                                      }
+                                      className={`w-14 border rounded px-1 py-0.5 text-right text-xs font-bold focus:outline-none focus:ring-1 ${
+                                        carryOverManual
+                                          ? 'border-orange-400 bg-orange-50 text-orange-900 focus:ring-orange-400'
+                                          : carryOverChanged
+                                            ? 'border-blue-300 bg-white text-blue-900 focus:ring-blue-400'
+                                            : 'border-gray-300 bg-white text-gray-700 focus:ring-blue-400'
+                                      }`}
+                                      title={
+                                        carryOverManual
+                                          ? `手動修正済（自動計算値: ${formatLeaveDays(row.next.carryOver)}日）`
+                                          : '数値を直接変更できます'
+                                      }
+                                    />
+                                    {carryOverManual && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleResetCarryOverEditField(row.staff.id, 'carryOver')}
+                                        className="p-0.5 rounded text-orange-600 hover:bg-orange-100"
+                                        title={`計算値（${formatLeaveDays(row.next.carryOver)}日）に戻す`}
+                                      >
+                                        <RotateCcw size={12} />
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   <span>{formatLeaveDays(row.current.carryOver)}（対象外）</span>
                                 )}
                               </td>
 
-                              {/* 積立 */}
+                              {/* 積立（直接編集可） */}
                               <td
-                                className={`border-b px-2 py-1.5 text-center whitespace-nowrap ${
+                                className={`border-b px-2 py-1 text-center whitespace-nowrap ${
                                   !carryOverOptions.accumulated
                                     ? 'text-gray-300 bg-gray-50/40'
-                                    : row.changes.accumulated
-                                      ? 'bg-emerald-50/70'
-                                      : ''
+                                    : accumulatedManual
+                                      ? 'bg-orange-50/70'
+                                      : accumulatedChanged
+                                        ? 'bg-emerald-50/70'
+                                        : ''
                                 }`}
                               >
                                 {carryOverOptions.accumulated ? (
                                   <div className="inline-flex items-center gap-1 flex-wrap justify-center">
-                                    {row.changes.accumulated ? (
-                                      <span>
-                                        <span className="text-gray-400">{formatLeaveDays(row.current.accumulated)}</span>
-                                        <span className="mx-1 text-emerald-500 font-bold">→</span>
-                                        <strong className="text-emerald-800">{formatLeaveDays(row.next.accumulated)}</strong>
-                                      </span>
-                                    ) : (
-                                      <span className="text-gray-500">{formatLeaveDays(row.next.accumulated)}（変更なし）</span>
-                                    )}
-                                    {row.next.addedAccumulated > 0 && (
-                                      <span className="px-1 py-[0.5px] rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-bold">
-                                        +{formatLeaveDays(row.next.addedAccumulated)}
-                                      </span>
-                                    )}
-                                    {row.next.lostDays > 0 && (
-                                      <span
-                                        className="px-1 py-[0.5px] rounded bg-gray-100 text-gray-500 text-[9.5px]"
-                                        title={`時効繰越残 ${formatLeaveDays(row.prev.remCarryOver)}日のうち、年7日／累計14日上限により ${formatLeaveDays(row.next.lostDays)}日は失効`}
+                                    <span className="text-[11px] text-gray-400">
+                                      {formatLeaveDays(row.current.accumulated)}
+                                    </span>
+                                    <span className="text-emerald-400 font-bold text-[11px]">→</span>
+                                    <input
+                                      type="number"
+                                      step="0.5"
+                                      min="0"
+                                      max="14"
+                                      value={getInputDisplayVal(row, 'accumulated')}
+                                      onChange={(e) =>
+                                        handleUpdateCarryOverEdit(
+                                          row.staff.id,
+                                          'accumulated',
+                                          e.target.value,
+                                          row.next.accumulated
+                                        )
+                                      }
+                                      className={`w-14 border rounded px-1 py-0.5 text-right text-xs font-bold focus:outline-none focus:ring-1 ${
+                                        accumulatedManual
+                                          ? 'border-orange-400 bg-orange-50 text-orange-900 focus:ring-orange-400'
+                                          : accumulatedChanged
+                                            ? 'border-emerald-300 bg-white text-emerald-900 focus:ring-emerald-400'
+                                            : 'border-gray-300 bg-white text-gray-700 focus:ring-emerald-400'
+                                      }`}
+                                      title={
+                                        accumulatedManual
+                                          ? `手動修正済（自動計算値: ${formatLeaveDays(row.next.accumulated)}日）`
+                                          : '数値を直接変更できます（上限14日）'
+                                      }
+                                    />
+                                    {accumulatedManual ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleResetCarryOverEditField(row.staff.id, 'accumulated')}
+                                        className="p-0.5 rounded text-orange-600 hover:bg-orange-100"
+                                        title={`計算値（${formatLeaveDays(row.next.accumulated)}日）に戻す`}
                                       >
-                                        失効{formatLeaveDays(row.next.lostDays)}
-                                      </span>
+                                        <RotateCcw size={12} />
+                                      </button>
+                                    ) : (
+                                      <>
+                                        {row.next.addedAccumulated > 0 && (
+                                          <span className="px-1 py-[0.5px] rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-bold">
+                                            +{formatLeaveDays(row.next.addedAccumulated)}
+                                          </span>
+                                        )}
+                                        {row.next.lostDays > 0 && (
+                                          <span
+                                            className="px-1 py-[0.5px] rounded bg-gray-100 text-gray-500 text-[9.5px]"
+                                            title={`時効繰越残 ${formatLeaveDays(row.prev.remCarryOver)}日のうち、年7日／累計14日上限により ${formatLeaveDays(row.next.lostDays)}日は失効`}
+                                          >
+                                            失効{formatLeaveDays(row.next.lostDays)}
+                                          </span>
+                                        )}
+                                      </>
                                     )}
                                   </div>
                                 ) : (
@@ -1807,14 +2027,23 @@ export default function LeaveLedgerModal({
                         <span>選択中の項目に変更対象はありません（すべて現在の値と同じです）</span>
                       ) : (
                         <span>
-                          選択項目で <strong className="text-violet-900">{selectedChangedStaffCount}名</strong> の値が更新されます（特別休暇・備考は変更されません）
+                          選択項目で <strong className="text-violet-900">{selectedChangedStaffCount}名</strong> の値が更新されます
+                          {manualEditCount > 0 && (
+                            <span className="ml-1.5 text-orange-700 font-bold">
+                              （うち手動修正 {manualEditCount}件を含む）
+                            </span>
+                          )}
+                          （特別休暇・備考は変更されません）
                         </span>
                       )}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setCarryOverPreview(null)}
+                        onClick={() => {
+                          setCarryOverPreview(null);
+                          setCarryOverEdits({});
+                        }}
                         className="px-3.5 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-100 text-gray-700 text-xs font-bold transition"
                       >
                         キャンセル

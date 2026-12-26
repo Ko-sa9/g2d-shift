@@ -669,12 +669,14 @@ export const computePrevYearCarryOverPreview = ({
 
 /**
  * プレビュー結果から選択された項目（granted / carryOver / accumulated）だけをドラフトへ反映する
+ * overrides（{ [staffId]: { granted?, carryOver?, accumulated? } }）が指定された項目は手修正値を優先する
  */
 export const applyPrevYearCarryOverPreview = ({
   preview,
   draftEntries = {},
   baseLedgerDoc = null,
   options = { granted: true, carryOver: true, accumulated: true },
+  overrides = {},
 }) => {
   const nextEntries = { ...draftEntries };
   const applyGranted = Boolean(options?.granted);
@@ -686,6 +688,14 @@ export const applyPrevYearCarryOverPreview = ({
     return { nextEntries, updatedStaffCount };
   }
 
+  const resolveFieldValue = (staffId, field, fallbackVal, maxVal = 40) => {
+    const rawOv = overrides?.[staffId]?.[field];
+    if (rawOv !== undefined && rawOv !== null && rawOv !== '' && Number.isFinite(Number(rawOv))) {
+      return roundHalf(Math.max(0, Math.min(maxVal, Number(rawOv))));
+    }
+    return fallbackVal;
+  };
+
   preview.rows.forEach((row) => {
     if (row.status !== 'eligible' || !row.staff?.id) return;
     const staffId = row.staff.id;
@@ -694,16 +704,19 @@ export const applyPrevYearCarryOverPreview = ({
     let hasChange = false;
 
     if (applyGranted) {
-      patch.granted = row.next.granted;
-      if (roundHalf(Number(cur.granted) || 0) !== row.next.granted) hasChange = true;
+      const nextVal = resolveFieldValue(staffId, 'granted', row.next.granted, 40);
+      patch.granted = nextVal;
+      if (roundHalf(Number(cur.granted) || 0) !== nextVal) hasChange = true;
     }
     if (applyCarryOver) {
-      patch.carryOver = row.next.carryOver;
-      if (roundHalf(Number(cur.carryOver) || 0) !== row.next.carryOver) hasChange = true;
+      const nextVal = resolveFieldValue(staffId, 'carryOver', row.next.carryOver, 40);
+      patch.carryOver = nextVal;
+      if (roundHalf(Number(cur.carryOver) || 0) !== nextVal) hasChange = true;
     }
     if (applyAccumulated) {
-      patch.accumulated = row.next.accumulated;
-      if (roundHalf(Number(cur.accumulated) || 0) !== row.next.accumulated) hasChange = true;
+      const nextVal = resolveFieldValue(staffId, 'accumulated', row.next.accumulated, MAX_TOTAL_ACCUMULATION);
+      patch.accumulated = nextVal;
+      if (roundHalf(Number(cur.accumulated) || 0) !== nextVal) hasChange = true;
     }
 
     if (Object.keys(patch).length > 0) {
