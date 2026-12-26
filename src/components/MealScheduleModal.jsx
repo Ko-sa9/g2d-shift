@@ -15,9 +15,23 @@ import {
   GripVertical,
   Loader2,
   AlertCircle,
+  BookOpen,
+  FileUp,
+  Trash2,
+  Edit2,
+  Save,
 } from 'lucide-react';
-import { doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, updateDoc, deleteField } from 'firebase/firestore';
 import { createSafeBackdropProps } from '../utils/modalBackdrop';
+import {
+  MEAL_MENU_FACILITY_META,
+  normalizeFacilityMenuData,
+  buildMealMenuPdfPrompt,
+  parseMealMenuAiResponse,
+  getDayMenuSummary,
+  buildDayMenuTooltipText,
+  readPdfFileAsBase64,
+} from '../utils/mealMenu';
 import {
   MEAL_MARK_KIMIZU,
   MEAL_MARK_KIKURI,
@@ -91,6 +105,7 @@ const MealScheduleModal = ({
   isEditable = false,
   db,
   appId,
+  callGeminiFn,
   onUpdateStaffMealConfig,
   onUpdateMealSettings,
   onNotify,
@@ -117,6 +132,13 @@ const MealScheduleModal = ({
   const [savingCellKey, setSavingCellKey] = useState(null);
   const [copiedBlockId, setCopiedBlockId] = useState(null);
   const [dragStaffId, setDragStaffId] = useState(null);
+  const [mealMenuDoc, setMealMenuDoc] = useState({});
+  const [menuDetailModalDay, setMenuDetailModalDay] = useState(null);
+  const [menuPdfImportingFacility, setMenuPdfImportingFacility] = useState(null); // 'kimitsu' | 'kisarazu' | null
+  const [menuDraft, setMenuDraft] = useState(null); // { facility, fileName, detectedYear, detectedMonth, days }
+  const [isSavingMenuDraft, setIsSavingMenuDraft] = useState(false);
+  const kimitsuPdfInputRef = useRef(null);
+  const kisarazuPdfInputRef = useRef(null);
   const copyTimerRef = useRef(null);
   const wasOpenRef = useRef(false);
   const myRowRef = useRef(null);
@@ -129,6 +151,8 @@ const MealScheduleModal = ({
       setActiveTab(isEditable ? 'all' : myStaff ? 'personal' : 'all');
       setActiveBlockIdx(getDefaultBlockIndexForMonth(initialYear, initialMonth));
       setCopiedBlockId(null);
+      setMenuDetailModalDay(null);
+      setMenuDraft(null);
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, initialYear, initialMonth, isEditable, myStaff]);
@@ -209,6 +233,193 @@ const MealScheduleModal = ({
       unsub();
     };
   }, [isOpen, db, appId, viewYear, viewMonth]);
+
+  // 当該月の献立メニュー（mealMenus/menu_YYYY_M）を独立してリアルタイム購読
+  useEffect(() => {
+    if (!isOpen || !db || !appId) return;
+    let cancelled = false;
+    setMenuDetailModalDay(null);
+    setMenuDraft(null);
+    const menuDocId = `menu_${viewYear}_${viewMonth}`;
+    const ref = doc(db, 'artifacts', appId, 'public', 'data', 'mealMenus', menuDocId);
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        if (cancelled) return;
+        const data = snap.exists() ? snap.data() : null;
+        setMealMenuDoc(data && typeof data === 'object' ? data : {});
+      },
+      (err) => {
+        console.error('Meal menus load error:', err);
+        if (!cancelled) setMealMenuDoc({});
+      }
+    );
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [isOpen, db, appId, viewYear, viewMonth]);
+
+  const hasKimitsuMenu = Object.keys(mealMenuDoc?.kimitsu?.days || {}).length > 0;
+  const hasKisarazuMenu = Object.keys(mealMenuDoc?.kisarazu?.days || {}).length > 0;
+  const hasAnyMenuInMonth = hasKimitsuMenu || hasKisarazuMenu;
+
+  const handleUploadMenuPdf = async (facility, file) => {
+    if (!isEditable || !file || menuPdfImportingFacility) return;
+    if (typeof callGeminiFn !== 'function') {
+      alert('AI読み取り機能が利用できません。画面を再読み込みしてお試しください。');
+      return;
+    }
+    setMenuPdfImportingFacility(facility);
+    try {
+      const base64 = await readPdfFileAsBase64(file);
+      const prompt = buildMealMenuPdfPrompt({
+        facility,
+        targetYear: viewYear,
+        targetMonth: viewMonth,
+      });
+      const aiText = await callGeminiFn(
+        '',
+        'あなたは病院職員食の予定献立表PDFから日別メニューと栄養価を正確に構造化JSONへ抽出するアシスタントです。必ず有効なJSONのみを返してください。',
+        'gemini-4-argon',
+        {
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: prompt },
+                { inlineData: { mimeType: 'application/pdf', data: base64 } },
+              ],
+            },
+          ],
+          responseMimeType: 'application/json',
+        }
+      );
+      const parsed = parseMealMenuAiResponse(aiText, facility);
+      setMenuDraft({
+        facility,
+        fileName: file.name || '',
+        detectedYear: parsed.detectedYear,
+        detectedMonth: parsed.detectedMonth,
+        days: parsed.days,
+      });
+      onNotify?.(
+        `${MEAL_MENU_FACILITY_META[facility]?.label || ''}の献立PDFから${parsed.dayCount}日分を読み取りました。内容を確認して保存してください。`
+      );
+    } catch (err) {
+      console.error('Meal menu PDF parse error:', err);
+      alert(`献立PDFの読み取りに失敗しました。\n${err?.message || err}`);
+    } finally {
+      setMenuPdfImportingFacility(null);
+    }
+  };
+
+  const handleOpenEditExistingMenu = (facility) => {
+    const existing = normalizeFacilityMenuData(mealMenuDoc?.[facility], facility);
+    setMenuDraft({
+      facility,
+      fileName: existing?.fileName || '',
+      detectedYear: viewYear,
+      detectedMonth: viewMonth,
+      days: existing?.days ? JSON.parse(JSON.stringify(existing.days)) : {},
+    });
+  };
+
+  const handleUpdateDraftDaySlot = (dayNum, slot, field, value) => {
+    setMenuDraft((prev) => {
+      if (!prev) return prev;
+      const dKey = String(dayNum);
+      const nextDays = { ...(prev.days || {}) };
+      const curDay = { ...(nextDays[dKey] || {}) };
+      const curSlot = {
+        items: Array.isArray(curDay[slot]?.items) ? [...curDay[slot].items] : [],
+        nutrition: { ...(curDay[slot]?.nutrition || {}) },
+      };
+      if (field === 'itemsText') {
+        const rawText = String(value || '');
+        curSlot.items = rawText === '' ? [] : rawText.split(/\r?\n/);
+      } else {
+        const rawVal = String(value || '');
+        if (rawVal) curSlot.nutrition[field] = rawVal;
+        else delete curSlot.nutrition[field];
+      }
+      const hasContent = curSlot.items.length > 0 || Object.keys(curSlot.nutrition).length > 0;
+      if (hasContent) {
+        curDay[slot] =
+          Object.keys(curSlot.nutrition).length > 0
+            ? { items: curSlot.items, nutrition: curSlot.nutrition }
+            : { items: curSlot.items };
+      } else {
+        delete curDay[slot];
+      }
+      if (Object.keys(curDay).length > 0) nextDays[dKey] = curDay;
+      else delete nextDays[dKey];
+      return { ...prev, days: nextDays };
+    });
+  };
+
+  const handleSaveMenuDraft = async () => {
+    if (!isEditable || !menuDraft || !db || !appId || isSavingMenuDraft) return;
+    const { facility, fileName, days } = menuDraft;
+    const normalized = normalizeFacilityMenuData(
+      {
+        fileName,
+        uploadedAt: new Date().toISOString(),
+        days,
+      },
+      facility
+    );
+    const dayCount = Object.keys(normalized?.days || {}).length;
+    if (dayCount === 0) {
+      alert('保存できる献立データが1日分もありません。');
+      return;
+    }
+    setIsSavingMenuDraft(true);
+    try {
+      const menuDocId = `menu_${viewYear}_${viewMonth}`;
+      const ref = doc(db, 'artifacts', appId, 'public', 'data', 'mealMenus', menuDocId);
+      await setDoc(
+        ref,
+        {
+          year: viewYear,
+          month: viewMonth,
+          [facility]: normalized,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      setMenuDraft(null);
+      onNotify?.(
+        `${viewYear}年${viewMonth}月の${MEAL_MENU_FACILITY_META[facility]?.label || ''}献立（${dayCount}日分）を保存しました`
+      );
+    } catch (err) {
+      console.error('Meal menu save error:', err);
+      alert('献立データの保存に失敗しました。通信状況を確認してください。');
+    } finally {
+      setIsSavingMenuDraft(false);
+    }
+  };
+
+  const handleDeleteFacilityMenu = async (facility) => {
+    if (!isEditable || !db || !appId) return;
+    const label = MEAL_MENU_FACILITY_META[facility]?.label || facility;
+    if (!window.confirm(`${viewYear}年${viewMonth}月の「${label}」献立データを削除しますか？`)) {
+      return;
+    }
+    try {
+      const menuDocId = `menu_${viewYear}_${viewMonth}`;
+      const ref = doc(db, 'artifacts', appId, 'public', 'data', 'mealMenus', menuDocId);
+      await updateDoc(ref, {
+        [facility]: deleteField(),
+        updatedAt: new Date().toISOString(),
+      });
+      if (menuDraft?.facility === facility) setMenuDraft(null);
+      onNotify?.(`${viewYear}年${viewMonth}月の${label}献立を削除しました`);
+    } catch (err) {
+      console.error('Meal menu delete error:', err);
+      alert('献立データの削除に失敗しました。');
+    }
+  };
 
   const effectiveShiftData = isViewingCurrentMonth ? currentShiftData : remoteShiftData;
   const staffOrder = useMemo(
@@ -667,6 +878,24 @@ const MealScheduleModal = ({
               >
                 <Users size={16} />
               </button>
+              {isEditable && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('menu')}
+                  title="献立PDF管理（君津・木更津）"
+                  aria-label="献立PDF管理"
+                  className={`relative p-1.5 sm:p-2 rounded-md transition flex items-center justify-center ${
+                    activeTab === 'menu'
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'text-gray-600 hover:text-amber-800 hover:bg-amber-50'
+                  }`}
+                >
+                  <BookOpen size={16} />
+                  {hasAnyMenuInMonth && activeTab !== 'menu' && (
+                    <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  )}
+                </button>
+              )}
               {isEditable && (
                 <button
                   type="button"
@@ -1245,14 +1474,17 @@ const MealScheduleModal = ({
 
                   {/* 日別リスト */}
                   <div className="flex-1 overflow-y-auto p-2.5 sm:p-4">
-                    <div className="max-w-xl mx-auto bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
+                    <div className={`${hasAnyMenuInMonth ? 'max-w-3xl' : 'max-w-xl'} mx-auto bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden`}>
                       {/* 列見出し（昼 / 夜） */}
                       <div className="sticky top-0 z-10 px-3 sm:px-4 py-1.5 bg-gray-50 border-b border-gray-200 flex items-center justify-between gap-2 text-[11px] font-extrabold text-gray-600">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
                           <span className="w-16 shrink-0">日付</span>
-                          <span>シフト</span>
+                          <span className="w-[44px] shrink-0 text-center">シフト</span>
+                          {hasAnyMenuInMonth && (
+                            <span className="flex-1 min-w-0 text-center sm:text-left sm:pl-1">メニュー</span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-3 shrink-0">
+                        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
                           <span className="w-[74px] text-center">昼</span>
                           <span className="w-[38px] text-center">夜</span>
                           <span className="w-[24px]" />
@@ -1274,6 +1506,10 @@ const MealScheduleModal = ({
                           const shiftLabel = shiftDef?.label || item.shiftCode || '―';
                           const lunchKey = `${myStaff.id}_${item.day}_lunch`;
                           const dinnerKey = `${myStaff.id}_${item.day}_dinner`;
+                          const dayMenu = hasAnyMenuInMonth ? getDayMenuSummary(mealMenuDoc, item.day) : null;
+                          const dayMenuTooltip = dayMenu?.hasAny
+                            ? buildDayMenuTooltipText(dayMenu, viewMonth, item.day)
+                            : '';
 
                           return (
                             <div
@@ -1282,8 +1518,8 @@ const MealScheduleModal = ({
                                 isSun || isHol ? 'bg-red-50/25' : ''
                               }`}
                             >
-                              {/* 日付＋シフト */}
-                              <div className="flex items-center gap-2.5 min-w-0">
+                              {/* 日付＋シフト＋当日メニュー（PC: メイン料理 / スマホ: アイコン） */}
+                              <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
                                 <div className={`w-16 shrink-0 font-extrabold text-xs sm:text-sm ${dayColor}`}>
                                   {viewMonth}/{item.day}
                                   <span className="text-[11px] ml-0.5 font-bold">
@@ -1291,7 +1527,7 @@ const MealScheduleModal = ({
                                   </span>
                                 </div>
                                 <span
-                                  className={`px-2 py-0.5 rounded text-xs font-bold border min-w-[44px] text-center truncate ${
+                                  className={`px-1.5 py-0.5 rounded text-xs font-bold border w-[44px] shrink-0 text-center truncate ${
                                     item.shiftCode
                                       ? 'bg-gray-50 border-gray-200 ' + (shiftDef?.text || 'text-gray-800')
                                       : 'bg-gray-50/60 border-gray-100 text-gray-400'
@@ -1299,10 +1535,92 @@ const MealScheduleModal = ({
                                 >
                                   {shiftLabel}
                                 </span>
+
+                                {hasAnyMenuInMonth && (
+                                  <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start sm:pl-1">
+                                    {dayMenu?.hasAny ? (
+                                      <>
+                                        {/* スマホ等の小さい画面：メニューアイコンのみ（タップで2箇所の当日献立詳細を表示） */}
+                                        <button
+                                          type="button"
+                                          onClick={() => setMenuDetailModalDay(item.day)}
+                                          title={`${viewMonth}/${item.day} の献立を見る`}
+                                          aria-label={`${viewMonth}月${item.day}日の献立を見る`}
+                                          className="sm:hidden w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 active:scale-95 transition flex items-center justify-center shrink-0"
+                                        >
+                                          <BookOpen size={15} />
+                                        </button>
+
+                                        {/* PC画面：メイン料理をコンパクト表示＋クリック/ホバーで全品目・栄養価 */}
+                                        <button
+                                          type="button"
+                                          onClick={() => setMenuDetailModalDay(item.day)}
+                                          title={dayMenuTooltip}
+                                          className="hidden sm:flex flex-col items-start gap-0.5 min-w-0 w-full text-left px-2 py-1 rounded-lg hover:bg-amber-50/70 border border-transparent hover:border-amber-200 transition group"
+                                        >
+                                          {(dayMenu.kimitsuLunch || dayMenu.kimitsuDinner) && (
+                                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 w-full text-[11px] leading-tight">
+                                              {dayMenu.kimitsuLunch && (
+                                                <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+                                                  <span
+                                                    className={`px-1 py-[0.5px] rounded text-[9.5px] font-extrabold border shrink-0 ${
+                                                      item.lunch === MEAL_MARK_KIMIZU
+                                                        ? 'bg-blue-600 text-white border-blue-600'
+                                                        : 'bg-blue-50 text-blue-700 border-blue-200'
+                                                    }`}
+                                                  >
+                                                    君昼
+                                                  </span>
+                                                  <span className="font-bold text-gray-800 truncate">
+                                                    {dayMenu.kimitsuLunch.mainDish}
+                                                  </span>
+                                                </span>
+                                              )}
+                                              {dayMenu.kimitsuDinner && (
+                                                <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+                                                  <span
+                                                    className={`px-1 py-[0.5px] rounded text-[9.5px] font-extrabold border shrink-0 ${
+                                                      item.dinner === MEAL_MARK_KIMIZU
+                                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                    }`}
+                                                  >
+                                                    君夕
+                                                  </span>
+                                                  <span className="font-medium text-gray-700 truncate">
+                                                    {dayMenu.kimitsuDinner.mainDish}
+                                                  </span>
+                                                </span>
+                                              )}
+                                            </div>
+                                          )}
+                                          {dayMenu.kisarazuLunch && (
+                                            <div className="flex items-center gap-1 min-w-0 w-full text-[11px] leading-tight">
+                                              <span
+                                                className={`px-1 py-[0.5px] rounded text-[9.5px] font-extrabold border shrink-0 ${
+                                                  item.lunch === MEAL_MARK_KIKURI
+                                                    ? 'bg-amber-500 text-white border-amber-500'
+                                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                                }`}
+                                              >
+                                                木昼
+                                              </span>
+                                              <span className="font-bold text-gray-800 truncate">
+                                                {dayMenu.kisarazuLunch.mainDish}
+                                              </span>
+                                            </div>
+                                          )}
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <span className="text-[11px] text-gray-300 select-none">―</span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
 
                               {/* 昼（○ / ◎ スイッチ）・夜（○ トグル） */}
-                              <div className="flex items-center gap-3 shrink-0">
+                              <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
                                 {/* 昼列: ○ / ◎ */}
                                 <div className="relative flex items-center justify-center gap-1.5 w-[74px]">
                                   <button
@@ -1421,6 +1739,313 @@ const MealScheduleModal = ({
             </div>
             );
           })()}
+
+          {/* ==================== タブ2.5: 献立PDF管理（管理者専用） ==================== */}
+          {activeTab === 'menu' && isEditable && (
+            <div className="flex-1 flex flex-col overflow-hidden">
+              <div className="px-3 sm:px-5 py-2.5 bg-white border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {renderMonthSelector()}
+                  <span className="text-xs font-bold text-gray-600">
+                    予定献立表PDF（君津・木更津）の読込・管理
+                  </span>
+                </div>
+                <span className="text-[11px] text-gray-500">
+                  ※PDFから文字データのみを抽出して保存します（シフト表や注文データには影響しません）
+                </span>
+              </div>
+
+              <input
+                ref={kimitsuPdfInputRef}
+                type="file"
+                accept="application/pdf"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) handleUploadMenuPdf('kimitsu', file);
+                }}
+              />
+              <input
+                ref={kisarazuPdfInputRef}
+                type="file"
+                accept="application/pdf"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) handleUploadMenuPdf('kisarazu', file);
+                }}
+              />
+
+              <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-4">
+                {menuPdfImportingFacility && (
+                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-center gap-3 text-amber-900">
+                    <Loader2 size={20} className="animate-spin text-amber-600 shrink-0" />
+                    <div className="text-xs sm:text-sm font-bold">
+                      {MEAL_MENU_FACILITY_META[menuPdfImportingFacility]?.fullLabel} のPDFから献立を読み取り中です（10〜20秒ほどかかります）…
+                    </div>
+                  </div>
+                )}
+
+                {!menuDraft ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-4xl mx-auto">
+                    {['kimitsu', 'kisarazu'].map((facKey) => {
+                      const meta = MEAL_MENU_FACILITY_META[facKey];
+                      const facData = mealMenuDoc?.[facKey] || null;
+                      const dayCount = Object.keys(facData?.days || {}).length;
+                      const isImportingThis = menuPdfImportingFacility === facKey;
+                      const uploadedLabel = facData?.uploadedAt
+                        ? new Date(facData.uploadedAt).toLocaleString('ja-JP', {
+                            month: 'numeric',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : '';
+                      return (
+                        <div
+                          key={facKey}
+                          className="bg-white rounded-xl border border-gray-200 shadow-xs p-4 flex flex-col justify-between gap-3"
+                        >
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`px-2 py-0.5 rounded-md text-xs font-extrabold border ${meta.badgeClass}`}>
+                                {meta.fullLabel}
+                              </span>
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                                  dayCount > 0
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-gray-100 text-gray-500'
+                                }`}
+                              >
+                                {dayCount > 0 ? `登録済（${dayCount}日分）` : '未登録'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-600 leading-relaxed">
+                              {facKey === 'kimitsu'
+                                ? '昼食・夕食の2食分（1日〜末日）と栄養価を読み込みます。'
+                                : '月〜土曜の昼食（カレンダー形式）と栄養価を読み込みます。'}
+                            </p>
+                            {dayCount > 0 && (
+                              <div className="text-[11px] text-gray-500 bg-gray-50 rounded-lg p-2 border border-gray-100 space-y-0.5">
+                                {facData.fileName && <div className="truncate">ファイル: {facData.fileName}</div>}
+                                {uploadedLabel && <div>更新日時: {uploadedLabel}</div>}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-100">
+                            <button
+                              type="button"
+                              disabled={Boolean(menuPdfImportingFacility)}
+                              onClick={() =>
+                                (facKey === 'kimitsu' ? kimitsuPdfInputRef : kisarazuPdfInputRef).current?.click()
+                              }
+                              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-white shadow-xs transition disabled:opacity-50 ${
+                                facKey === 'kimitsu'
+                                  ? 'bg-blue-600 hover:bg-blue-700'
+                                  : 'bg-amber-600 hover:bg-amber-700'
+                              }`}
+                            >
+                              {isImportingThis ? <Loader2 size={14} className="animate-spin" /> : <FileUp size={14} />}
+                              <span>{dayCount > 0 ? 'PDFを再アップロード' : 'PDFをアップロード'}</span>
+                            </button>
+                            {dayCount > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(menuPdfImportingFacility)}
+                                  onClick={() => handleOpenEditExistingMenu(facKey)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-bold border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 transition"
+                                >
+                                  <Edit2 size={13} />
+                                  <span>確認・修正</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(menuPdfImportingFacility)}
+                                  onClick={() => handleDeleteFacilityMenu(facKey)}
+                                  className="p-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition"
+                                  title="この施設の献立データを削除"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="max-w-4xl mx-auto bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden flex flex-col">
+                    <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-extrabold text-amber-950">
+                          {MEAL_MENU_FACILITY_META[menuDraft.facility]?.fullLabel} 献立プレビュー・編集（{viewYear}年{viewMonth}月）
+                        </div>
+                        <div className="text-[11px] text-amber-800">
+                          登録日数:{' '}
+                          {
+                            Object.values(menuDraft.days || {}).filter(
+                              (dayObj) =>
+                                (dayObj?.lunch?.items || []).some((s) => String(s || '').trim()) ||
+                                (dayObj?.dinner?.items || []).some((s) => String(s || '').trim())
+                            ).length
+                          }
+                          日分（1行＝1品目、1行目がPC一覧のメイン表示になります）
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isSavingMenuDraft}
+                          onClick={() => setMenuDraft(null)}
+                          className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs font-bold hover:bg-gray-50"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSavingMenuDraft}
+                          onClick={handleSaveMenuDraft}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition"
+                        >
+                          {isSavingMenuDraft ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                          <span>この内容で保存</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {((menuDraft.detectedYear && menuDraft.detectedYear !== viewYear) ||
+                      (menuDraft.detectedMonth && menuDraft.detectedMonth !== viewMonth)) && (
+                      <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 flex items-center gap-2 text-xs font-bold text-rose-700">
+                        <AlertCircle size={16} className="shrink-0" />
+                        <span>
+                          注意：PDFには「{menuDraft.detectedYear || '?'}年{menuDraft.detectedMonth || '?'}月」と記載されています。現在表示中の「{viewYear}年{viewMonth}月」へ保存して問題ないかご確認ください。
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="divide-y divide-gray-100 max-h-[58vh] overflow-y-auto">
+                      {Array.from({ length: new Date(viewYear, viewMonth, 0).getDate() }, (_, idx) => idx + 1).map((d) => {
+                        const dKey = String(d);
+                        const dayObj = menuDraft.days?.[dKey] || {};
+                        const dow = new Date(viewYear, viewMonth - 1, d).getDay();
+                        const isKimitsu = menuDraft.facility === 'kimitsu';
+                        const lunchEntry = dayObj.lunch || null;
+                        const dinnerEntry = dayObj.dinner || null;
+                        return (
+                          <div key={d} className="p-3 flex flex-col sm:flex-row items-start gap-3">
+                            <div
+                              className={`w-16 shrink-0 font-extrabold text-xs pt-1 ${
+                                dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-600' : 'text-gray-800'
+                              }`}
+                            >
+                              {viewMonth}/{d} ({WEEKDAY_LABELS[dow]})
+                            </div>
+                            <div className={`flex-1 grid grid-cols-1 ${isKimitsu ? 'md:grid-cols-2' : ''} gap-3 w-full`}>
+                              {/* 昼食編集 */}
+                              <div className="space-y-1.5 bg-gray-50/70 p-2 rounded-lg border border-gray-200">
+                                <div className="text-[11px] font-extrabold text-blue-800">昼食（1行1品目）</div>
+                                <textarea
+                                  rows={3}
+                                  value={(lunchEntry?.items || []).join('\n')}
+                                  onChange={(e) => handleUpdateDraftDaySlot(d, 'lunch', 'itemsText', e.target.value)}
+                                  placeholder="献立なし"
+                                  className="w-full text-xs border border-gray-300 rounded px-2 py-1 bg-white focus:outline-none focus:ring-1 focus:ring-blue-400"
+                                />
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                                  <input
+                                    type="text"
+                                    value={lunchEntry?.nutrition?.energy || ''}
+                                    onChange={(e) => handleUpdateDraftDaySlot(d, 'lunch', 'energy', e.target.value)}
+                                    placeholder="kcal"
+                                    className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                  />
+                                  {isKimitsu && (
+                                    <>
+                                      <input
+                                        type="text"
+                                        value={lunchEntry?.nutrition?.protein || ''}
+                                        onChange={(e) => handleUpdateDraftDaySlot(d, 'lunch', 'protein', e.target.value)}
+                                        placeholder="たんぱく質"
+                                        className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={lunchEntry?.nutrition?.fat || ''}
+                                        onChange={(e) => handleUpdateDraftDaySlot(d, 'lunch', 'fat', e.target.value)}
+                                        placeholder="脂質"
+                                        className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                      />
+                                    </>
+                                  )}
+                                  <input
+                                    type="text"
+                                    value={lunchEntry?.nutrition?.salt || ''}
+                                    onChange={(e) => handleUpdateDraftDaySlot(d, 'lunch', 'salt', e.target.value)}
+                                    placeholder="食塩"
+                                    className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                  />
+                                </div>
+                              </div>
+
+                              {/* 夕食編集（君津のみ） */}
+                              {isKimitsu && (
+                                <div className="space-y-1.5 bg-indigo-50/40 p-2 rounded-lg border border-indigo-100">
+                                  <div className="text-[11px] font-extrabold text-indigo-800">夕食（1行1品目）</div>
+                                  <textarea
+                                    rows={3}
+                                    value={(dinnerEntry?.items || []).join('\n')}
+                                    onChange={(e) => handleUpdateDraftDaySlot(d, 'dinner', 'itemsText', e.target.value)}
+                                    placeholder="献立なし"
+                                    className="w-full text-xs border border-gray-300 rounded px-2 py-1 bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                                  />
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                                    <input
+                                      type="text"
+                                      value={dinnerEntry?.nutrition?.energy || ''}
+                                      onChange={(e) => handleUpdateDraftDaySlot(d, 'dinner', 'energy', e.target.value)}
+                                      placeholder="kcal"
+                                      className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={dinnerEntry?.nutrition?.protein || ''}
+                                      onChange={(e) => handleUpdateDraftDaySlot(d, 'dinner', 'protein', e.target.value)}
+                                      placeholder="たんぱく質"
+                                      className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={dinnerEntry?.nutrition?.fat || ''}
+                                      onChange={(e) => handleUpdateDraftDaySlot(d, 'dinner', 'fat', e.target.value)}
+                                      placeholder="脂質"
+                                      className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={dinnerEntry?.nutrition?.salt || ''}
+                                      onChange={(e) => handleUpdateDraftDaySlot(d, 'dinner', 'salt', e.target.value)}
+                                      placeholder="食塩"
+                                      className="text-[10px] border border-gray-200 rounded px-1.5 py-0.5 bg-white"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* ==================== タブ3: 食事設定（管理者専用） ==================== */}
           {activeTab === 'settings' && isEditable && (
@@ -1889,6 +2514,153 @@ const MealScheduleModal = ({
           )}
         </div>
       </div>
+
+      {/* 当日献立詳細モーダル（スマホのメニューアイコンタップ／PCのメニュークリック共通） */}
+      {menuDetailModalDay !== null && (() => {
+        const daysInViewMonth = new Date(viewYear, viewMonth, 0).getDate();
+        const detailDow = new Date(viewYear, viewMonth - 1, menuDetailModalDay).getDay();
+        const summary = getDayMenuSummary(mealMenuDoc, menuDetailModalDay);
+        return (
+          <div
+            className="fixed inset-0 z-[150] bg-black/55 flex items-center justify-center p-3"
+            {...createSafeBackdropProps(() => setMenuDetailModalDay(null))}
+          >
+            <div
+              className="bg-white rounded-xl shadow-2xl border border-amber-200 w-full max-w-md max-h-[85dvh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 bg-gradient-to-r from-amber-50 to-orange-50 border-b border-amber-200 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <BookOpen size={17} className="text-amber-600 shrink-0" />
+                  <h3 className="font-extrabold text-sm sm:text-base text-amber-950 truncate">
+                    {viewMonth}月{menuDetailModalDay}日（{WEEKDAY_LABELS[detailDow]}）の献立
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={menuDetailModalDay <= 1}
+                    onClick={() => setMenuDetailModalDay((d) => Math.max(1, d - 1))}
+                    className="p-1 rounded hover:bg-amber-100 text-gray-600 disabled:opacity-30"
+                    title="前日"
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={menuDetailModalDay >= daysInViewMonth}
+                    onClick={() => setMenuDetailModalDay((d) => Math.min(daysInViewMonth, d + 1))}
+                    className="p-1 rounded hover:bg-amber-100 text-gray-600 disabled:opacity-30"
+                    title="翌日"
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMenuDetailModalDay(null)}
+                    className="p-1 rounded hover:bg-amber-100 text-gray-500 ml-1"
+                    aria-label="閉じる"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-gray-50">
+                {/* 君津（昼・夕） */}
+                <div className="bg-white rounded-xl border border-blue-200 overflow-hidden shadow-2xs">
+                  <div className="px-3 py-1.5 bg-blue-50 border-b border-blue-200 flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-blue-900">○ 玄々堂君津病院</span>
+                    <span className="text-[10px] font-bold text-blue-700">昼食・夕食</span>
+                  </div>
+                  {summary.kimitsuLunch || summary.kimitsuDinner ? (
+                    <div className="divide-y divide-gray-100">
+                      {summary.kimitsuLunch && (
+                        <div className="p-3 space-y-1.5">
+                          <div className="inline-block px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-extrabold">
+                            昼食
+                          </div>
+                          <ul className="space-y-0.5 text-xs text-gray-800">
+                            {summary.kimitsuLunch.items.map((dish, idx) => (
+                              <li key={idx} className={idx === 0 ? 'font-extrabold text-gray-950' : 'text-gray-700'}>
+                                ・{dish}
+                              </li>
+                            ))}
+                          </ul>
+                          {summary.kimitsuLunch.nutritionText && (
+                            <div className="pt-1 text-[10.5px] font-medium text-gray-500 border-t border-dashed border-gray-200">
+                              {summary.kimitsuLunch.nutritionText}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {summary.kimitsuDinner && (
+                        <div className="p-3 space-y-1.5">
+                          <div className="inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-extrabold">
+                            夕食
+                          </div>
+                          <ul className="space-y-0.5 text-xs text-gray-800">
+                            {summary.kimitsuDinner.items.map((dish, idx) => (
+                              <li key={idx} className={idx === 0 ? 'font-extrabold text-gray-950' : 'text-gray-700'}>
+                                ・{dish}
+                              </li>
+                            ))}
+                          </ul>
+                          {summary.kimitsuDinner.nutritionText && (
+                            <div className="pt-1 text-[10.5px] font-medium text-gray-500 border-t border-dashed border-gray-200">
+                              {summary.kimitsuDinner.nutritionText}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3 text-xs text-gray-400">この日の君津献立は未登録です</div>
+                  )}
+                </div>
+
+                {/* 木更津（昼） */}
+                <div className="bg-white rounded-xl border border-amber-200 overflow-hidden shadow-2xs">
+                  <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-amber-950">◎ 木更津（木クリ）</span>
+                    <span className="text-[10px] font-bold text-amber-800">昼食</span>
+                  </div>
+                  {summary.kisarazuLunch ? (
+                    <div className="p-3 space-y-1.5">
+                      <ul className="space-y-0.5 text-xs text-gray-800">
+                        {summary.kisarazuLunch.items.map((dish, idx) => (
+                          <li key={idx} className={idx === 0 ? 'font-extrabold text-gray-950' : 'text-gray-700'}>
+                            ・{dish}
+                          </li>
+                        ))}
+                      </ul>
+                      {summary.kisarazuLunch.nutritionText && (
+                        <div className="pt-1 text-[10.5px] font-medium text-gray-500 border-t border-dashed border-gray-200">
+                          {summary.kisarazuLunch.nutritionText}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3 text-xs text-gray-400">
+                      {detailDow === 0 ? '日曜日のため木更津の献立はありません' : 'この日の木更津献立は未登録です'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-4 py-2.5 bg-white border-t border-gray-200 flex justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMenuDetailModalDay(null)}
+                  className="px-4 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-900 text-white text-xs font-bold transition"
+                >
+                  閉じる
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

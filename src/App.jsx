@@ -26415,6 +26415,7 @@ ${messageText}`;
       isEditable={isMasterAdmin}
       db={db}
       appId={appId}
+      callGeminiFn={callGemini}
       onUpdateStaffMealConfig={handleUpdateStaffMealConfig}
       onUpdateMealSettings={handleUpdateMealSettings}
       onNotify={(msg) => showHeaderNotice(msg, 'success')}
