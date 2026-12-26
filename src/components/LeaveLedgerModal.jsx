@@ -26,7 +26,8 @@ import {
   PARTTIME_TENURE_LABELS,
   PARTTIME_GRANT_PRESETS,
   resolveStaffLedgerEntry,
-  buildPrevYearGrantCarryOver,
+  computePrevYearCarryOverPreview,
+  applyPrevYearCarryOverPreview,
   resolveMonthlyOffQuotas,
   computeFiscalYearLeaveSummary,
   resolveLeaveThemeByOffCategory,
@@ -76,6 +77,12 @@ export default function LeaveLedgerModal({
   const [fetchedSchedulesById, setFetchedSchedulesById] = useState({});
   const [isLoadingFY, setIsLoadingFY] = useState(false);
   const [isCarryingPrevGrant, setIsCarryingPrevGrant] = useState(false);
+  const [carryOverPreview, setCarryOverPreview] = useState(null);
+  const [carryOverOptions, setCarryOverOptions] = useState({
+    granted: true,
+    carryOver: true,
+    accumulated: true,
+  });
 
   const [draftEntries, setDraftEntries] = useState({});
   const [draftDesignatedQuotas, setDraftDesignatedQuotas] = useState({});
@@ -110,6 +117,7 @@ export default function LeaveLedgerModal({
     setPresetAnchorRect(null);
     setPresetPopoverPos(null);
     setSpecialEditStaffId(null);
+    setCarryOverPreview(null);
     setIsDirty(false);
     setAutoSaveStatus('idle');
   }, [isOpen, initialFiscalYear, initialTab, initialStaffId]);
@@ -467,52 +475,84 @@ export default function LeaveLedgerModal({
     });
   };
 
-  const handleCarryOverPrevYearGrants = async () => {
+  const handleOpenCarryOverPreview = async () => {
     if (!isEditable || !db || !appId || isCarryingPrevGrant) return;
     const prevFY = fiscalYear - 1;
     setIsCarryingPrevGrant(true);
     try {
-      const prevLedgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${prevFY}`);
-      const prevSnap = await getDoc(prevLedgerRef);
-      const prevDoc = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
+      let prevDoc = null;
+      let prevSchedulesById = {};
+
+      if (prevFY === currentFiscalYear) {
+        prevDoc = currentLedgerDoc;
+        prevSchedulesById = currentSchedulesById || {};
+      } else {
+        const prevFyMonths = getFiscalYearMonths(prevFY);
+        const prevLedgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${prevFY}`);
+        const [prevSnap, ...schedResults] = await Promise.all([
+          getDoc(prevLedgerRef).catch(() => null),
+          ...prevFyMonths.map(({ scheduleId }) =>
+            getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId))
+              .then((snap) => ({ scheduleId, data: snap.exists() ? snap.data() : null }))
+              .catch(() => ({ scheduleId, data: null }))
+          ),
+        ]);
+        prevDoc = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
+        schedResults.forEach(({ scheduleId, data }) => {
+          if (data) prevSchedulesById[scheduleId] = data;
+        });
+      }
+
       if (!prevDoc || !prevDoc.staffEntries || Object.keys(prevDoc.staffEntries).length === 0) {
-        window.alert(`${prevFY}年度の付与データが見つかりません。先に${prevFY}年度の年間休暇管理簿を保存してください。`);
+        window.alert(`${prevFY}年度の年休台帳データが見つかりません。先に${prevFY}年度の年間休暇管理簿を保存してください。`);
         return;
       }
 
-      const result = buildPrevYearGrantCarryOver({
+      const preview = computePrevYearCarryOverPreview({
+        prevFiscalYear: prevFY,
         staffList,
         draftEntries,
         baseLedgerDoc,
         prevLedgerDoc: prevDoc,
+        prevSchedulesById,
+        shiftDefs,
+        categoryDefs,
+        clinicClosedDays,
+        helpers,
       });
 
-      if (result.eligibleCount === 0) {
-        window.alert(`${prevFY}年度から引き継げる対象職員の付与データが見つかりませんでした。`);
-        return;
-      }
-      if (result.changedCount === 0) {
-        window.alert(
-          `管理対象（正職員${result.fulltimeCount}名・パート${result.parttimeCount}名）の今年度付与は、すでに${prevFY}年度と同じ日数になっています。`
-        );
+      if (preview.eligibleCount === 0) {
+        window.alert(`${prevFY}年度から引き継げる管理対象職員のデータが見つかりませんでした。`);
         return;
       }
 
-      const ok = window.confirm(
-        `${prevFY}年度の「今年度付与」を参照し、${fiscalYear}年度の「今年度付与」へ反映します。\n` +
-          `対象：正職員 ${result.fulltimeCount}名・パート ${result.parttimeCount}名（計 ${result.eligibleCount}名／変更あり ${result.changedCount}名）\n` +
-          `※前年度繰越・積立・特別休暇は変更されません。\nよろしいですか？`
-      );
-      if (!ok) return;
-
-      setDraftEntries(result.nextEntries);
-      markDirty();
+      setCarryOverOptions({
+        granted: true,
+        carryOver: true,
+        accumulated: true,
+      });
+      setCarryOverPreview(preview);
     } catch (err) {
-      console.error('Prev year grant carry-over error:', err);
+      console.error('Prev year carry-over preview error:', err);
       window.alert(`${prevFY}年度データの読み込みに失敗しました。通信状況を確認してください。`);
     } finally {
       setIsCarryingPrevGrant(false);
     }
+  };
+
+  const handleApplyCarryOverPreview = () => {
+    if (!carryOverPreview) return;
+    const { granted, carryOver, accumulated } = carryOverOptions;
+    if (!granted && !carryOver && !accumulated) return;
+    const { nextEntries } = applyPrevYearCarryOverPreview({
+      preview: carryOverPreview,
+      draftEntries,
+      baseLedgerDoc,
+      options: carryOverOptions,
+    });
+    setDraftEntries(nextEntries);
+    markDirty();
+    setCarryOverPreview(null);
   };
 
   const handleChangeFiscalYear = async (delta) => {
@@ -522,6 +562,7 @@ export default function LeaveLedgerModal({
     setPresetPickerStaffId(null);
     setPresetAnchorRect(null);
     setSpecialEditStaffId(null);
+    setCarryOverPreview(null);
     setFiscalYear((prev) => prev + delta);
   };
 
@@ -778,16 +819,16 @@ export default function LeaveLedgerModal({
                       <button
                         type="button"
                         disabled={isCarryingPrevGrant || isLoadingFY}
-                        onClick={handleCarryOverPrevYearGrants}
+                        onClick={handleOpenCarryOverPreview}
                         className="px-2 py-1 rounded border border-violet-300 bg-violet-50 hover:bg-violet-100 disabled:opacity-50 text-violet-800 font-bold flex items-center gap-1 transition"
-                        title={`${fiscalYear - 1}年度の「今年度付与」を参照して、管理対象（正職員・パート）の${fiscalYear}年度付与へ反映します（自動で保存されます）`}
+                        title={`${fiscalYear - 1}年度の付与・12ヶ月実績を集計し、今年度付与・前年度繰越・積立をプレビュー確認のうえ反映します`}
                       >
                         {isCarryingPrevGrant ? (
                           <Loader2 size={13} className="animate-spin" />
                         ) : (
                           <History size={13} />
                         )}
-                        <span>{fiscalYear - 1}年度付与を引継</span>
+                        <span>{fiscalYear - 1}年度から引継</span>
                       </button>
                       <button
                         type="button"
@@ -1469,6 +1510,331 @@ export default function LeaveLedgerModal({
               </div>
             </div>
           )}
+          {/* 前年度からの引き継ぎプレビュー確認モーダル */}
+          {carryOverPreview && isEditable && (() => {
+            const eligibleRows = carryOverPreview.rows.filter((r) => r.status === 'eligible');
+            const grantedChangedCount = eligibleRows.filter((r) => r.changes.granted).length;
+            const carryOverChangedCount = eligibleRows.filter((r) => r.changes.carryOver).length;
+            const accumulatedChangedCount = eligibleRows.filter((r) => r.changes.accumulated).length;
+            const selectedAny =
+              carryOverOptions.granted || carryOverOptions.carryOver || carryOverOptions.accumulated;
+            const selectedChangedStaffCount = eligibleRows.filter(
+              (r) =>
+                (carryOverOptions.granted && r.changes.granted) ||
+                (carryOverOptions.carryOver && r.changes.carryOver) ||
+                (carryOverOptions.accumulated && r.changes.accumulated)
+            ).length;
+
+            return (
+              <div
+                className="fixed inset-0 z-[135] bg-black/55 flex items-center justify-center p-2 sm:p-4"
+                {...createSafeBackdropProps(() => setCarryOverPreview(null))}
+              >
+                <div
+                  className="bg-white rounded-xl shadow-2xl border border-violet-200 w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* ヘッダー */}
+                  <div className="px-4 py-3 bg-violet-50 border-b border-violet-200 flex items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <History size={18} className="text-violet-700 shrink-0" />
+                      <div className="min-w-0">
+                        <h4 className="font-extrabold text-sm sm:text-base text-violet-950 truncate">
+                          {carryOverPreview.prevFiscalYear}年度 → {fiscalYear}年度 引き継ぎプレビュー
+                        </h4>
+                        <p className="text-[11px] text-violet-800/80">
+                          対象：正職員 {carryOverPreview.fulltimeCount}名・パート {carryOverPreview.parttimeCount}名（計 {carryOverPreview.eligibleCount}名）
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCarryOverPreview(null)}
+                      className="p-1.5 rounded text-gray-500 hover:bg-violet-100 hover:text-gray-800 transition"
+                      aria-label="閉じる"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  {/* ルール案内＆未確定月アラート＆反映項目チェック */}
+                  <div className="px-4 py-2.5 bg-gray-50 border-b space-y-2 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-gray-600">
+                        計算ルール：繰越＝前年度の今年度付与残（0.5日単位）／ 積立＝前年度積立残＋時効繰越残（年最大7日・累計上限14日・0.5日端数そのまま・正職員/パート共通）
+                      </span>
+                      {carryOverPreview.finalizedMonthsCount < carryOverPreview.totalMonthsCount && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold">
+                          <AlertTriangle size={12} />
+                          <span>
+                            {carryOverPreview.prevFiscalYear}年度の確定済シフト: {carryOverPreview.finalizedMonthsCount}/{carryOverPreview.totalMonthsCount}ヶ月（確定後に再実行可）
+                          </span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
+                      <span className="font-bold text-gray-700">反映する項目：</span>
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-violet-200 bg-white cursor-pointer select-none font-bold text-gray-800">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-violet-600"
+                          checked={carryOverOptions.granted}
+                          onChange={(e) =>
+                            setCarryOverOptions((prev) => ({ ...prev, granted: e.target.checked }))
+                          }
+                        />
+                        <span>今年度付与</span>
+                        <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-violet-100 text-violet-800">
+                          変更 {grantedChangedCount}名
+                        </span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 bg-white cursor-pointer select-none font-bold text-gray-800">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-blue-600"
+                          checked={carryOverOptions.carryOver}
+                          onChange={(e) =>
+                            setCarryOverOptions((prev) => ({ ...prev, carryOver: e.target.checked }))
+                          }
+                        />
+                        <span>前年度繰越</span>
+                        <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-blue-100 text-blue-800">
+                          変更 {carryOverChangedCount}名
+                        </span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 bg-white cursor-pointer select-none font-bold text-gray-800">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-emerald-600"
+                          checked={carryOverOptions.accumulated}
+                          onChange={(e) =>
+                            setCarryOverOptions((prev) => ({ ...prev, accumulated: e.target.checked }))
+                          }
+                        />
+                        <span>積立</span>
+                        <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">
+                          変更 {accumulatedChangedCount}名
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* 全員分の計算結果プレビューテーブル */}
+                  <div className="flex-1 overflow-auto p-3 bg-white">
+                    <table className="w-full border-separate border-spacing-0 text-xs border border-gray-200 rounded-lg">
+                      <thead className="sticky top-0 z-10 bg-gray-100 text-gray-700">
+                        <tr>
+                          <th className="border-b border-r px-2.5 py-2 text-left whitespace-nowrap">職員名</th>
+                          <th className="border-b border-r px-2 py-2 text-left whitespace-nowrap">
+                            {carryOverPreview.prevFiscalYear}年度実績（取得 / 残）
+                          </th>
+                          <th
+                            className={`border-b border-r px-2 py-2 text-center whitespace-nowrap ${
+                              carryOverOptions.granted ? 'bg-violet-50/70 text-violet-900' : 'text-gray-400'
+                            }`}
+                          >
+                            今年度付与
+                          </th>
+                          <th
+                            className={`border-b border-r px-2 py-2 text-center whitespace-nowrap ${
+                              carryOverOptions.carryOver ? 'bg-blue-50/70 text-blue-900' : 'text-gray-400'
+                            }`}
+                          >
+                            前年度繰越
+                          </th>
+                          <th
+                            className={`border-b px-2 py-2 text-center whitespace-nowrap ${
+                              carryOverOptions.accumulated ? 'bg-emerald-50/70 text-emerald-900' : 'text-gray-400'
+                            }`}
+                          >
+                            積立（上限14日）
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {carryOverPreview.rows.map((row) => {
+                          if (row.status !== 'eligible') {
+                            return (
+                              <tr key={row.staff.id} className="bg-gray-50/60 text-gray-400">
+                                <td className="border-b border-r px-2.5 py-1.5 whitespace-nowrap">
+                                  <span className="font-bold">{row.staff.name}</span>
+                                  <span className="ml-1.5 text-[10px]">
+                                    ({LEAVE_SCOPE_OPTIONS.find((o) => o.value === row.scope)?.label || row.scope})
+                                  </span>
+                                </td>
+                                <td colSpan={4} className="border-b px-2.5 py-1.5 text-[11px]">
+                                  {row.reason}（変更なし）
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return (
+                            <tr key={row.staff.id} className="hover:bg-gray-50/80">
+                              <td className="border-b border-r px-2.5 py-1.5 whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-gray-800">{row.staff.name}</span>
+                                  <span
+                                    className={`px-1 py-[0.5px] rounded text-[9.5px] font-bold border ${
+                                      row.scope === 'parttime'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-gray-100 text-gray-600 border-gray-200'
+                                    }`}
+                                  >
+                                    {row.scope === 'parttime' ? 'パート' : '正職員'}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="border-b border-r px-2 py-1.5 text-[11px] text-gray-600 whitespace-nowrap">
+                                <span>取得 {formatLeaveDays(row.prev.paidUsed)}</span>
+                                <span className="mx-1 text-gray-300">|</span>
+                                <span>
+                                  付与残 <strong className="text-gray-800">{formatLeaveDays(row.prev.remGranted)}</strong>/{formatLeaveDays(row.prev.granted)}
+                                </span>
+                                <span className="mx-1 text-gray-300">|</span>
+                                <span>
+                                  繰越残 <strong className="text-gray-800">{formatLeaveDays(row.prev.remCarryOver)}</strong>/{formatLeaveDays(row.prev.carryOver)}
+                                </span>
+                                <span className="mx-1 text-gray-300">|</span>
+                                <span>
+                                  積立残 <strong className="text-gray-800">{formatLeaveDays(row.prev.remAccumulated)}</strong>/{formatLeaveDays(row.prev.accumulated)}
+                                </span>
+                              </td>
+
+                              {/* 今年度付与 */}
+                              <td
+                                className={`border-b border-r px-2 py-1.5 text-center whitespace-nowrap ${
+                                  !carryOverOptions.granted
+                                    ? 'text-gray-300 bg-gray-50/40'
+                                    : row.changes.granted
+                                      ? 'bg-violet-50/70'
+                                      : ''
+                                }`}
+                              >
+                                {carryOverOptions.granted ? (
+                                  row.changes.granted ? (
+                                    <span>
+                                      <span className="text-gray-400">{formatLeaveDays(row.current.granted)}</span>
+                                      <span className="mx-1 text-violet-500 font-bold">→</span>
+                                      <strong className="text-violet-800">{formatLeaveDays(row.next.granted)}</strong>
+                                    </span>
+                                  ) : (
+                                    <span className="text-gray-500">{formatLeaveDays(row.next.granted)}（変更なし）</span>
+                                  )
+                                ) : (
+                                  <span>{formatLeaveDays(row.current.granted)}（対象外）</span>
+                                )}
+                              </td>
+
+                              {/* 前年度繰越 */}
+                              <td
+                                className={`border-b border-r px-2 py-1.5 text-center whitespace-nowrap ${
+                                  !carryOverOptions.carryOver
+                                    ? 'text-gray-300 bg-gray-50/40'
+                                    : row.changes.carryOver
+                                      ? 'bg-blue-50/70'
+                                      : ''
+                                }`}
+                              >
+                                {carryOverOptions.carryOver ? (
+                                  row.changes.carryOver ? (
+                                    <span>
+                                      <span className="text-gray-400">{formatLeaveDays(row.current.carryOver)}</span>
+                                      <span className="mx-1 text-blue-500 font-bold">→</span>
+                                      <strong className="text-blue-800">{formatLeaveDays(row.next.carryOver)}</strong>
+                                    </span>
+                                  ) : (
+                                    <span className="text-gray-500">{formatLeaveDays(row.next.carryOver)}（変更なし）</span>
+                                  )
+                                ) : (
+                                  <span>{formatLeaveDays(row.current.carryOver)}（対象外）</span>
+                                )}
+                              </td>
+
+                              {/* 積立 */}
+                              <td
+                                className={`border-b px-2 py-1.5 text-center whitespace-nowrap ${
+                                  !carryOverOptions.accumulated
+                                    ? 'text-gray-300 bg-gray-50/40'
+                                    : row.changes.accumulated
+                                      ? 'bg-emerald-50/70'
+                                      : ''
+                                }`}
+                              >
+                                {carryOverOptions.accumulated ? (
+                                  <div className="inline-flex items-center gap-1 flex-wrap justify-center">
+                                    {row.changes.accumulated ? (
+                                      <span>
+                                        <span className="text-gray-400">{formatLeaveDays(row.current.accumulated)}</span>
+                                        <span className="mx-1 text-emerald-500 font-bold">→</span>
+                                        <strong className="text-emerald-800">{formatLeaveDays(row.next.accumulated)}</strong>
+                                      </span>
+                                    ) : (
+                                      <span className="text-gray-500">{formatLeaveDays(row.next.accumulated)}（変更なし）</span>
+                                    )}
+                                    {row.next.addedAccumulated > 0 && (
+                                      <span className="px-1 py-[0.5px] rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-bold">
+                                        +{formatLeaveDays(row.next.addedAccumulated)}
+                                      </span>
+                                    )}
+                                    {row.next.lostDays > 0 && (
+                                      <span
+                                        className="px-1 py-[0.5px] rounded bg-gray-100 text-gray-500 text-[9.5px]"
+                                        title={`時効繰越残 ${formatLeaveDays(row.prev.remCarryOver)}日のうち、年7日／累計14日上限により ${formatLeaveDays(row.next.lostDays)}日は失効`}
+                                      >
+                                        失効{formatLeaveDays(row.next.lostDays)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span>{formatLeaveDays(row.current.accumulated)}（対象外）</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* フッター */}
+                  <div className="px-4 py-3 bg-gray-50 border-t flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div className="text-xs text-gray-600">
+                      {!selectedAny ? (
+                        <span className="text-rose-600 font-bold">反映する項目を1つ以上選択してください</span>
+                      ) : selectedChangedStaffCount === 0 ? (
+                        <span>選択中の項目に変更対象はありません（すべて現在の値と同じです）</span>
+                      ) : (
+                        <span>
+                          選択項目で <strong className="text-violet-900">{selectedChangedStaffCount}名</strong> の値が更新されます（特別休暇・備考は変更されません）
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCarryOverPreview(null)}
+                        className="px-3.5 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-100 text-gray-700 text-xs font-bold transition"
+                      >
+                        キャンセル
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selectedAny}
+                        onClick={handleApplyCarryOverPreview}
+                        className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-45 text-white text-xs font-bold shadow-xs flex items-center gap-1.5 transition"
+                      >
+                        <Check size={14} />
+                        <span>選択項目を反映（自動保存）</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* ▼付与プリセット選択フローティングポップオーバー（モーダル枠内に自動で収まるよう上下左右調整） */}
           {presetPickerStaffId && isEditable && (() => {
             const targetPresetStaff = staffList.find((s) => s.id === presetPickerStaffId);

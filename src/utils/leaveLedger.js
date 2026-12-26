@@ -512,71 +512,210 @@ export const isDesignatedOffShiftDef = (def, categoryDefs = {}, helpers = {}) =>
  */
 export const isHolidayOffShiftDef = (def) => Boolean(def && def.offSubType === 'holiday_off');
 
+export const MAX_ANNUAL_ACCUMULATION_ADD = 7;
+export const MAX_TOTAL_ACCUMULATION = 14;
+
 /**
- * 前年度台帳（prevLedgerDoc）の「今年度付与（granted）」を参照し、
- * 当年度の管理対象（正職員・パート）ドラフトへ手動引き継ぎする更新結果を生成する
+ * 前年度台帳と前年度12ヶ月スケジュールから、次年度の「今年度付与・前年度繰越・積立」の
+ * 引き継ぎ候補（プレビュー行）を一括計算する。
+ *
+ * ルール（正職員・パート共通、対象外は除く）：
+ * - 今年度付与: 前年度の今年度付与（granted）を引き継ぎ
+ * - 前年度繰越: 前年度の今年度付与残（remGranted、0.5日単位そのまま）
+ * - 積立: 前年度の積立残（remAccumulated）＋ min(7, 前年度の繰越残 remCarryOver) を累計上限14日でキャップ（0.5日端数そのまま）
  */
-export const buildPrevYearGrantCarryOver = ({
+export const computePrevYearCarryOverPreview = ({
+  prevFiscalYear,
   staffList = [],
   draftEntries = {},
   baseLedgerDoc = null,
   prevLedgerDoc = null,
+  prevSchedulesById = {},
+  shiftDefs = {},
+  categoryDefs = {},
+  clinicClosedDays = [],
+  helpers = {},
 }) => {
-  const nextEntries = { ...draftEntries };
   const prevStaffEntries = prevLedgerDoc?.staffEntries || null;
-  let eligibleCount = 0;
-  let fulltimeCount = 0;
-  let parttimeCount = 0;
-  let changedCount = 0;
+  const prevFyMonths = getFiscalYearMonths(prevFiscalYear);
+  let finalizedMonthsCount = 0;
+  prevFyMonths.forEach(({ scheduleId }) => {
+    if (prevSchedulesById?.[scheduleId]?.isFinalized) finalizedMonthsCount += 1;
+  });
 
   if (!prevStaffEntries || typeof prevStaffEntries !== 'object') {
     return {
-      nextEntries,
-      eligibleCount,
-      fulltimeCount,
-      parttimeCount,
-      changedCount,
+      prevFiscalYear,
+      finalizedMonthsCount,
+      totalMonthsCount: prevFyMonths.length,
+      rows: [],
+      eligibleCount: 0,
+      fulltimeCount: 0,
+      parttimeCount: 0,
     };
   }
 
+  const prevSummary = computeFiscalYearLeaveSummary({
+    fiscalYear: prevFiscalYear,
+    staffList,
+    schedulesById: prevSchedulesById,
+    ledgerDoc: prevLedgerDoc,
+    shiftDefs,
+    categoryDefs,
+    clinicClosedDays,
+    helpers,
+  });
+
+  const rows = [];
+  let eligibleCount = 0;
+  let fulltimeCount = 0;
+  let parttimeCount = 0;
+
   staffList.forEach((staff) => {
     if (!staff?.id) return;
-    const cur = nextEntries[staff.id] || resolveStaffLedgerEntry(staff, baseLedgerDoc);
-    if (cur.scope === 'excluded') return;
+    const cur = draftEntries[staff.id] || resolveStaffLedgerEntry(staff, baseLedgerDoc);
+    const prevSaved = prevStaffEntries[staff.id] || null;
+    const prevStat = prevSummary.byStaff[staff.id] || null;
 
-    const prevSaved = prevStaffEntries[staff.id];
-    const hasValidPrevGrant =
-      prevSaved &&
-      prevSaved.scope !== 'excluded' &&
-      prevSaved.granted !== undefined &&
-      prevSaved.granted !== null &&
-      prevSaved.granted !== '' &&
-      Number.isFinite(Number(prevSaved.granted));
+    if (cur.scope === 'excluded') {
+      rows.push({
+        staff,
+        status: 'excluded',
+        reason: '当年度対象外',
+        scope: cur.scope,
+        current: cur,
+      });
+      return;
+    }
 
-    if (!hasValidPrevGrant) return;
+    const hasPrevEntry = Boolean(prevSaved && prevSaved.scope !== 'excluded' && prevStat);
+    if (!hasPrevEntry) {
+      rows.push({
+        staff,
+        status: 'no_prev',
+        reason: prevSaved?.scope === 'excluded' ? '前年度対象外' : '前年度データなし',
+        scope: cur.scope,
+        current: cur,
+      });
+      return;
+    }
 
-    const nextGranted = roundHalf(Math.max(0, Number(prevSaved.granted)));
+    const prevGranted = roundHalf(Math.max(0, Number(prevStat.entry.granted) || 0));
+    const prevCarryOver = roundHalf(Math.max(0, Number(prevStat.entry.carryOver) || 0));
+    const prevAccumulated = roundHalf(Math.max(0, Number(prevStat.entry.accumulated) || 0));
+    const prevPaidUsed = roundHalf(Math.max(0, Number(prevStat.paidUsedTotal) || 0));
+    const prevSekkyuUsed = roundHalf(Math.max(0, Number(prevStat.sekkyuUsed) || 0));
+    const prevRemGranted = roundHalf(Math.max(0, Number(prevStat.remGranted) || 0));
+    const prevRemCarryOver = roundHalf(Math.max(0, Number(prevStat.remCarryOver) || 0));
+    const prevRemAccumulated = roundHalf(Math.max(0, Number(prevStat.remAccumulated) || 0));
+
+    const nextGranted = prevGranted;
+    const nextCarryOver = prevRemGranted;
+    const addedAccumulatedRaw = roundHalf(Math.min(MAX_ANNUAL_ACCUMULATION_ADD, prevRemCarryOver));
+    const nextAccumulated = roundHalf(
+      Math.min(MAX_TOTAL_ACCUMULATION, prevRemAccumulated + addedAccumulatedRaw)
+    );
+    const actualAddedAccumulated = roundHalf(Math.max(0, nextAccumulated - prevRemAccumulated));
+    const lostDays = roundHalf(Math.max(0, prevRemCarryOver - actualAddedAccumulated));
+
     eligibleCount += 1;
     if (cur.scope === 'parttime') parttimeCount += 1;
     else fulltimeCount += 1;
 
-    if (roundHalf(Number(cur.granted) || 0) !== nextGranted) {
-      changedCount += 1;
-    }
-
-    nextEntries[staff.id] = {
-      ...cur,
-      granted: nextGranted,
-    };
+    rows.push({
+      staff,
+      status: 'eligible',
+      scope: cur.scope,
+      current: {
+        granted: roundHalf(Number(cur.granted) || 0),
+        carryOver: roundHalf(Number(cur.carryOver) || 0),
+        accumulated: roundHalf(Number(cur.accumulated) || 0),
+      },
+      prev: {
+        granted: prevGranted,
+        carryOver: prevCarryOver,
+        accumulated: prevAccumulated,
+        paidUsed: prevPaidUsed,
+        sekkyuUsed: prevSekkyuUsed,
+        remGranted: prevRemGranted,
+        remCarryOver: prevRemCarryOver,
+        remAccumulated: prevRemAccumulated,
+      },
+      next: {
+        granted: nextGranted,
+        carryOver: nextCarryOver,
+        accumulated: nextAccumulated,
+        addedAccumulated: actualAddedAccumulated,
+        lostDays,
+      },
+      changes: {
+        granted: roundHalf(Number(cur.granted) || 0) !== nextGranted,
+        carryOver: roundHalf(Number(cur.carryOver) || 0) !== nextCarryOver,
+        accumulated: roundHalf(Number(cur.accumulated) || 0) !== nextAccumulated,
+      },
+    });
   });
 
   return {
-    nextEntries,
+    prevFiscalYear,
+    finalizedMonthsCount,
+    totalMonthsCount: prevFyMonths.length,
+    rows,
     eligibleCount,
     fulltimeCount,
     parttimeCount,
-    changedCount,
   };
+};
+
+/**
+ * プレビュー結果から選択された項目（granted / carryOver / accumulated）だけをドラフトへ反映する
+ */
+export const applyPrevYearCarryOverPreview = ({
+  preview,
+  draftEntries = {},
+  baseLedgerDoc = null,
+  options = { granted: true, carryOver: true, accumulated: true },
+}) => {
+  const nextEntries = { ...draftEntries };
+  const applyGranted = Boolean(options?.granted);
+  const applyCarryOver = Boolean(options?.carryOver);
+  const applyAccumulated = Boolean(options?.accumulated);
+  let updatedStaffCount = 0;
+
+  if (!preview || !Array.isArray(preview.rows)) {
+    return { nextEntries, updatedStaffCount };
+  }
+
+  preview.rows.forEach((row) => {
+    if (row.status !== 'eligible' || !row.staff?.id) return;
+    const staffId = row.staff.id;
+    const cur = nextEntries[staffId] || resolveStaffLedgerEntry(row.staff, baseLedgerDoc);
+    const patch = {};
+    let hasChange = false;
+
+    if (applyGranted) {
+      patch.granted = row.next.granted;
+      if (roundHalf(Number(cur.granted) || 0) !== row.next.granted) hasChange = true;
+    }
+    if (applyCarryOver) {
+      patch.carryOver = row.next.carryOver;
+      if (roundHalf(Number(cur.carryOver) || 0) !== row.next.carryOver) hasChange = true;
+    }
+    if (applyAccumulated) {
+      patch.accumulated = row.next.accumulated;
+      if (roundHalf(Number(cur.accumulated) || 0) !== row.next.accumulated) hasChange = true;
+    }
+
+    if (Object.keys(patch).length > 0) {
+      nextEntries[staffId] = {
+        ...cur,
+        ...patch,
+      };
+      if (hasChange) updatedStaffCount += 1;
+    }
+  });
+
+  return { nextEntries, updatedStaffCount };
 };
 
 /**
