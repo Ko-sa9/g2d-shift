@@ -12,6 +12,7 @@ import {
   Keyboard,
 } from 'lucide-react';
 import { buildMondayFirstWeeks, getKikuriDayMembers } from '../utils/kikuriSchedule';
+import { formatAdminShiftEditorTooltip } from '../utils/scheduleProtection';
 
 const WEEKDAY_LABELS_MON_FIRST = ['月', '火', '水', '木', '金', '土', '日'];
 const WORK_WEEKDAY_INDEXES = [0, 1, 2, 3, 4, 5]; // 月〜土の6列
@@ -199,6 +200,7 @@ export default function KikuriScheduleView({
   shiftData = {},
   taskData = {},
   bellData = {},
+  userInputs = {},
   shiftDefs = {},
   categoryDefs = {},
   kikuriEvents = {},
@@ -800,7 +802,13 @@ export default function KikuriScheduleView({
                                           setEventPopup(null);
                                           onCellClick?.(e, staff.id, d, 'shift');
                                         }}
-                                        title={`シフト: ${m.shiftDef?.label || m.shiftCode}（クリックして変更）`}
+                                        title={[
+                                          `シフト: ${m.shiftDef?.label || m.shiftCode}`,
+                                          formatAdminShiftEditorTooltip(userInputs?.[staff.id]?.[d], Boolean(m.shiftCode)),
+                                          canEdit ? 'クリックして変更' : '',
+                                        ]
+                                          .filter(Boolean)
+                                          .join('\n')}
                                         className={`min-w-[26px] h-[22px] px-1 rounded border text-[10.5px] font-extrabold flex items-center justify-center transition ${
                                           isShiftActive
                                             ? 'ring-2 ring-blue-500 bg-blue-50 border-blue-400'

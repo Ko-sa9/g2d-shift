@@ -38,10 +38,48 @@ export const hasAnyUserInputMeta = (entry) =>
         entry.teamShiftBy ||
         entry.teamTaskBy ||
         entry.editedShiftBy ||
+        entry.editedShiftByName ||
+        entry.editedShiftAt ||
         entry.editedTaskBy ||
         entry.editedBellBy ||
         entry.editedLeaderBy)
   );
+
+/**
+ * ISO日時文字列を "M/D HH:mm" 形式へ整形（無効値時は空文字）
+ */
+export const formatAdminEditDateTime = (isoStr) => {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '';
+  const mm = d.getMonth() + 1;
+  const dd = d.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}/${dd} ${hh}:${mi}`;
+};
+
+/**
+ * 管理者画面のマウスオーバー用：シフトの編集者名・編集日時テキストを生成
+ * - 一般職員向けには呼び出さない前提（呼び出し側で appUser.role === 'admin' を判定）
+ * - 既存データ（editedShiftByName 未記録）では空文字を返す
+ */
+export const formatAdminShiftEditorTooltip = (rawEntry, hasCurrentShift) => {
+  if (!rawEntry || typeof rawEntry !== 'object') return '';
+  const editorName = String(rawEntry.editedShiftByName || '').trim();
+  if (!editorName) return '';
+  const timeStr = formatAdminEditDateTime(rawEntry.editedShiftAt);
+  const action = rawEntry.editedShiftAction || (hasCurrentShift ? 'set' : 'clear');
+
+  if (!hasCurrentShift) {
+    if (action !== 'clear') return '';
+    const prevLabel = String(rawEntry.editedShiftPrevLabel || '').trim();
+    const detailParts = [timeStr, prevLabel ? `元:${prevLabel}` : ''].filter(Boolean);
+    return `【管理者削除】${editorName}${detailParts.length > 0 ? `（${detailParts.join('・')}）` : ''}`;
+  }
+
+  return `編集者: ${editorName}${timeStr ? `（${timeStr}）` : ''}`;
+};
 
 /**
  * Excel読込時に上段シフトが上書き・空欄クリアされても、個人が入れた希望バッジと理由が確実に残るよう userInputs を整形
@@ -72,9 +110,17 @@ export const prepareUserInputsForExcelImport = ({
         // Excelの空欄によってクリアされたセルは未割当状態に戻す（個人希望バッジ・理由はそのまま残す）
         delete entry.editedShiftBy;
         delete entry.teamShiftBy;
+        delete entry.editedShiftByName;
+        delete entry.editedShiftAt;
+        delete entry.editedShiftAction;
+        delete entry.editedShiftPrevLabel;
       } else if (afterShift && afterShift !== beforeShift) {
         // Excelから別シフトが入った場合も元の個人希望(entry.shift)と理由(entry.reason)は保持
         delete entry.teamShiftBy;
+        delete entry.editedShiftByName;
+        delete entry.editedShiftAt;
+        delete entry.editedShiftAction;
+        delete entry.editedShiftPrevLabel;
       }
 
       if (hasAnyUserInputMeta(entry)) {

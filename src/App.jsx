@@ -39,6 +39,7 @@ import {
   prepareUserInputsForExcelImport,
   shouldHideClearedOffHopeOnPersonalCalendar,
   mergeLatestPersonalInputsOnBulkSave,
+  formatAdminShiftEditorTooltip,
 } from './utils/scheduleProtection';
 import {
   createHistorySnapshotId,
@@ -3915,6 +3916,33 @@ export default function WorkScheduleApp() {
       }
     };
 
+    const stampShiftEditorMetaOnReq = (staffId, day, nextCode, prevCode) => {
+      const editorName = getCurrentAdminEditorName();
+      if (!editorName) return;
+      const entry = normalizeUserInputEntry(
+        nextUserInputs[staffId]?.[day],
+        shiftData[staffId]?.[day],
+        taskData[staffId]?.[day]
+      );
+      entry.editedShiftByName = editorName;
+      entry.editedShiftAt = new Date().toISOString();
+      if (nextCode) {
+        entry.editedShiftAction = 'set';
+        delete entry.editedShiftPrevLabel;
+      } else {
+        entry.editedShiftAction = 'clear';
+        if (prevCode) {
+          entry.editedShiftPrevLabel = shiftDefs[prevCode]?.label || prevCode;
+        } else {
+          delete entry.editedShiftPrevLabel;
+        }
+      }
+      nextUserInputs[staffId] = {
+        ...(nextUserInputs[staffId] || {}),
+        [day]: entry,
+      };
+    };
+
     const resolveMovedTeamShiftKey = (sourceTeamKey, destStaffId, destShiftCode) => {
       if (!destShiftCode) return null;
       if (!sourceTeamKey) return isMeRoomShiftCode(destShiftCode) ? 'ope' : 'all';
@@ -4028,6 +4056,10 @@ export default function WorkScheduleApp() {
         updateTeamInputMark(s2, d2, 'teamShiftBy', resolveMovedTeamShiftKey(curTeamShift1, s2, curS1));
         updateTeamInputMark(s1, d1, 'editedShiftBy', curS2 ? (curEditedShift2 || 'all') : null);
         updateTeamInputMark(s2, d2, 'editedShiftBy', curS1 ? (curEditedShift1 || 'all') : null);
+        if (curS1 !== curS2) {
+          stampShiftEditorMetaOnReq(s1, d1, curS2, curS1);
+          stampShiftEditorMetaOnReq(s2, d2, curS1, curS2);
+        }
       }
 
       if (req.swapTask) {
@@ -4093,6 +4125,9 @@ export default function WorkScheduleApp() {
       cleanLeaderFlagIfNeeded(s1, d1, newCode);
       updateTeamInputMark(s1, d1, 'teamShiftBy', newCode ? (isMeRoomShiftCode(newCode) ? 'ope' : 'all') : null);
       updateTeamInputMark(s1, d1, 'editedShiftBy', newCode ? 'all' : null);
+      if (newCode !== curS1) {
+        stampShiftEditorMetaOnReq(s1, d1, newCode, curS1);
+      }
 
       if (req.clearTaskAndBellOnOff) {
         if (nextTasks[s1]?.[d1]) {
@@ -4392,6 +4427,7 @@ export default function WorkScheduleApp() {
       entry.shift = currentCode;
       delete entry.teamShiftBy;
       delete entry.editedShiftBy;
+      clearAdminShiftEditorMeta(entry);
       if (reasonOverride !== undefined) {
         const trimmedReason = reasonOverride.trim().slice(0, 50);
         if (trimmedReason) {
@@ -4557,6 +4593,23 @@ export default function WorkScheduleApp() {
   const getLoggedInAdminKey = () => {
     if (!appUser || appUser.role !== 'admin') return null;
     return TEAM_SUB_ADMIN_KEYS.includes(appUser.initialView) ? appUser.initialView : 'all';
+  };
+
+  const getCurrentAdminEditorName = () => {
+    if (!appUser || appUser.role !== 'admin') return '';
+    if (appUser.authSource === 'staff' && appUser.name) {
+      return String(appUser.name).trim();
+    }
+    const scope = appUser.initialView || 'all';
+    return String(adminSettings?.[scope]?.label || TEAM_ADMIN_LABELS[scope] || '管理者').trim();
+  };
+
+  const clearAdminShiftEditorMeta = (entryObj) => {
+    if (!entryObj || typeof entryObj !== 'object') return;
+    delete entryObj.editedShiftByName;
+    delete entryObj.editedShiftAt;
+    delete entryObj.editedShiftAction;
+    delete entryObj.editedShiftPrevLabel;
   };
 
   const getLoggedInAdminDisplayLabel = (adminKey = getLoggedInAdminKey()) => {
@@ -4907,6 +4960,7 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         // スタッフ本人の入力（または全体管理者の代理本人入力）なら希望シフトコードと希望理由を記憶、通常の管理者編集なら元の本人希望履歴・理由を保持したままにする
         if (appUser.role === 'staff' || isAdminProxyAsStaff) {
           entry.shift = toolCode;
+          clearAdminShiftEditorMeta(entry);
           if (isAdminProxyAsStaff) {
             delete entry.teamShiftBy;
             delete entry.editedShiftBy;
@@ -4934,6 +4988,13 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
           } else if (loginAdminKey) {
             entry.editedShiftBy = loginAdminKey;
           }
+          const editorName = getCurrentAdminEditorName();
+          if (editorName) {
+            entry.editedShiftByName = editorName;
+            entry.editedShiftAt = new Date().toISOString();
+            entry.editedShiftAction = 'set';
+            delete entry.editedShiftPrevLabel;
+          }
         }
       } else {
         delete nextShifts[staffId][day];
@@ -4941,12 +5002,20 @@ const handleUpdateCell = async (staffId, day, toolCode, type = 'shift', reasonOv
         if (appUser.role === 'staff') {
           delete entry.shift;
           delete entry.reason;
+          clearAdminShiftEditorMeta(entry);
         } else if (appUser.role === 'admin') {
           delete entry.teamShiftBy;
           if (entry.shift && loginAdminKey) {
             entry.editedShiftBy = loginAdminKey;
           } else {
             delete entry.editedShiftBy;
+          }
+          const editorName = getCurrentAdminEditorName();
+          if (editorName && currentShiftBefore) {
+            entry.editedShiftByName = editorName;
+            entry.editedShiftAt = new Date().toISOString();
+            entry.editedShiftAction = 'clear';
+            entry.editedShiftPrevLabel = shiftDefs[currentShiftBefore]?.label || currentShiftBefore;
           }
         }
       }
@@ -17013,6 +17082,7 @@ ${messageText}`;
                     shiftData={shiftData}
                     taskData={taskData}
                     bellData={bellData}
+                    userInputs={userInputs}
                     shiftDefs={shiftDefs}
                     categoryDefs={categoryDefs}
                     kikuriEvents={kikuriEvents}
@@ -17431,6 +17501,9 @@ ${messageText}`;
                               title={[
                                 sDef && sDef.hideLabelOnGrid ? `${sDef.label}（空欄風表示）` : '',
                                 teamShiftLock ? `${TEAM_ADMIN_LABELS[teamShiftLock]}固定` : '',
+                                appUser.role === 'admin'
+                                  ? formatAdminShiftEditorTooltip(userInputs[staff.id]?.[d], Boolean(sDef))
+                                  : '',
                                 appUser.role === 'admin' && reqSCode ? `本人入力希望: ${reqSDef?.label || reqSCode}` : '',
                                 (appUser.role === 'admin' || (staff.id === appUser.id && !isScheduleFinalized)) && reqReason ? `理由: ${reqReason}` : '',
                                 isShiftEditable ? 'クリックしてシフトを変更' : '',
@@ -18510,8 +18583,21 @@ ${messageText}`;
                             if (autoShiftHighlight?.tooltip) {
                               shiftTooltips.push(autoShiftHighlight.tooltip);
                             }
+                            const adminShiftEditorLine =
+                              appUser.role === 'admin'
+                                ? formatAdminShiftEditorTooltip(userInputs[staff.id]?.[day], Boolean(shiftCode))
+                                : '';
                             if (teamShiftLock) {
-                              shiftTooltips.push(`【${TEAM_ADMIN_LABELS[teamShiftLock]}入力】AI変更ロック中（条件計算には反映）`);
+                              shiftTooltips.push(
+                                [
+                                  `【${TEAM_ADMIN_LABELS[teamShiftLock]}入力】AI変更ロック中（条件計算には反映）`,
+                                  adminShiftEditorLine,
+                                ]
+                                  .filter(Boolean)
+                                  .join('\n')
+                              );
+                            } else if (adminShiftEditorLine) {
+                              shiftTooltips.push(adminShiftEditorLine);
                             }
                             const canViewCellRequestBadge =
                               appUser.role === 'admin' ||
