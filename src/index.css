@@ -30,28 +30,40 @@ body,
   box-sizing: border-box;
 }
 
-/* 個人印刷・全体表の自分の行強調（塗りつぶしなし・行全体カラー太枠のみ、既存セル背景色は維持） */
+/* 個人印刷・全体表の自分の行強調（元のグレー枠線を色付き太枠で最前面から完全に覆い、既存セル背景色は維持） */
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-cell {
   position: relative;
+  overflow: visible;
+  z-index: 30;
+  border-bottom-color: var(--self-highlight-color, #0095ff) !important;
+}
+
+.print-schedule-grid-table > tbody > tr > td.print-self-highlight-right {
+  border-right-color: var(--self-highlight-color, #0095ff) !important;
 }
 
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-cell::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: -2px;
+  bottom: -2px;
+  left: 0;
+  right: -2px;
   pointer-events: none;
-  z-index: 20;
-  border-top: 2px solid var(--self-highlight-color, #0095ff);
-  border-bottom: 2px solid var(--self-highlight-color, #0095ff);
+  z-index: 30;
+  border-top: 3px solid var(--self-highlight-color, #0095ff);
+  border-bottom: 3px solid var(--self-highlight-color, #0095ff);
   box-sizing: border-box;
 }
 
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-left::after {
-  border-left: 2px solid var(--self-highlight-color, #0095ff);
+  left: -2px;
+  border-left: 3px solid var(--self-highlight-color, #0095ff);
 }
 
 .print-schedule-grid-table > tbody > tr > td.print-self-highlight-right::after {
-  border-right: 2px solid var(--self-highlight-color, #0095ff);
+  right: -2px;
+  border-right: 3px solid var(--self-highlight-color, #0095ff);
 }
 
 @media print {
