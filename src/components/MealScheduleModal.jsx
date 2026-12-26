@@ -1569,7 +1569,7 @@ const MealScheduleModal = ({
                                                         : 'bg-blue-50 text-blue-700 border-blue-200'
                                                     }`}
                                                   >
-                                                    君昼
+                                                    昼
                                                   </span>
                                                   <span className="font-bold text-gray-800 truncate">
                                                     {dayMenu.kimitsuLunch.mainDish}
@@ -1585,7 +1585,7 @@ const MealScheduleModal = ({
                                                         : 'bg-indigo-50 text-indigo-700 border-indigo-200'
                                                     }`}
                                                   >
-                                                    君夕
+                                                    夜
                                                   </span>
                                                   <span className="font-medium text-gray-700 truncate">
                                                     {dayMenu.kimitsuDinner.mainDish}
@@ -1603,7 +1603,7 @@ const MealScheduleModal = ({
                                                     : 'bg-amber-50 text-amber-800 border-amber-200'
                                                 }`}
                                               >
-                                                木昼
+                                                木クリ
                                               </span>
                                               <span className="font-bold text-gray-800 truncate">
                                                 {dayMenu.kisarazuLunch.mainDish}
