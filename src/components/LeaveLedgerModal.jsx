@@ -14,6 +14,7 @@ import {
   Check,
   Loader2,
   Calendar,
+  History,
 } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import {
@@ -25,6 +26,7 @@ import {
   PARTTIME_TENURE_LABELS,
   PARTTIME_GRANT_PRESETS,
   resolveStaffLedgerEntry,
+  buildPrevYearGrantCarryOver,
   resolveMonthlyOffQuotas,
   computeFiscalYearLeaveSummary,
   resolveLeaveThemeByOffCategory,
@@ -51,7 +53,6 @@ export default function LeaveLedgerModal({
   currentFiscalYear,
   currentSchedulesById = {},
   currentLedgerDoc = null,
-  currentPrevLedgerDoc = null,
   db,
   appId,
   isEditable = false,
@@ -72,9 +73,9 @@ export default function LeaveLedgerModal({
   const specialEditRowRef = useRef(null);
 
   const [fetchedLedgerDoc, setFetchedLedgerDoc] = useState(null);
-  const [fetchedPrevLedgerDoc, setFetchedPrevLedgerDoc] = useState(null);
   const [fetchedSchedulesById, setFetchedSchedulesById] = useState({});
   const [isLoadingFY, setIsLoadingFY] = useState(false);
+  const [isCarryingPrevGrant, setIsCarryingPrevGrant] = useState(false);
 
   const [draftEntries, setDraftEntries] = useState({});
   const [draftDesignatedQuotas, setDraftDesignatedQuotas] = useState({});
@@ -194,21 +195,18 @@ export default function LeaveLedgerModal({
     setIsLoadingFY(true);
     const fyMonths = getFiscalYearMonths(fiscalYear);
     const ledgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${fiscalYear}`);
-    const prevLedgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${fiscalYear - 1}`);
 
     Promise.all([
       getDoc(ledgerRef).catch(() => null),
-      getDoc(prevLedgerRef).catch(() => null),
       ...fyMonths.map(({ scheduleId }) =>
         getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId))
           .then((snap) => ({ scheduleId, data: snap.exists() ? snap.data() : null }))
           .catch(() => ({ scheduleId, data: null }))
       ),
     ])
-      .then(([ledgerSnap, prevLedgerSnap, ...schedResults]) => {
+      .then(([ledgerSnap, ...schedResults]) => {
         if (cancelled) return;
         setFetchedLedgerDoc(ledgerSnap && ledgerSnap.exists() ? ledgerSnap.data() : null);
-        setFetchedPrevLedgerDoc(prevLedgerSnap && prevLedgerSnap.exists() ? prevLedgerSnap.data() : null);
         const nextMap = {};
         schedResults.forEach(({ scheduleId, data }) => {
           if (data) nextMap[scheduleId] = data;
@@ -225,7 +223,6 @@ export default function LeaveLedgerModal({
   }, [isOpen, db, appId, fiscalYear, isViewingCurrentFY]);
 
   const baseLedgerDoc = isViewingCurrentFY ? currentLedgerDoc : fetchedLedgerDoc;
-  const basePrevLedgerDoc = isViewingCurrentFY ? currentPrevLedgerDoc : fetchedPrevLedgerDoc;
   const activeSchedulesById = isViewingCurrentFY ? currentSchedulesById : fetchedSchedulesById;
 
   // 編集用ドラフトの初期化（年度切替 or Firestore同期時、未編集状態なら最新化）
@@ -234,7 +231,7 @@ export default function LeaveLedgerModal({
     if (isDirty || isSaving) return;
     const nextDraft = {};
     staffList.forEach((s) => {
-      nextDraft[s.id] = resolveStaffLedgerEntry(s, baseLedgerDoc, basePrevLedgerDoc);
+      nextDraft[s.id] = resolveStaffLedgerEntry(s, baseLedgerDoc);
     });
     setDraftEntries(nextDraft);
 
@@ -247,7 +244,7 @@ export default function LeaveLedgerModal({
     });
     setDraftDesignatedQuotas(nextDes);
     setDraftHolidayQuotas(nextHol);
-  }, [isOpen, staffList, baseLedgerDoc, basePrevLedgerDoc, fiscalYear, isDirty, isSaving, clinicClosedDays, helpers]);
+  }, [isOpen, staffList, baseLedgerDoc, fiscalYear, isDirty, isSaving, clinicClosedDays, helpers]);
 
   // ドラフト反映後の仮想 ledgerDoc を用いてリアルタイム再計算
   const effectiveLedgerDoc = useMemo(
@@ -268,13 +265,12 @@ export default function LeaveLedgerModal({
         staffList,
         schedulesById: activeSchedulesById,
         ledgerDoc: effectiveLedgerDoc,
-        prevLedgerDoc: basePrevLedgerDoc,
         shiftDefs,
         categoryDefs,
         clinicClosedDays,
         helpers,
       }),
-    [fiscalYear, staffList, activeSchedulesById, effectiveLedgerDoc, basePrevLedgerDoc, shiftDefs, categoryDefs, clinicClosedDays, helpers]
+    [fiscalYear, staffList, activeSchedulesById, effectiveLedgerDoc, shiftDefs, categoryDefs, clinicClosedDays, helpers]
   );
 
   const managedStaffList = useMemo(
@@ -311,9 +307,7 @@ export default function LeaveLedgerModal({
 
   const updateDraftEntry = (staffId, updater) => {
     setDraftEntries((prev) => {
-      const current =
-        prev[staffId] ||
-        resolveStaffLedgerEntry(staffList.find((s) => s.id === staffId), baseLedgerDoc, basePrevLedgerDoc);
+      const current = prev[staffId] || resolveStaffLedgerEntry(staffList.find((s) => s.id === staffId), baseLedgerDoc);
       const nextVal = typeof updater === 'function' ? updater(current) : { ...current, ...updater };
       return { ...prev, [staffId]: nextVal };
     });
@@ -327,13 +321,12 @@ export default function LeaveLedgerModal({
       draftDesignatedQuotas,
       draftHolidayQuotas,
       baseLedgerDoc,
-      basePrevLedgerDoc,
       isViewingCurrentFY,
       staffList,
       editVersion,
       isDirty,
     };
-  }, [fiscalYear, draftEntries, draftDesignatedQuotas, draftHolidayQuotas, baseLedgerDoc, basePrevLedgerDoc, isViewingCurrentFY, staffList, editVersion, isDirty]);
+  }, [fiscalYear, draftEntries, draftDesignatedQuotas, draftHolidayQuotas, baseLedgerDoc, isViewingCurrentFY, staffList, editVersion, isDirty]);
 
   const persistLedgerDraft = useCallback(async () => {
     if (!isEditable || !db || !appId) return true;
@@ -355,9 +348,7 @@ export default function LeaveLedgerModal({
           v === '' || v === null || v === undefined ? null : roundHalf(Math.max(0, Number(v) || 0));
         const normalizedEntries = {};
         (snap.staffList || []).forEach((s) => {
-          const raw =
-            snap.draftEntries[s.id] ||
-            resolveStaffLedgerEntry(s, snap.baseLedgerDoc, snap.basePrevLedgerDoc);
+          const raw = snap.draftEntries[s.id] || resolveStaffLedgerEntry(s, snap.baseLedgerDoc);
           normalizedEntries[s.id] = {
             scope: raw.scope || 'fulltime',
             accumulated: roundHalf(Math.max(0, Number(raw.accumulated) || 0)),
@@ -474,6 +465,54 @@ export default function LeaveLedgerModal({
       staffId: staffObj?.id || '',
       staffName: staffObj?.name || '',
     });
+  };
+
+  const handleCarryOverPrevYearGrants = async () => {
+    if (!isEditable || !db || !appId || isCarryingPrevGrant) return;
+    const prevFY = fiscalYear - 1;
+    setIsCarryingPrevGrant(true);
+    try {
+      const prevLedgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${prevFY}`);
+      const prevSnap = await getDoc(prevLedgerRef);
+      const prevDoc = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
+      if (!prevDoc || !prevDoc.staffEntries || Object.keys(prevDoc.staffEntries).length === 0) {
+        window.alert(`${prevFY}年度の付与データが見つかりません。先に${prevFY}年度の年間休暇管理簿を保存してください。`);
+        return;
+      }
+
+      const result = buildPrevYearGrantCarryOver({
+        staffList,
+        draftEntries,
+        baseLedgerDoc,
+        prevLedgerDoc: prevDoc,
+      });
+
+      if (result.eligibleCount === 0) {
+        window.alert(`${prevFY}年度から引き継げる対象職員の付与データが見つかりませんでした。`);
+        return;
+      }
+      if (result.changedCount === 0) {
+        window.alert(
+          `管理対象（正職員${result.fulltimeCount}名・パート${result.parttimeCount}名）の今年度付与は、すでに${prevFY}年度と同じ日数になっています。`
+        );
+        return;
+      }
+
+      const ok = window.confirm(
+        `${prevFY}年度の「今年度付与」を参照し、${fiscalYear}年度の「今年度付与」へ反映します。\n` +
+          `対象：正職員 ${result.fulltimeCount}名・パート ${result.parttimeCount}名（計 ${result.eligibleCount}名／変更あり ${result.changedCount}名）\n` +
+          `※前年度繰越・積立・特別休暇は変更されません。\nよろしいですか？`
+      );
+      if (!ok) return;
+
+      setDraftEntries(result.nextEntries);
+      markDirty();
+    } catch (err) {
+      console.error('Prev year grant carry-over error:', err);
+      window.alert(`${prevFY}年度データの読み込みに失敗しました。通信状況を確認してください。`);
+    } finally {
+      setIsCarryingPrevGrant(false);
+    }
   };
 
   const handleChangeFiscalYear = async (delta) => {
@@ -735,33 +774,48 @@ export default function LeaveLedgerModal({
                     <span>月間指定休数設定</span>
                   </button>
                   {isEditable && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftEntries((prev) => {
-                          const next = { ...prev };
-                          staffList.forEach((s) => {
-                            const cur =
-                              next[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc, basePrevLedgerDoc);
-                            if (cur.scope !== 'excluded') {
-                              next[s.id] = {
-                                ...cur,
-                                specialAllowances: {
-                                  ...(cur.specialAllowances || {}),
-                                  travel: 1,
-                                },
-                              };
-                            }
+                    <>
+                      <button
+                        type="button"
+                        disabled={isCarryingPrevGrant || isLoadingFY}
+                        onClick={handleCarryOverPrevYearGrants}
+                        className="px-2 py-1 rounded border border-violet-300 bg-violet-50 hover:bg-violet-100 disabled:opacity-50 text-violet-800 font-bold flex items-center gap-1 transition"
+                        title={`${fiscalYear - 1}年度の「今年度付与」を参照して、管理対象（正職員・パート）の${fiscalYear}年度付与へ反映します（自動で保存されます）`}
+                      >
+                        {isCarryingPrevGrant ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <History size={13} />
+                        )}
+                        <span>{fiscalYear - 1}年度付与を引継</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftEntries((prev) => {
+                            const next = { ...prev };
+                            staffList.forEach((s) => {
+                              const cur = next[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc);
+                              if (cur.scope !== 'excluded') {
+                                next[s.id] = {
+                                  ...cur,
+                                  specialAllowances: {
+                                    ...(cur.specialAllowances || {}),
+                                    travel: 1,
+                                  },
+                                };
+                              }
+                            });
+                            return next;
                           });
-                          return next;
-                        });
-                        markDirty();
-                      }}
-                      className="px-2 py-1 rounded border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-bold transition"
-                      title="管理対象（正職員・パート）全員の旅行枠を1日に一括設定します（自動で保存されます）"
-                    >
-                      対象者へ旅行1日を一括設定
-                    </button>
+                          markDirty();
+                        }}
+                        className="px-2 py-1 rounded border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-bold transition"
+                        title="管理対象（正職員・パート）全員の旅行枠を1日に一括設定します（自動で保存されます）"
+                      >
+                        対象者へ旅行1日を一括設定
+                      </button>
+                    </>
                   )}
                 </div>
 
