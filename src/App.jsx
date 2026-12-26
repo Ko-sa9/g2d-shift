@@ -7,6 +7,8 @@ import {
   PRINT_PX_PER_MM,
   computePaperFitMetrics,
   exportElementToPng,
+  isTouchMobileDevice,
+  downloadPngBlob,
 } from './utils/printExport';
 import { createSafeBackdropProps } from './utils/modalBackdrop';
 import { parseShiftExcelArrayBuffer, computeExcelImportPlan } from './utils/excelImport';
@@ -2759,6 +2761,8 @@ export default function WorkScheduleApp() {
   const personalPrintMeasureRef = useRef(null);
   const [personalPrintMeasuredSize, setPersonalPrintMeasuredSize] = useState({ width: 560, height: 680 });
   const [isExportingPersonalImage, setIsExportingPersonalImage] = useState(false);
+  // iPhone等スマホ向け：生成PNGをそのまま画面表示して長押しで「写真に保存」できるようにするプレビューモーダル
+  const [exportedImagePreview, setExportedImagePreview] = useState(null); // { dataUrl, blob, filename, width, height }
   const [excelCopyDone, setExcelCopyDone] = useState(false);
   const [excelMenuAnchor, setExcelMenuAnchor] = useState(null);
   const [excelImportPreview, setExcelImportPreview] = useState(null);
@@ -13619,13 +13623,25 @@ ${messageText}`;
     try {
       const teamObj = TEAMS.find(t => t.id === printTeamFilter);
       const teamSuffix = teamObj?.role ? `_${teamObj.label}` : '_全体';
+      const preferInlinePreview = isTouchMobileDevice();
       const res = await exportElementToPng({
         element: printSheetMeasureRef.current,
         filename: `勤務表_${year}年${month}月${teamSuffix}.png`,
         scale: 3,
         paddingPx: 18,
+        skipDownload: preferInlinePreview,
       });
-      showHeaderNotice(`高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+      if (preferInlinePreview) {
+        setExportedImagePreview({
+          dataUrl: res.dataUrl,
+          blob: res.blob,
+          filename: res.filename,
+          width: res.width,
+          height: res.height,
+        });
+      } else {
+        showHeaderNotice(`高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+      }
     } catch (e) {
       console.error('全体表PNG出力エラー:', e);
       alert('画像出力に失敗しました: ' + (e?.message || e));
@@ -13638,13 +13654,25 @@ ${messageText}`;
     if (!kikuriPrintMeasureRef.current || isExportingKikuriImage) return;
     setIsExportingKikuriImage(true);
     try {
+      const preferInlinePreview = isTouchMobileDevice();
       const res = await exportElementToPng({
         element: kikuriPrintMeasureRef.current,
         filename: `木クリ勤務表_${year}年${month}月.png`,
         scale: 3,
         paddingPx: 18,
+        skipDownload: preferInlinePreview,
       });
-      showHeaderNotice(`木クリ勤務表の高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+      if (preferInlinePreview) {
+        setExportedImagePreview({
+          dataUrl: res.dataUrl,
+          blob: res.blob,
+          filename: res.filename,
+          width: res.width,
+          height: res.height,
+        });
+      } else {
+        showHeaderNotice(`木クリ勤務表の高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+      }
     } catch (e) {
       console.error('木クリPNG出力エラー:', e);
       alert('画像出力に失敗しました: ' + (e?.message || e));
@@ -13720,19 +13748,48 @@ ${messageText}`;
     if (!personalPrintMeasureRef.current || isExportingPersonalImage || !appUser) return;
     setIsExportingPersonalImage(true);
     try {
+      const preferInlinePreview = isTouchMobileDevice();
       const res = await exportElementToPng({
         element: personalPrintMeasureRef.current,
         filename: `個人勤務表_${year}年${month}月_${appUser.name || '個人'}.png`,
         scale: 3,
         paddingPx: 18,
+        skipDownload: preferInlinePreview,
       });
-      showHeaderNotice(`個人カレンダーの高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+      if (preferInlinePreview) {
+        setExportedImagePreview({
+          dataUrl: res.dataUrl,
+          blob: res.blob,
+          filename: res.filename,
+          width: res.width,
+          height: res.height,
+        });
+      } else {
+        showHeaderNotice(`個人カレンダーの高画質画像（${res.width}×${res.height}px PNG）を保存しました`, 'success');
+      }
     } catch (e) {
       console.error('個人カレンダーPNG出力エラー:', e);
       alert('画像出力に失敗しました: ' + (e?.message || e));
     } finally {
       setIsExportingPersonalImage(false);
     }
+  };
+
+  const handleShareExportedImage = async () => {
+    if (!exportedImagePreview?.blob) return;
+    try {
+      const file = new File([exportedImagePreview.blob], exportedImagePreview.filename, { type: 'image/png' });
+      if (typeof navigator !== 'undefined' && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: exportedImagePreview.filename,
+        });
+        return;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+    downloadPngBlob(exportedImagePreview.blob, exportedImagePreview.filename);
   };
 
   const handleSwitchStaffPrintMode = (mode) => {
@@ -26024,7 +26081,15 @@ ${messageText}`;
                       <span className="font-bold text-gray-600">対象:</span>
                       <select
                         value={printTeamFilter}
-                        onChange={e => setPrintTeamFilter(e.target.value)}
+                        onChange={e => {
+                          const nextTeam = e.target.value;
+                          if (nextTeam === 'kikuri') {
+                            setShowPrintModal(false);
+                            setShowKikuriPrintModal(true);
+                          } else {
+                            setPrintTeamFilter(nextTeam);
+                          }
+                        }}
                         className="border border-gray-300 rounded px-2 py-1 text-xs font-bold text-gray-700 bg-white"
                       >
                         {allowedPrintTeams.map(t => (
@@ -27163,6 +27228,29 @@ ${messageText}`;
                     </button>
                   ))}
                 </div>
+                {appUser?.role === 'admin' && (!appUser.initialView || appUser.initialView === 'all') && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-gray-600">対象:</span>
+                    <select
+                      value="kikuri"
+                      onChange={(e) => {
+                        const nextTeam = e.target.value;
+                        if (nextTeam !== 'kikuri') {
+                          setPrintTeamFilter(nextTeam);
+                          setShowKikuriPrintModal(false);
+                          setShowPrintModal(true);
+                        }
+                      }}
+                      className="border border-amber-300 rounded px-2 py-1 text-xs font-bold text-gray-700 bg-white"
+                    >
+                      {TEAMS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.id === 'all' ? '全体（職員全員）' : t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
                   1ページ自動フィット ({Math.round(kikuriPrintPaperMetrics.autoFitScale * 100)}%)
                 </span>
@@ -27267,6 +27355,73 @@ ${messageText}`;
         </>
       );
     })()}
+    {exportedImagePreview && (
+      <div
+        className="fixed inset-0 z-[200] bg-black/85 flex flex-col print:hidden"
+        {...createSafeBackdropProps(() => setExportedImagePreview(null))}
+      >
+        <div
+          className="px-3 py-2.5 bg-slate-900/95 border-b border-slate-700 text-white flex items-center justify-between gap-2 shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-bold text-amber-300 leading-snug">
+              画像を長押しして「写真に保存」してください
+            </div>
+            <div className="text-[10px] text-slate-300 truncate">
+              {exportedImagePreview.filename}（{exportedImagePreview.width}×{exportedImagePreview.height}px）
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportedImagePreview(null)}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white shrink-0"
+            aria-label="閉じる"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div
+          className="flex-1 overflow-auto p-3 flex items-center justify-center"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <img
+            src={exportedImagePreview.dataUrl}
+            alt={exportedImagePreview.filename}
+            style={{ WebkitTouchCallout: 'default', userSelect: 'auto' }}
+            className="max-w-full max-h-full h-auto w-auto bg-white rounded shadow-2xl object-contain"
+          />
+        </div>
+
+        <div
+          className="px-3 py-2.5 bg-slate-900/95 border-t border-slate-700 flex items-center justify-end gap-2 shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={handleShareExportedImage}
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition"
+          >
+            共有 / 保存
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadPngBlob(exportedImagePreview.blob, exportedImagePreview.filename)}
+            className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold transition"
+          >
+            ファイル保存
+          </button>
+          <button
+            type="button"
+            onClick={() => setExportedImagePreview(null)}
+            className="px-3 py-1.5 rounded-lg bg-white text-slate-800 hover:bg-slate-100 text-xs font-bold transition"
+          >
+            閉じる
+          </button>
+        </div>
+      </div>
+    )}
     {headerTooltip && (
       <div
         className="fixed z-[9999] pointer-events-none print:hidden -translate-x-1/2 px-2.5 py-1.5 rounded-md bg-slate-900/95 text-white text-xs font-medium shadow-lg whitespace-nowrap"

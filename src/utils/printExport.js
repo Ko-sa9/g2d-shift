@@ -105,16 +105,48 @@ export const sanitizeDownloadFilename = (name, defaultExt = '.png') => {
 };
 
 /**
- * DOM要素を高解像度PNG（デフォルト3倍解像度・約300dpi相当）として書き出しダウンロードする。
+ * iPhone / iPad / Android などタッチ主体のモバイル端末かどうかを判定
+ * （iPhone Safari等では <a download> がファイル画面になり写真保存が煩雑なため、画像直接表示＋長押し保存へ分岐する）
+ */
+export const isTouchMobileDevice = (nav = typeof navigator !== 'undefined' ? navigator : null) => {
+  if (!nav) return false;
+  const ua = String(nav.userAgent || '');
+  if (/iPhone|iPad|iPod|Android/i.test(ua)) return true;
+  // iPadOS デスクトップモード判定
+  if (nav.platform === 'MacIntel' && Number(nav.maxTouchPoints) > 1) return true;
+  return false;
+};
+
+/**
+ * 生成済みPNG Blobをブラウザからファイルダウンロードする
+ */
+export const downloadPngBlob = (blob, filename = 'schedule.png') => {
+  if (!blob || typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const downloadUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = downloadUrl;
+    link.download = sanitizeDownloadFilename(filename, '.png');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+  }
+};
+
+/**
+ * DOM要素を高解像度PNGデータ（Blob / dataUrl）へレンダリングする。
  * 外部ライブラリ非依存で SVG <foreignObject> + Canvas により Tailwind スタイル・SVGアイコン・罫線を鮮明に再現する。
  */
-export const exportElementToPng = async ({
+export const renderElementToPngData = async ({
   element,
   filename = 'schedule.png',
   scale = 3,
   backgroundColor = '#ffffff',
   paddingPx = 16,
   maxCanvasDimension = 12000,
+  maxCanvasArea = null,
 } = {}) => {
   if (!element) {
     throw new Error('画像化する対象要素が見つかりませんでした。');
@@ -137,11 +169,15 @@ export const exportElementToPng = async ({
   const totalW = contentW + pad * 2;
   const totalH = contentH + pad * 2;
 
+  const isMobile = isTouchMobileDevice();
+  const effectiveMaxDim = isMobile ? Math.min(maxCanvasDimension, 4096) : maxCanvasDimension;
+  const effectiveMaxArea =
+    maxCanvasArea != null ? maxCanvasArea : isMobile ? 16000000 : 100000000;
+
   const requestedScale = Math.max(1, Number(scale) || 3);
-  const clampedScale = Math.min(
-    requestedScale,
-    maxCanvasDimension / Math.max(totalW, totalH)
-  );
+  const scaleByDim = effectiveMaxDim / Math.max(totalW, totalH);
+  const scaleByArea = Math.sqrt(effectiveMaxArea / Math.max(1, totalW * totalH));
+  const clampedScale = Math.min(requestedScale, scaleByDim, scaleByArea);
   const effectiveScale = Math.max(1, clampedScale);
 
   const cloned = element.cloneNode(true);
@@ -206,6 +242,8 @@ export const exportElementToPng = async ({
   ctx.scale(effectiveScale, effectiveScale);
   ctx.drawImage(img, 0, 0, totalW, totalH);
 
+  const safeFilename = sanitizeDownloadFilename(filename, '.png');
+  const dataUrl = canvas.toDataURL('image/png');
   const blob = await new Promise((resolve, reject) => {
     canvas.toBlob((b) => {
       if (b) resolve(b);
@@ -213,21 +251,23 @@ export const exportElementToPng = async ({
     }, 'image/png');
   });
 
-  const downloadUrl = URL.createObjectURL(blob);
-  try {
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-    link.download = sanitizeDownloadFilename(filename, '.png');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-  }
-
   return {
+    blob,
+    dataUrl,
+    filename: safeFilename,
     width: canvas.width,
     height: canvas.height,
     scale: effectiveScale,
   };
+};
+
+/**
+ * DOM要素を高解像度PNG（デフォルト3倍解像度・約300dpi相当）として書き出しダウンロードする。
+ */
+export const exportElementToPng = async (options = {}) => {
+  const rendered = await renderElementToPngData(options);
+  if (!options.skipDownload) {
+    downloadPngBlob(rendered.blob, rendered.filename);
+  }
+  return rendered;
 };
