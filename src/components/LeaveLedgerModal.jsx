@@ -51,6 +51,7 @@ export default function LeaveLedgerModal({
   currentFiscalYear,
   currentSchedulesById = {},
   currentLedgerDoc = null,
+  currentPrevLedgerDoc = null,
   db,
   appId,
   isEditable = false,
@@ -71,6 +72,7 @@ export default function LeaveLedgerModal({
   const specialEditRowRef = useRef(null);
 
   const [fetchedLedgerDoc, setFetchedLedgerDoc] = useState(null);
+  const [fetchedPrevLedgerDoc, setFetchedPrevLedgerDoc] = useState(null);
   const [fetchedSchedulesById, setFetchedSchedulesById] = useState({});
   const [isLoadingFY, setIsLoadingFY] = useState(false);
 
@@ -192,18 +194,21 @@ export default function LeaveLedgerModal({
     setIsLoadingFY(true);
     const fyMonths = getFiscalYearMonths(fiscalYear);
     const ledgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${fiscalYear}`);
+    const prevLedgerRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${fiscalYear - 1}`);
 
     Promise.all([
       getDoc(ledgerRef).catch(() => null),
+      getDoc(prevLedgerRef).catch(() => null),
       ...fyMonths.map(({ scheduleId }) =>
         getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'schedules', scheduleId))
           .then((snap) => ({ scheduleId, data: snap.exists() ? snap.data() : null }))
           .catch(() => ({ scheduleId, data: null }))
       ),
     ])
-      .then(([ledgerSnap, ...schedResults]) => {
+      .then(([ledgerSnap, prevLedgerSnap, ...schedResults]) => {
         if (cancelled) return;
         setFetchedLedgerDoc(ledgerSnap && ledgerSnap.exists() ? ledgerSnap.data() : null);
+        setFetchedPrevLedgerDoc(prevLedgerSnap && prevLedgerSnap.exists() ? prevLedgerSnap.data() : null);
         const nextMap = {};
         schedResults.forEach(({ scheduleId, data }) => {
           if (data) nextMap[scheduleId] = data;
@@ -220,6 +225,7 @@ export default function LeaveLedgerModal({
   }, [isOpen, db, appId, fiscalYear, isViewingCurrentFY]);
 
   const baseLedgerDoc = isViewingCurrentFY ? currentLedgerDoc : fetchedLedgerDoc;
+  const basePrevLedgerDoc = isViewingCurrentFY ? currentPrevLedgerDoc : fetchedPrevLedgerDoc;
   const activeSchedulesById = isViewingCurrentFY ? currentSchedulesById : fetchedSchedulesById;
 
   // 編集用ドラフトの初期化（年度切替 or Firestore同期時、未編集状態なら最新化）
@@ -228,7 +234,7 @@ export default function LeaveLedgerModal({
     if (isDirty || isSaving) return;
     const nextDraft = {};
     staffList.forEach((s) => {
-      nextDraft[s.id] = resolveStaffLedgerEntry(s, baseLedgerDoc);
+      nextDraft[s.id] = resolveStaffLedgerEntry(s, baseLedgerDoc, basePrevLedgerDoc);
     });
     setDraftEntries(nextDraft);
 
@@ -241,7 +247,7 @@ export default function LeaveLedgerModal({
     });
     setDraftDesignatedQuotas(nextDes);
     setDraftHolidayQuotas(nextHol);
-  }, [isOpen, staffList, baseLedgerDoc, fiscalYear, isDirty, isSaving, clinicClosedDays, helpers]);
+  }, [isOpen, staffList, baseLedgerDoc, basePrevLedgerDoc, fiscalYear, isDirty, isSaving, clinicClosedDays, helpers]);
 
   // ドラフト反映後の仮想 ledgerDoc を用いてリアルタイム再計算
   const effectiveLedgerDoc = useMemo(
@@ -262,12 +268,13 @@ export default function LeaveLedgerModal({
         staffList,
         schedulesById: activeSchedulesById,
         ledgerDoc: effectiveLedgerDoc,
+        prevLedgerDoc: basePrevLedgerDoc,
         shiftDefs,
         categoryDefs,
         clinicClosedDays,
         helpers,
       }),
-    [fiscalYear, staffList, activeSchedulesById, effectiveLedgerDoc, shiftDefs, categoryDefs, clinicClosedDays, helpers]
+    [fiscalYear, staffList, activeSchedulesById, effectiveLedgerDoc, basePrevLedgerDoc, shiftDefs, categoryDefs, clinicClosedDays, helpers]
   );
 
   const managedStaffList = useMemo(
@@ -304,7 +311,9 @@ export default function LeaveLedgerModal({
 
   const updateDraftEntry = (staffId, updater) => {
     setDraftEntries((prev) => {
-      const current = prev[staffId] || resolveStaffLedgerEntry(staffList.find((s) => s.id === staffId), baseLedgerDoc);
+      const current =
+        prev[staffId] ||
+        resolveStaffLedgerEntry(staffList.find((s) => s.id === staffId), baseLedgerDoc, basePrevLedgerDoc);
       const nextVal = typeof updater === 'function' ? updater(current) : { ...current, ...updater };
       return { ...prev, [staffId]: nextVal };
     });
@@ -318,12 +327,13 @@ export default function LeaveLedgerModal({
       draftDesignatedQuotas,
       draftHolidayQuotas,
       baseLedgerDoc,
+      basePrevLedgerDoc,
       isViewingCurrentFY,
       staffList,
       editVersion,
       isDirty,
     };
-  }, [fiscalYear, draftEntries, draftDesignatedQuotas, draftHolidayQuotas, baseLedgerDoc, isViewingCurrentFY, staffList, editVersion, isDirty]);
+  }, [fiscalYear, draftEntries, draftDesignatedQuotas, draftHolidayQuotas, baseLedgerDoc, basePrevLedgerDoc, isViewingCurrentFY, staffList, editVersion, isDirty]);
 
   const persistLedgerDraft = useCallback(async () => {
     if (!isEditable || !db || !appId) return true;
@@ -345,7 +355,9 @@ export default function LeaveLedgerModal({
           v === '' || v === null || v === undefined ? null : roundHalf(Math.max(0, Number(v) || 0));
         const normalizedEntries = {};
         (snap.staffList || []).forEach((s) => {
-          const raw = snap.draftEntries[s.id] || resolveStaffLedgerEntry(s, snap.baseLedgerDoc);
+          const raw =
+            snap.draftEntries[s.id] ||
+            resolveStaffLedgerEntry(s, snap.baseLedgerDoc, snap.basePrevLedgerDoc);
           normalizedEntries[s.id] = {
             scope: raw.scope || 'fulltime',
             accumulated: roundHalf(Math.max(0, Number(raw.accumulated) || 0)),
@@ -729,7 +741,8 @@ export default function LeaveLedgerModal({
                         setDraftEntries((prev) => {
                           const next = { ...prev };
                           staffList.forEach((s) => {
-                            const cur = next[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc);
+                            const cur =
+                              next[s.id] || resolveStaffLedgerEntry(s, baseLedgerDoc, basePrevLedgerDoc);
                             if (cur.scope !== 'excluded') {
                               next[s.id] = {
                                 ...cur,

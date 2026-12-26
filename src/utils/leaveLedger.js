@@ -341,10 +341,11 @@ export const resolveCellLeaveEffect = ({
 };
 
 /**
- * 職員ごとの年度マスタ設定を解決（未登録時は役職ベースのデフォルト値を返す）
+ * 職員ごとの年度マスタ設定を解決（未登録時は前年度付与および役職ベースのデフォルト値を返す）
  */
-export const resolveStaffLedgerEntry = (staff, ledgerDoc = null) => {
+export const resolveStaffLedgerEntry = (staff, ledgerDoc = null, prevLedgerDoc = null) => {
   const saved = ledgerDoc?.staffEntries?.[staff?.id] || null;
+  const prevSaved = prevLedgerDoc?.staffEntries?.[staff?.id] || null;
   const defaultScope =
     staff?.jobTitle === '顧問'
       ? 'excluded'
@@ -356,14 +357,25 @@ export const resolveStaffLedgerEntry = (staff, ledgerDoc = null) => {
       ? saved.scope
       : defaultScope;
 
+  const prevHasValidGrant =
+    prevSaved &&
+    prevSaved.scope !== 'excluded' &&
+    prevSaved.granted !== undefined &&
+    prevSaved.granted !== null &&
+    prevSaved.granted !== '' &&
+    Number.isFinite(Number(prevSaved.granted));
+  const inheritedGranted = prevHasValidGrant ? roundHalf(Math.max(0, Number(prevSaved.granted))) : null;
+
   const defaultGranted =
     scope === 'excluded'
       ? 0
-      : Number.isFinite(Number(staff?.annualPaidLeaveDays))
-        ? roundHalf(Number(staff.annualPaidLeaveDays))
-        : scope === 'parttime'
-          ? 0
-          : 20;
+      : inheritedGranted !== null
+        ? inheritedGranted
+        : Number.isFinite(Number(staff?.annualPaidLeaveDays))
+          ? roundHalf(Number(staff.annualPaidLeaveDays))
+          : scope === 'parttime'
+            ? 0
+            : 20;
 
   const parseAllowance = (val) => {
     if (val === '' || val === null || val === undefined) return null;
@@ -520,6 +532,7 @@ export const computeFiscalYearLeaveSummary = ({
   staffList = [],
   schedulesById = {},
   ledgerDoc = null,
+  prevLedgerDoc = null,
   shiftDefs = {},
   categoryDefs = {},
   clinicClosedDays = [],
@@ -539,7 +552,7 @@ export const computeFiscalYearLeaveSummary = ({
   const byStaff = {};
 
   staffList.forEach((staff) => {
-    const entry = resolveStaffLedgerEntry(staff, ledgerDoc);
+    const entry = resolveStaffLedgerEntry(staff, ledgerDoc, prevLedgerDoc);
     const isFulltime = entry.scope === 'fulltime';
     const monthlyPaidEvents = {};
     const monthlyPaidCells = {};

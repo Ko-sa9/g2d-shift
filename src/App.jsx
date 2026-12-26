@@ -2662,6 +2662,7 @@ export default function WorkScheduleApp() {
   const [publishMenuAnchor, setPublishMenuAnchor] = useState(null);
   const [fiscalYearSchedulesById, setFiscalYearSchedulesById] = useState({}); // 年度横断（4月〜翌3月）スケジュールキャッシュ
   const [fiscalYearLedgerDoc, setFiscalYearLedgerDoc] = useState(null); // 当該年度の年休付与マスタ (leaveLedgers/fy_{fy})
+  const [prevFiscalYearLedgerDoc, setPrevFiscalYearLedgerDoc] = useState(null); // 前年度の年休付与マスタ (leaveLedgers/fy_{fy-1})
 
   const [changeLogs, setChangeLogs] = useState([]); // ★追加：変更ログ用
   // カテゴリ3(B案): 確定後（締切後）の勤務交換(A⇔B)・休み変更申請リスト
@@ -3227,6 +3228,18 @@ export default function WorkScheduleApp() {
       }
     );
 
+    const prevLedgerDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaveLedgers', `fy_${activeFiscalYear - 1}`);
+    const unsubPrevLedger = onSnapshot(
+      prevLedgerDocRef,
+      (snap) => {
+        if (cancelled) return;
+        setPrevFiscalYearLedgerDoc(snap.exists() ? snap.data() : null);
+      },
+      (err) => {
+        console.error('Prev leave ledger load error:', err);
+      }
+    );
+
     const fyMonths = getFiscalYearMonths(activeFiscalYear);
     Promise.all(
       fyMonths.map(({ scheduleId }) =>
@@ -3253,6 +3266,7 @@ export default function WorkScheduleApp() {
     return () => {
       cancelled = true;
       unsubLedger();
+      unsubPrevLedger();
     };
   }, [authUser, activeFiscalYear]);
 
@@ -12790,6 +12804,7 @@ ${messageText}`;
         staffList,
         schedulesById: mergedFiscalYearSchedulesById,
         ledgerDoc: fiscalYearLedgerDoc,
+        prevLedgerDoc: prevFiscalYearLedgerDoc,
         shiftDefs,
         categoryDefs,
         clinicClosedDays,
@@ -12800,6 +12815,7 @@ ${messageText}`;
       staffList,
       mergedFiscalYearSchedulesById,
       fiscalYearLedgerDoc,
+      prevFiscalYearLedgerDoc,
       shiftDefs,
       categoryDefs,
       clinicClosedDays,
@@ -26392,6 +26408,7 @@ ${messageText}`;
       currentFiscalYear={activeFiscalYear}
       currentSchedulesById={mergedFiscalYearSchedulesById}
       currentLedgerDoc={fiscalYearLedgerDoc}
+      currentPrevLedgerDoc={prevFiscalYearLedgerDoc}
       db={db}
       appId={appId}
       isEditable={isMasterAdmin}
