@@ -78,6 +78,13 @@ import {
   applyScheduleBellSwapToAnnualPlan,
   syncMonthSundayBellsToAnnualPlan,
 } from './utils/annualBellSwap';
+import {
+  buildPersonalHistoryOwnerKey,
+  computeScheduleCellDiffs,
+  pushPersonalHistoryEntry,
+  detectPersonalHistoryConflicts,
+  applyPersonalCellDiffs,
+} from './utils/personalUndoHistory';
 import { auth, db, appId } from './firebase'; 
 import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, collection, setDoc, onSnapshot, updateDoc, deleteDoc, query, where, getDocs, getDoc, getDocFromServer, deleteField, FieldPath, runTransaction } from 'firebase/firestore';
@@ -2769,6 +2776,11 @@ export default function WorkScheduleApp() {
   const undoHistoryRef = useRef({ past: [], future: [] });
   const undoSnapshotCacheRef = useRef(new Map());
   const cloudHistoryWriteQueueRef = useRef(Promise.resolve());
+  // 画面ヘッダー「戻る・進む」用の自分専用セッション履歴（セル差分ベース・他管理者の同時編集と干渉しない）
+  const browserUndoSessionIdRef = useRef(`sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const [personalUndoStacks, setPersonalUndoStacks] = useState({});
+  const personalUndoStacksRef = useRef({});
+  const pendingPersonalUndoRef = useRef(null);
   const [isRestoringHistory, setIsRestoringHistory] = useState(false);
   const isRestoringHistoryRef = useRef(false);
   const [showUndoHistoryModal, setShowUndoHistoryModal] = useState(false);
@@ -14153,8 +14165,43 @@ ${messageText}`;
     halfDayModes: JSON.parse(JSON.stringify(snap?.halfDayModes || {})),
   });
 
+  const personalHistoryOwnerKey = buildPersonalHistoryOwnerKey(appUser, browserUndoSessionIdRef.current);
+  const currentPersonalStackKey = personalHistoryOwnerKey ? `${personalHistoryOwnerKey}__schedule_${year}_${month}` : '';
+  const currentPersonalUndoStack =
+    (currentPersonalStackKey && personalUndoStacks[currentPersonalStackKey]) || { past: [], future: [] };
+
+  const finalizePendingPersonalUndo = useCallback((afterSnap) => {
+    const pending = pendingPersonalUndoRef.current;
+    if (!pending) return;
+    pendingPersonalUndoRef.current = null;
+    if (pending.scheduleId !== `schedule_${year}_${month}`) return;
+    const cellDiffs = computeScheduleCellDiffs(pending.beforeSnap, afterSnap);
+    if (cellDiffs.length === 0) return;
+    const prevStack = personalUndoStacksRef.current[pending.stackKey] || { past: [], future: [] };
+    const nextStack = pushPersonalHistoryEntry(prevStack, {
+      id: pending.actionMeta.id,
+      label: pending.actionMeta.label,
+      detail: pending.actionMeta.detail,
+      timeStr: pending.actionMeta.timeStr,
+      cellDiffs,
+      skipCells: Array.isArray(pending.actionMeta.touchedUserInputCells)
+        ? pending.actionMeta.touchedUserInputCells
+        : [],
+    });
+    const nextStacksMap = {
+      ...personalUndoStacksRef.current,
+      [pending.stackKey]: nextStack,
+    };
+    personalUndoStacksRef.current = nextStacksMap;
+    setPersonalUndoStacks(nextStacksMap);
+  }, [year, month]);
+
   useEffect(() => {
-    scheduleSnapshotRef.current = {
+    pendingPersonalUndoRef.current = null;
+  }, [year, month, personalHistoryOwnerKey]);
+
+  useEffect(() => {
+    const latestSnap = {
       shifts: shiftData,
       tasks: taskData,
       userInputs,
@@ -14162,7 +14209,11 @@ ${messageText}`;
       leaders: leaderData,
       halfDayModes,
     };
-  }, [shiftData, taskData, userInputs, bellData, leaderData, halfDayModes]);
+    scheduleSnapshotRef.current = latestSnap;
+    if (pendingPersonalUndoRef.current && !isAutoFillRunningRef.current) {
+      finalizePendingPersonalUndo(latestSnap);
+    }
+  }, [shiftData, taskData, userInputs, bellData, leaderData, halfDayModes, finalizePendingPersonalUndo]);
 
   const enqueueCloudHistoryWrite = (taskFn) => {
     const nextPromise = cloudHistoryWriteQueueRef.current
@@ -14453,6 +14504,10 @@ ${messageText}`;
   const recordAdminUndoSnapshot = (customSnapshot = null, actionMeta = null) => {
     if (!appUser || appUser.role !== 'admin') return;
     const scheduleId = `schedule_${year}_${month}`;
+    // 直前の自分の操作がまだ確定していなければ先に差分確定しておく（高速連打対策）
+    if (pendingPersonalUndoRef.current) {
+      finalizePendingPersonalUndo(scheduleSnapshotRef.current);
+    }
     const baseSnap = cloneScheduleSnapshot(customSnapshot || scheduleSnapshotRef.current);
     const now = new Date();
     const timeStr = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -14478,6 +14533,14 @@ ${messageText}`;
         ? { touchedUserInputCells: actionMeta.touchedUserInputCells }
         : {}),
     };
+    if (!actionMeta?.skipPersonalStack && currentPersonalStackKey) {
+      pendingPersonalUndoRef.current = {
+        stackKey: currentPersonalStackKey,
+        scheduleId,
+        beforeSnap: cloneScheduleSnapshot(baseSnap),
+        actionMeta: meta,
+      };
+    }
     const { nextHistory, removedSnapshotIds } = computePushHistoryState(undoHistoryRef.current, {
       snapshotId,
       actionMeta: meta,
@@ -14684,8 +14747,186 @@ ${messageText}`;
     }
   };
 
-  const undoRedoActionsRef = useRef({ undo: () => {}, redo: () => {} });
-  undoRedoActionsRef.current = { undo: handleUndoSchedule, redo: handleRedoSchedule };
+  const runPersonalHistoryStep = async (direction) => {
+    if (!appUser || appUser.role !== 'admin' || !currentPersonalStackKey) return;
+    if (isAutoFillRunningRef.current || isRestoringHistoryRef.current) return;
+    const scheduleId = `schedule_${year}_${month}`;
+    if (loadedScheduleIdRef.current !== scheduleId) return;
+
+    // 編集直後の未確定差分があれば先に確定してから実行
+    if (pendingPersonalUndoRef.current) {
+      finalizePendingPersonalUndo(scheduleSnapshotRef.current);
+    }
+
+    const curStack = personalUndoStacksRef.current[currentPersonalStackKey] || { past: [], future: [] };
+    const isUndo = direction === 'undo';
+    const targetEntry = isUndo ? curStack.past[curStack.past.length - 1] : curStack.future[0];
+    if (!targetEntry) return;
+
+    isRestoringHistoryRef.current = true;
+    setIsRestoringHistory(true);
+    try {
+      const latestRemote = await fetchLatestRemoteSchedule();
+      const latestSnap = latestRemote
+        ? {
+            shifts: latestRemote.shifts || {},
+            tasks: latestRemote.tasks || {},
+            userInputs: latestRemote.userInputs || {},
+            bells: latestRemote.bells || {},
+            leaders: latestRemote.leaders || {},
+            halfDayModes: latestRemote.halfDayModes || {},
+          }
+        : cloneScheduleSnapshot(scheduleSnapshotRef.current);
+
+      const conflicts = detectPersonalHistoryConflicts(latestSnap, targetEntry.cellDiffs, direction);
+      if (conflicts.length > 0) {
+        const previewItems = conflicts.slice(0, 5).map((c) => {
+          const st = staffList.find((s) => s && String(s.id) === String(c.staffId));
+          return `${st?.name || c.staffId} (${month}/${c.day})`;
+        });
+        const moreText = conflicts.length > 5 ? ` ほか${conflicts.length - 5}件` : '';
+        const ok = window.confirm(
+          `他の管理者等によって後から変更されたセルが ${conflicts.length}件 あります。\n` +
+            `対象: ${previewItems.join('、')}${moreText}\n\n` +
+            `それでも自分の操作「${targetEntry.label}」を${isUndo ? '元に戻しますか' : 'やり直しますか'}？\n` +
+            `※他のセルの変更はそのまま維持されます。`
+        );
+        if (!ok) return;
+      }
+
+      const prevBellsBeforeApply = latestSnap.bells || {};
+      const nextSnap = applyPersonalCellDiffs(latestSnap, targetEntry.cellDiffs, direction);
+
+      // クラウド共有履歴にも「戻る／進む」操作として記録（自分スタックには二重積みしない）
+      recordAdminUndoSnapshot(latestSnap, {
+        label: isUndo ? `戻る: ${targetEntry.label}` : `進む: ${targetEntry.label}`,
+        detail: targetEntry.detail || '',
+        skipPersonalStack: true,
+        ...(Array.isArray(targetEntry.skipCells) && targetEntry.skipCells.length > 0
+          ? { touchedUserInputCells: targetEntry.skipCells }
+          : {}),
+      });
+
+      const nextStack = isUndo
+        ? {
+            past: curStack.past.slice(0, -1),
+            future: [targetEntry, ...curStack.future].slice(0, 50),
+          }
+        : {
+            past: [...curStack.past, targetEntry].slice(-50),
+            future: curStack.future.slice(1),
+          };
+      const nextStacksMap = {
+        ...personalUndoStacksRef.current,
+        [currentPersonalStackKey]: nextStack,
+      };
+      personalUndoStacksRef.current = nextStacksMap;
+      setPersonalUndoStacks(nextStacksMap);
+
+      scheduleSnapshotRef.current = nextSnap;
+      setActivePopup(null);
+      setShiftData(nextSnap.shifts);
+      setTaskData(nextSnap.tasks);
+      setUserInputs(nextSnap.userInputs);
+      setBellData(nextSnap.bells);
+      setLeaderData(nextSnap.leaders);
+      setHalfDayModes(nextSnap.halfDayModes || {});
+
+      await saveSchedule(
+        nextSnap.shifts,
+        nextSnap.tasks,
+        nextSnap.userInputs,
+        nextSnap.bells,
+        nextSnap.leaders,
+        changeRequests,
+        nextSnap.halfDayModes || {}
+      );
+
+      // 日曜ベルに変化があれば年間日曜待機番予定表の当月分も自動同期
+      let syncedAnnual = false;
+      if (db && appId) {
+        const sundayDaysInMonth = daysArray.filter((d) => isSunday(year, month, d));
+        const previewCheck = syncMonthSundayBellsToAnnualPlan({
+          assignments: {},
+          baseAssignments: {},
+          swapNotes: {},
+          month,
+          sundayDaysInMonth,
+          prevBells: prevBellsBeforeApply,
+          nextBells: nextSnap.bells,
+        });
+        if (previewCheck.changed) {
+          try {
+            const annualDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'annualSundayBells', `year_${year}`);
+            const annualSnap = await getDoc(annualDocRef);
+            const existingAnnual = annualSnap.exists() ? annualSnap.data() : {};
+            const getShortName = (sid) => {
+              const st = staffList.find((s) => s && s.id === sid);
+              const raw = String(st?.name || '').trim();
+              return raw.split(/[\s\u3000]+/)[0] || raw;
+            };
+            const annualRes = syncMonthSundayBellsToAnnualPlan({
+              assignments: existingAnnual.assignments || {},
+              baseAssignments: existingAnnual.baseAssignments || {},
+              swapNotes: existingAnnual.swapNotes || {},
+              month,
+              sundayDaysInMonth,
+              prevBells: prevBellsBeforeApply,
+              nextBells: nextSnap.bells,
+              getStaffName: getShortName,
+            });
+            if (annualRes.changed) {
+              await setDoc(annualDocRef, {
+                year,
+                assignments: annualRes.nextAssignments,
+                baseAssignments: annualRes.nextBaseAssignments,
+                pausedStaffIds: Array.isArray(existingAnnual.pausedStaffIds) ? existingAnnual.pausedStaffIds : [],
+                swapNotes: annualRes.nextSwapNotes,
+                rotationMeta: existingAnnual.rotationMeta || null,
+                updatedAt: new Date().toISOString(),
+              });
+              syncedAnnual = true;
+            }
+          } catch (err) {
+            console.error('自分専用戻る/進む時の年間日曜待機番同期に失敗:', err);
+          }
+        }
+      }
+
+      showHeaderNotice(
+        syncedAnnual
+          ? `自分の操作「${targetEntry.label}」を${isUndo ? '元に戻し' : 'やり直し'}、年間日曜待機番にも反映しました`
+          : `自分の操作「${targetEntry.label}」を${isUndo ? '元に戻しました' : 'やり直しました'}`,
+        'success'
+      );
+    } finally {
+      isRestoringHistoryRef.current = false;
+      setIsRestoringHistory(false);
+    }
+  };
+
+  const handlePersonalUndoSchedule = () => runPersonalHistoryStep('undo');
+  const handlePersonalRedoSchedule = () => runPersonalHistoryStep('redo');
+
+  const undoRedoActionsRef = useRef({
+    undo: () => {},
+    redo: () => {},
+    canUndo: () => false,
+    canRedo: () => false,
+  });
+  undoRedoActionsRef.current = {
+    undo: handlePersonalUndoSchedule,
+    redo: handlePersonalRedoSchedule,
+    canUndo: () => {
+      if (pendingPersonalUndoRef.current) return true;
+      const st = currentPersonalStackKey ? personalUndoStacksRef.current[currentPersonalStackKey] : null;
+      return Boolean(st && st.past.length > 0);
+    },
+    canRedo: () => {
+      const st = currentPersonalStackKey ? personalUndoStacksRef.current[currentPersonalStackKey] : null;
+      return Boolean(st && st.future.length > 0);
+    },
+  };
 
   useEffect(() => {
     if (!appUser || appUser.role !== 'admin') return;
@@ -14695,12 +14936,12 @@ ${messageText}`;
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
       const key = (e.key || '').toLowerCase();
       if (key === 'z' && !e.shiftKey) {
-        if (undoHistoryRef.current.past.length > 0) {
+        if (undoRedoActionsRef.current.canUndo()) {
           e.preventDefault();
           undoRedoActionsRef.current.undo();
         }
       } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
-        if (undoHistoryRef.current.future.length > 0) {
+        if (undoRedoActionsRef.current.canRedo()) {
           e.preventDefault();
           undoRedoActionsRef.current.redo();
         }
@@ -15974,11 +16215,11 @@ ${messageText}`;
              <div className="flex items-center bg-gray-50 rounded-lg p-0.5 border border-gray-300 shadow-sm shrink-0">
                <button
                  type="button"
-                 onClick={() => { hideHeaderTooltip(); handleUndoSchedule(); }}
-                 disabled={undoHistory.past.length === 0 || isRestoringHistory}
-                 onMouseEnter={(e) => showHeaderTooltip(e, undoHistory.past.length > 0 ? `編集を1つ戻る（残り${undoHistory.past.length}件・Ctrl+Z）` : '戻せる編集がありません')}
+                 onClick={() => { hideHeaderTooltip(); handlePersonalUndoSchedule(); }}
+                 disabled={currentPersonalUndoStack.past.length === 0 || isRestoringHistory}
+                 onMouseEnter={(e) => showHeaderTooltip(e, currentPersonalUndoStack.past.length > 0 ? `自分の編集を1つ戻る（残り${currentPersonalUndoStack.past.length}件・Ctrl+Z）` : '戻せる自分の編集がありません')}
                  onMouseLeave={hideHeaderTooltip}
-                 onFocus={(e) => showHeaderTooltip(e, undoHistory.past.length > 0 ? `編集を1つ戻る（残り${undoHistory.past.length}件・Ctrl+Z）` : '戻せる編集がありません')}
+                 onFocus={(e) => showHeaderTooltip(e, currentPersonalUndoStack.past.length > 0 ? `自分の編集を1つ戻る（残り${currentPersonalUndoStack.past.length}件・Ctrl+Z）` : '戻せる自分の編集がありません')}
                  onBlur={hideHeaderTooltip}
                  aria-label="戻る"
                  className="flex items-center gap-0.5 px-1.5 py-1 sm:py-1.5 rounded text-gray-700 hover:bg-gray-200 disabled:opacity-35 disabled:hover:bg-transparent transition font-bold text-xs"
@@ -16029,11 +16270,11 @@ ${messageText}`;
                <div className="w-px h-4 bg-gray-300" />
                <button
                  type="button"
-                 onClick={() => { hideHeaderTooltip(); handleRedoSchedule(); }}
-                 disabled={undoHistory.future.length === 0}
-                 onMouseEnter={(e) => showHeaderTooltip(e, undoHistory.future.length > 0 ? `編集を1つ進む（残り${undoHistory.future.length}件・Ctrl+Y）` : '進める編集がありません')}
+                 onClick={() => { hideHeaderTooltip(); handlePersonalRedoSchedule(); }}
+                 disabled={currentPersonalUndoStack.future.length === 0 || isRestoringHistory}
+                 onMouseEnter={(e) => showHeaderTooltip(e, currentPersonalUndoStack.future.length > 0 ? `自分の編集を1つ進む（残り${currentPersonalUndoStack.future.length}件・Ctrl+Y）` : '進める自分の編集がありません')}
                  onMouseLeave={hideHeaderTooltip}
-                 onFocus={(e) => showHeaderTooltip(e, undoHistory.future.length > 0 ? `編集を1つ進む（残り${undoHistory.future.length}件・Ctrl+Y）` : '進める編集がありません')}
+                 onFocus={(e) => showHeaderTooltip(e, currentPersonalUndoStack.future.length > 0 ? `自分の編集を1つ進む（残り${currentPersonalUndoStack.future.length}件・Ctrl+Y）` : '進める自分の編集がありません')}
                  onBlur={hideHeaderTooltip}
                  aria-label="進む"
                  className="flex items-center gap-0.5 px-1.5 py-1 sm:py-1.5 rounded text-gray-700 hover:bg-gray-200 disabled:opacity-35 disabled:hover:bg-transparent transition font-bold text-xs"
